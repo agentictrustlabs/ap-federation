@@ -258,7 +258,7 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
   const credEvaluator = credRequest && verifier && !('error' in verifier)
     ? credentialPresentationEvaluator({
       resolve: async (ref) => (ref === credRef && cred ? { presentation: cred.presentation, request: credRequest } : null),
-      verify: credentialVerify({ client: verifier, issuers: register().issuers, chains: verifierChains(register(), register().issuers), policy: credPolicy!, consumeChallenge, consume: async (namespace, id, digest) => L.replayStore.consume({ namespace, replayId: id, digest, expiresAt: new Date((nowSec + (credPolicy!.nullifier?.windowSeconds ?? 365 * 86400)) * 1000).toISOString() }) }),
+      verify: credentialVerify({ client: verifier, issuers: register().issuers, chains: verifierChains(register(), acceptedIssuers(credPolicy, register().issuers)), policy: credPolicy!, consumeChallenge, consume: async (namespace, id, digest) => L.replayStore.consume({ namespace, replayId: id, digest, expiresAt: new Date((nowSec + (credPolicy!.nullifier?.windowSeconds ?? 365 * 86400)) * 1000).toISOString() }) }),
       predicateDigestOf,
       ...(credPolicy!.nullifier ? { nullifier: credPolicy!.nullifier } : {}),
       now: () => nowSec,
@@ -472,7 +472,7 @@ export default {
       const outstanding = await ledger(env).replayStore.consume({ namespace: 'pay-ticket-issued', replayId: `${receiptId}|${terms.purpose ?? 'membership'}`, digest: reference, expiresAt: new Date(expiresAt * 1000).toISOString() });
       if (outstanding !== 'CONSUMED') return json({ error: 'ticket_outstanding', says: 'this admission already holds a ticket for this purpose; settle it or wait for it to expire' }, 409);
       const ticket = await hmacHex(env.DOOR_SECRET, `pay-ticket|${reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${terms.amount}|${receiptId}|${expiresAt}|${payer}`);
-      await ledger(env).audit.append({ kind: 'door.pay-ticket', effect: 'ADMIT', reference, admissionReceipt: receiptId, actingAgentId: rec.actingAgentId, payer, amount: terms.amount, chainId: terms.chainId, ...(terms.issuer ? { issuer: terms.issuer } : {}), at: new Date().toISOString() }).catch(() => undefined);
+      await ledger(env).audit.append({ kind: 'door.pay-ticket', effect: 'ADMIT', reference, admissionReceipt: receiptId, actingAgentId: rec.actingAgentId, amount: terms.amount, chainId: terms.chainId, ...(terms.issuer ? { issuer: terms.issuer } : {}), at: new Date().toISOString() }).catch(() => undefined);
       return json({ reference, payee: terms.payee, asset: terms.asset, amount: terms.amount, decimals: terms.decimals ?? 6, symbol: terms.symbol ?? '', chainId: terms.chainId, purpose: terms.purpose ?? 'membership', payer, expiresAt, ticket, admissionReceipt: receiptId, says: 'pay from the declared payer treasury under YOUR mandate; then POST /federation/pay-ticket/settled { reference, ticket, txHash, payer, admissionReceipt, expiresAt } and the organization records the acceptance beside your predicate admission' });
     }
     if (req.method === 'POST' && p === '/federation/pay-ticket/settled') {
@@ -512,9 +512,8 @@ export default {
       if (txSpent !== 'CONSUMED') return json({ error: 'transfer_already_settled', says: 'this transaction has already settled a ticket' }, 409);
       const spent = await ledger(env).replayStore.consume({ namespace: 'pay-ticket', replayId: b.reference, digest: b.txHash!.toLowerCase(), expiresAt: exp });
       if (spent !== 'CONSUMED') return json({ error: 'ticket_already_settled', says: 'one ticket settles once' }, 409);
-      const payer = `0x${hit.topics[1]!.slice(26)}`.toLowerCase();
-      const rcpt = await ledger(env).audit.append({ kind: 'door.payment', effect: 'ADMIT', reference: b.reference, admissionReceipt: b.admissionReceipt, txHash: b.txHash!.toLowerCase(), payerTreasury: payer, payee: terms.payee.toLowerCase(), asset: terms.asset.toLowerCase(), chainId: terms.chainId, amount: BigInt(hit.data).toString(), purpose: terms.purpose ?? 'membership', at: new Date().toISOString() }).catch(() => null);
-      return json({ accepted: true, reference: b.reference, txHash: b.txHash!.toLowerCase(), payerTreasury: payer, payee: terms.payee, chainId: terms.chainId, amount: BigInt(hit.data).toString(), receipt: rcpt, says: 'accepted into the organization\'s treasury — recorded beside the predicate admission that earned the ticket; the organization knows a member over 18 paid, and not which member' });
+      const rcpt = await ledger(env).audit.append({ kind: 'door.payment', effect: 'ADMIT', reference: b.reference, admissionReceipt: b.admissionReceipt, txHash: b.txHash!.toLowerCase(), payee: terms.payee.toLowerCase(), asset: terms.asset.toLowerCase(), chainId: terms.chainId, amount: BigInt(hit.data).toString(), purpose: terms.purpose ?? 'membership', at: new Date().toISOString() }).catch(() => null);
+      return json({ accepted: true, reference: b.reference, txHash: b.txHash!.toLowerCase(), payee: terms.payee, chainId: terms.chainId, amount: BigInt(hit.data).toString(), receipt: rcpt, says: 'accepted into the organization\'s treasury — recorded beside the predicate admission that earned the ticket. The door stores no payer; the transfer itself is public on chain and names the paying treasury, so this does not make the payment unlinkable (P10-federation-12)' });
     }
     if (req.method === 'GET' && p === '/federation/receipts') {
       // THE PUBLIC FACE OF THE LEDGER CARRIES NO SUBJECT (spec 442 §7.6, finding P4): counts, decision codes, and a

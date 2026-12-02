@@ -135,12 +135,22 @@ export function verifierClient(env: { VERIFIER?: DurableObjectNamespace; VERIFIE
 /** The chain table the verifier reads with: every town's endpoint NAME (the URL is a secret the Container holds), its
  *  validator and attestation registry; plus neutral ground for the issuer rows. */
 export function verifierChains(fed: { registry: { chainId: number; address: string; rpcEnv?: string }; towns?: Array<{ chainId: number; rpcEnv?: string; universalSignatureValidator?: string; attestationRegistry?: string }> }, issuers: RegisterIssuer[]) {
+  // Callers pass the issuers THIS DOOR TRUSTS, never the whole register (audit P10-federation-10). A chain's endpoint is the one its
+  // row declares; only neutral ground's own chain may read through FEDERATION_RPC_URL — a chain with no declared endpoint is left
+  // out of the table, and the verifier refuses it, rather than reading it through some other chain's endpoint (ADR-0013).
+  const neutral = fed.registry.chainId;
   const chains: Record<string, { rpcEnv: string; universalSignatureValidator?: string; attestationRegistry?: string }> = {};
-  for (const t of fed.towns ?? []) chains[String(t.chainId)] = { rpcEnv: t.rpcEnv ?? 'FEDERATION_RPC_URL', universalSignatureValidator: t.universalSignatureValidator, attestationRegistry: t.attestationRegistry };
-  for (const i of issuers) {
-    const c = chains[String(i.chainId)] ?? { rpcEnv: i.rpcEnv ?? 'FEDERATION_RPC_URL' };
-    chains[String(i.chainId)] = { ...c, ...(i.universalSignatureValidator ? { universalSignatureValidator: i.universalSignatureValidator } : {}), ...(i.attestationRegistry ? { attestationRegistry: i.attestationRegistry } : {}) };
-  }
+  const declare = (chainId: number, rpcEnv: string | undefined, v?: string, a?: string) => {
+    const key = String(chainId);
+    const rpc = rpcEnv ?? (chainId === neutral ? 'FEDERATION_RPC_URL' : chains[key]?.rpcEnv);
+    if (!rpc) return;
+    const c = chains[key];
+    // One chain, one contract set: two declarations that disagree are a configuration error, not a last-row-wins.
+    if (c && ((v && c.universalSignatureValidator && c.universalSignatureValidator.toLowerCase() !== v.toLowerCase()) || (a && c.attestationRegistry && c.attestationRegistry.toLowerCase() !== a.toLowerCase()))) throw new Error(`eip155:${chainId} is declared with two different contract sets in the register`);
+    chains[key] = { rpcEnv: rpc, ...(c?.universalSignatureValidator || v ? { universalSignatureValidator: c?.universalSignatureValidator ?? v } : {}), ...(c?.attestationRegistry || a ? { attestationRegistry: c?.attestationRegistry ?? a } : {}) };
+  };
+  for (const t of fed.towns ?? []) declare(t.chainId, t.rpcEnv, t.universalSignatureValidator, t.attestationRegistry);
+  for (const i of issuers) declare(i.chainId, i.rpcEnv, i.universalSignatureValidator, i.attestationRegistry);
   return { chains, registry: { chainId: fed.registry.chainId, address: fed.registry.address, rpcEnv: fed.registry.rpcEnv ?? 'FEDERATION_RPC_URL' } };
 }
 

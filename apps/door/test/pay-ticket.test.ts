@@ -74,8 +74,10 @@ describe('pay-ticket settlement is bound to the payment (audit H-23 / P10-federa
     chain({ [TX1]: { from: PAYER, time: now() + 5 } });
     const t = await ticketOf(env, adm); expect(t.status).toBe(200);
     const s = await settle(env, t.body, TX1);
-    expect([s.status, s.body.accepted, s.body.payerTreasury]).toEqual([200, true, PAYER]);
+    expect([s.status, s.body.accepted, s.body.payerTreasury]).toEqual([200, true, undefined]);
     expect(L.receipts.filter((r) => r.record.kind === 'door.payment').length).toBe(1);
+    // the door's own records never name the payer treasury beside the admission (P10-federation-12)
+    expect(JSON.stringify(L.receipts).toLowerCase()).not.toContain(PAYER.slice(2));
   });
 
   it('one admission cannot buy a second outstanding ticket for the same purpose (audit H-23)', async () => {
