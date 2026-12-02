@@ -6,7 +6,7 @@
 //                                                   fetched and checked, RFC 7523 client + session assertions, DPoP, jti replay);
 //                                                   device_code and refresh_token grants; errors as PAP 4.2 names them
 //   POST /oauth/device · POST /oauth/device/approve device sign-in: the person approves by SIGNING the user code with her own
-//                                                   agent (persona-sign at her Home) — validated through ERC-1271; no password
+//                                                   pairwise key for this door (recovered at the door, never a Smart Agent address); no password
 //   POST /oauth/revoke                              the Account Token revoked; sessions signed out
 //   POST /api/orders/exchange                       the company's API: proposes an operation (HTTP 202, PAP Operations 4.1)
 //   GET/POST /poppy/operations/:id[/confirm|/cancel] the Operations extension. A confirm RECORDS the presenter's approved_by as its
@@ -19,7 +19,7 @@
 import { companyDoorProfile } from '@agenticprimitives/registry-kit';
 import { sessionWireSigner, type DelegationWireV1 } from '@agenticprimitives/a2a/standard';
 import { requestProofDigest, sha256Of, type AgenticRequestProofClaims } from '@agenticprimitives/admission';
-import { createPublicClient, http, parseAbi, keccak256, toBytes, type Address, type Hex } from 'viem';
+import { recoverMessageAddress, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { keyServiceAccount, type KeyServiceAccount } from '@ap-federation/key-service-account';
 import type { AccountTokenRow, DeviceRow, OperationRow, SessionRow } from './do.js';
 export { PapDoorDO } from './do.js';
@@ -276,20 +276,19 @@ export default {
       await L('device.put', { device: d });
       return json({ device_code: d.deviceCode, user_code: d.userCode, verification_uri: `${origin}/device`, verification_uri_complete: `${origin}/device?user_code=${encodeURIComponent(d.userCode)}`, interval: 2, expires_in: 600 });
     }
-    if (p === '/device') return new Response(`<!doctype html><title>${env.COMPANY_NAME} — approve your personal agent</title><h1>${env.COMPANY_NAME}</h1><p>Your personal agent asked to act for you here. Approve by signing the code below with your own agent at your Home — no password is ever entered here.</p><pre>code: ${url.searchParams.get('user_code') ?? '…'}</pre><p>POST /oauth/device/approve { user_code, agent, signature } where signature is your agent's signature (EIP-191) over keccak256("pap-device-approve:" + issuer + ":" + user_code).</p>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    if (p === '/device') return new Response(`<!doctype html><title>${env.COMPANY_NAME} — approve your personal agent</title><h1>${env.COMPANY_NAME}</h1><p>Your personal agent asked to act for you here. Approve by signing the code below with your per-door pairwise key — no password is ever entered here.</p><pre>code: ${url.searchParams.get('user_code') ?? '…'}</pre><p>POST /oauth/device/approve { user_code, signature } where signature is your per-door pairwise key's signature (EIP-191) over keccak256("pap-device-approve:" + issuer + ":" + user_code).</p>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
     if (p === '/oauth/device/approve' && req.method === 'POST') {
-      // THE PERSON SIGNS, HER AGENT ANSWERS: the approval is a signature by her Smart Agent over the user code, validated through
-      // ERC-1271 on the chain — a Home ceremony, never a password relayed by anyone.
-      const b = (await req.json().catch(() => ({}))) as { user_code?: string; agent?: string; signature?: string };
-      if (!b.user_code || !/^0x[0-9a-fA-F]{40}$/.test(b.agent ?? '') || !/^0x[0-9a-fA-F]+$/.test(b.signature ?? '')) return json({ error: 'invalid_request' }, 400);
-      if (!env.FEDERATION_RPC_URL) return json({ error: 'temporarily_unavailable', detail: 'no chain endpoint to validate the signature' }, 503);
-      const pc = createPublicClient({ transport: http(env.FEDERATION_RPC_URL) });
+      // THE PERSON SIGNS, WITH HER PER-DOOR PAIRWISE KEY: the approval is an EIP-191 signature over the user code by the
+      // account the person's agent derives for THIS door alone (spec 442 §7.1). The door recovers that key from the signature and
+      // keeps only it — never the person's Smart Agent address, a name, or anything two companies could join (audit H-24).
+      const b = (await req.json().catch(() => ({}))) as { user_code?: string; signature?: string; agent?: unknown };
+      if (b.agent !== undefined) return json({ error: 'invalid_request', detail: 'this door never receives a Smart Agent address; sign with your pairwise key for this door and send { user_code, signature }' }, 400);
+      if (!b.user_code || !/^0x[0-9a-fA-F]{130}$/.test(b.signature ?? '')) return json({ error: 'invalid_request' }, 400);
       const digest = keccak256(toBytes(`pap-device-approve:${origin}:${b.user_code}`));
-      const ethHash = keccak256(new Uint8Array([...toBytes('\x19Ethereum Signed Message:\n32'), ...toBytes(digest)]));
-      let valid = false;
-      try { valid = (await pc.readContract({ address: env.UNIVERSAL_SIGNATURE_VALIDATOR as Address, abi: parseAbi(['function isValidSig(address,bytes32,bytes) view returns (bool)']), functionName: 'isValidSig', args: [b.agent as Address, ethHash, b.signature as Hex] })) as boolean; } catch { valid = false; }
-      if (!valid) { await receipt(env, L, { kind: 'door.sign-in', effect: 'DENY', code: 'approval signature invalid', subjectDigest: await subjectDigest(env, b.agent!.toLowerCase()) }); return json({ error: 'access_denied', detail: 'the approval signature does not validate for that agent' }, 403); }
-      const r = await L('device.approve', { userCode: b.user_code, account: `eip155:${env.CHAIN_ID}:${b.agent!.toLowerCase()}` });
+      let pairwise: Address | null = null;
+      try { pairwise = (await recoverMessageAddress({ message: { raw: digest }, signature: b.signature as Hex })).toLowerCase() as Address; } catch { pairwise = null; }
+      if (!pairwise) { await receipt(env, L, { kind: 'door.sign-in', effect: 'DENY', code: 'approval signature invalid', subjectDigest: await subjectDigest(env, `${origin}|${b.user_code}`) }); return json({ error: 'access_denied', detail: 'the approval signature does not recover a signer' }, 403); }
+      const r = await L('device.approve', { userCode: b.user_code, account: `pairwise:${pairwise}` });
       return r.ok ? json({ ok: true, says: 'approved by the person\'s own agent; the personal agent may now exchange the device code' }) : json({ error: 'invalid_request', detail: String(r.error) }, 400);
     }
     if (p === '/oauth/revoke' && req.method === 'POST') {

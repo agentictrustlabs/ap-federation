@@ -2,6 +2,7 @@
 // owner's mandate performs nothing. The company agent behind the door is a stub A2A origin that PARKS every act.
 import { describe, expect, it } from 'vitest';
 import { privateKeyToAccount } from 'viem/accounts';
+import { keccak256, toBytes } from 'viem';
 import worker from '../src/index.js';
 import { fakeLedger } from './fake-ledger.js';
 
@@ -74,6 +75,29 @@ describe('pap-door — their personal agent at our company\'s door (spec 443 W2)
     expect([400, 401]).toContain(once.status);
     const twice = await w.call('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: w.form({ grant_type: 'x', client_id: w.clientId, client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: ca }) });
     expect(twice.status).toBe(401);
+  });
+
+  it('device sign-in never receives or stores the person\'s Smart Agent address; the door keeps only a per-door pairwise key (audit H-24)', async () => {
+    const w = await world();
+    const s = await w.session();
+    const dev = await w.call('/oauth/device', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: w.form({ client_id: w.clientId, scope: 'poppy:read poppy:write', client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: await w.clientAssertion() }) });
+    const dj = await dev.json() as { device_code: string; user_code: string };
+    const SMART_AGENT = '0x1111111111111111111111111111111111111111';
+    const pairwise = privateKeyToAccount(`0x${'77'.repeat(32)}`);
+    const digest = keccak256(toBytes(`pap-device-approve:${ORIGIN}:${dj.user_code}`));
+    const signature = await pairwise.signMessage({ message: { raw: digest } });
+    const post = (body: unknown) => w.call('/oauth/device/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    // a caller that still sends the address is refused: the door never receives it
+    expect((await post({ user_code: dj.user_code, agent: SMART_AGENT, signature })).status).toBe(400);
+    // an unsigned or garbage approval approves nothing
+    expect((await post({ user_code: dj.user_code, signature: `0x${'00'.repeat(65)}` })).status).toBe(403);
+    expect((await post({ user_code: dj.user_code, signature })).status).toBe(200);
+    const signedIn = await w.token({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: dj.device_code, session_id: String(s.json.session_id) });
+    expect(signedIn.json.signed_in).toBe(true);
+    // nothing the door stores or logs names the Smart Agent; the account it keeps is the pairwise key's
+    const stored = JSON.stringify([...w.ledger.kv.values()]) + JSON.stringify(w.ledger.receipts);
+    expect(stored.toLowerCase()).not.toContain(SMART_AGENT.slice(2));
+    expect(stored.toLowerCase()).toContain(`pairwise:${pairwise.address.toLowerCase()}`);
   });
 
   it('refuses a per-person client_id', async () => {

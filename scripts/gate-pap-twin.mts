@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 // gate-pap-twin — spec 443 §4: faithnet's person agent, as faithnet-pap.svc, at a company's PAP door (ligonier's, in front of
 // ligonier.svc). The positive path: discover · session (the door verified OUR client document and JWKS at pap.faithnet.io) ·
-// device sign-in approved by alice's OWN agent signing the code (ERC-1271 at the door; no password anywhere) · an operation
+// device sign-in approved by signing the code with her per-door pairwise key (the door keeps no Smart Agent address; no password anywhere) · an operation
 // proposed by the company's API · parked at alice's approval door · her mandate signature over THIS revision's intent digest
 // is what produces approved_by: user · confirmed with an identity proof · the door records the claim and parks the act at
 // ligonier.svc for the owner's mandate (in_progress, effect-uncertain) · receipts on both sides name no person.
@@ -14,6 +14,7 @@ import { createPublicClient, http, keccak256, toBytes, parseAbi, hashMessage, ty
 import { LocalEs256Signer, derivePairwiseSubject, type ExternalAccountLinkV1 } from '@agenticprimitives/key-custody';
 import { externalOperationIntentDigest, type ExternalOperationAuthorityFacts } from '@agenticprimitives/intent-engagement';
 import type { ClientKeyBindingV1 } from '@agenticprimitives/agent-profile';
+import { pairwiseAccountFor } from './lib/predicate-holder.mts';
 import { createPersonalAgentClient, type ParkedExternalOperation } from '../packages/personal-agent-client/src/index.js';
 
 process.env.A2A_ALLOW_LOCAL_DEVICE_KEY = 'true';
@@ -74,14 +75,17 @@ check('the person is only a pairwise subject at this company; her agent appears 
 // ── 3. mediated sign-in is refused ──
 check('TWIN: mediated sign-in (a password relayed) is refused by the client', 'refusal' in client.signIn.mediated(company));
 
-// ── 4. device sign-in, approved by alice's OWN agent signing the code at the door ──
+// ── 4. device sign-in, approved by her per-door pairwise key signing the code at the door ──
 const dev = await client.signIn.device.start(company, ['poppy:read', 'poppy:write']);
 if ('refusal' in dev) { check('device sign-in offered', false, dev.refusal); console.log('\nPAP TWIN RED'); process.exit(1); }
 const approveDigest = keccak256(toBytes(`pap-device-approve:${company.issuer}:${dev.userCode}`));
-const approveSig = await personaSign(approveDigest);
-check('alice\'s agent signed the device code (EIP-191 through her Home) and the validator answers for her account', await isValidSig(aliceAgent, hashMessage({ raw: approveDigest }), approveSig), aliceAgent);
-const approved = await j(await fetch(`${company.issuer}/oauth/device/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user_code: dev.userCode, agent: aliceAgent, signature: approveSig }) }));
-check('the door accepted the approval through ERC-1271 — no password, no Home session, a signature', approved.ok === true, JSON.stringify(approved).slice(0, 120));
+// The door never learns her Smart Agent: she approves with the per-door pairwise key her agent derives for THIS door (audit H-24).
+const doorKey = await pairwiseAccountFor(`0x${Buffer.from(pairwiseSecret).toString('hex')}` as Hex, company.issuer);
+const approveSig = await doorKey.signMessage({ message: { raw: approveDigest } });
+const refused = await j(await fetch(`${company.issuer}/oauth/device/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user_code: dev.userCode, agent: aliceAgent, signature: approveSig }) }));
+check('TWIN: the door refuses a request that carries her Smart Agent address', refused.error === 'invalid_request', JSON.stringify(refused).slice(0, 100));
+const approved = await j(await fetch(`${company.issuer}/oauth/device/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user_code: dev.userCode, signature: approveSig }) }));
+check('the door accepted the approval signed by the per-door pairwise key — no password, no Home session, no Smart Agent address', approved.ok === true, JSON.stringify(approved).slice(0, 120));
 let session = s0.session;
 for (let i = 0; i < 5; i++) { const p = await client.signIn.device.poll(company, session, dev); if (p.ok) { session = p.session; break; } if (p.error !== 'authorization_pending' && p.error !== 'slow_down') { check('device poll', false, String(p.error)); break; } await new Promise((r) => setTimeout(r, 1500)); }
 check('the session is signed in; the account token is SEALED in the vault and listed as an account at a company', session.signedIn && links.get(company.issuer)?.status === 'active' && /^vault:sealed:/.test(links.get(company.issuer)?.accountToken.sealedRef ?? ''), `scopes ${session.scope.join(' ')}`);
