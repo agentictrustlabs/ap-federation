@@ -460,29 +460,35 @@ export default {
       const admittedAt = Date.parse(String((r.body as { at?: string }).at ?? rec.at ?? '')) / 1000;
       const window = mp.predicateWindowSeconds ?? 900;
       if (!admittedAt || Math.floor(Date.now() / 1000) - admittedAt > window) return json({ error: 'predicate_stale', says: `the admission is older than ${window}s — prove again` }, 403);
+      // The payer treasury is declared at issue and bound into the ticket: a transfer from anyone else settles nothing (audit H-23).
+      const asked = (await req.json().catch(() => ({}))) as { payer?: string };
+      if (!/^0x[0-9a-fA-F]{40}$/.test(asked.payer ?? '')) return json({ error: 'payer_required', hint: '{ payer: <the treasury that will pay> } — the ticket is settled only by a transfer from it' }, 400);
+      const payer = asked.payer!.toLowerCase();
       const reference = `member-${receiptId.slice(-12)}-${crypto.randomUUID().slice(0, 8)}`;
-      const expiresAt = Math.floor(Date.now() / 1000) + (mp.ticketTtlSeconds ?? 900);
+      const ttl = mp.ticketTtlSeconds ?? 900;
+      const expiresAt = Math.floor(Date.now() / 1000) + ttl;
       const terms = paymentTermsFor(env, mp, r.body);
-      const ticket = await hmacHex(env.DOOR_SECRET, `pay-ticket|${reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${terms.amount}|${receiptId}|${expiresAt}`);
-      await ledger(env).audit.append({ kind: 'door.pay-ticket', effect: 'ADMIT', reference, admissionReceipt: receiptId, actingAgentId: rec.actingAgentId, amount: terms.amount, chainId: terms.chainId, ...(terms.issuer ? { issuer: terms.issuer } : {}), at: new Date().toISOString() }).catch(() => undefined);
-      return json({ reference, payee: terms.payee, asset: terms.asset, amount: terms.amount, decimals: terms.decimals ?? 6, symbol: terms.symbol ?? '', chainId: terms.chainId, purpose: terms.purpose ?? 'membership', expiresAt, ticket, admissionReceipt: receiptId, says: 'pay from YOUR treasury under YOUR mandate with this reference in the memo; then POST /federation/pay-ticket/settled { reference, ticket, txHash } and the organization records the acceptance beside your predicate admission' });
+      // ONE outstanding ticket per admission and purpose until it expires (audit H-23): the row is atomic in the ledger DO.
+      const outstanding = await ledger(env).replayStore.consume({ namespace: 'pay-ticket-issued', replayId: `${receiptId}|${terms.purpose ?? 'membership'}`, digest: reference, expiresAt: new Date(expiresAt * 1000).toISOString() });
+      if (outstanding !== 'CONSUMED') return json({ error: 'ticket_outstanding', says: 'this admission already holds a ticket for this purpose; settle it or wait for it to expire' }, 409);
+      const ticket = await hmacHex(env.DOOR_SECRET, `pay-ticket|${reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${terms.amount}|${receiptId}|${expiresAt}|${payer}`);
+      await ledger(env).audit.append({ kind: 'door.pay-ticket', effect: 'ADMIT', reference, admissionReceipt: receiptId, actingAgentId: rec.actingAgentId, payer, amount: terms.amount, chainId: terms.chainId, ...(terms.issuer ? { issuer: terms.issuer } : {}), at: new Date().toISOString() }).catch(() => undefined);
+      return json({ reference, payee: terms.payee, asset: terms.asset, amount: terms.amount, decimals: terms.decimals ?? 6, symbol: terms.symbol ?? '', chainId: terms.chainId, purpose: terms.purpose ?? 'membership', payer, expiresAt, ticket, admissionReceipt: receiptId, says: 'pay from the declared payer treasury under YOUR mandate; then POST /federation/pay-ticket/settled { reference, ticket, txHash, payer, admissionReceipt, expiresAt } and the organization records the acceptance beside your predicate admission' });
     }
     if (req.method === 'POST' && p === '/federation/pay-ticket/settled') {
       const mp = register().doors.find((d) => d.url === env.PUBLIC_ORIGIN)?.membershipPayments;
       if (!mp || !env.DOOR_SECRET) return json({ error: 'door_unconfigured' }, 503);
-      const b = (await req.json().catch(() => ({}))) as { reference?: string; ticket?: string; txHash?: string; admissionReceipt?: string; expiresAt?: number };
+      const b = (await req.json().catch(() => ({}))) as { reference?: string; ticket?: string; txHash?: string; admissionReceipt?: string; expiresAt?: number; payer?: string };
+      if (!/^0x[0-9a-fA-F]{40}$/.test(b.payer ?? '')) return json({ error: 'invalid_request', hint: '{ reference, ticket, txHash, payer, admissionReceipt, expiresAt }' }, 400);
       if (!b.reference || !b.ticket || !/^0x[0-9a-fA-F]{64}$/.test(b.txHash ?? '') || !b.admissionReceipt || !b.expiresAt) return json({ error: 'invalid_request', hint: '{ reference, ticket, txHash, admissionReceipt, expiresAt }' }, 400);
       const adm = await ledger(env).receipt(b.admissionReceipt);
       if (adm.status !== 200) return json({ error: 'admission_receipt_unknown' }, 403);
       const terms = paymentTermsFor(env, mp, adm.body);
-      const want = await hmacHex(env.DOOR_SECRET, `pay-ticket|${b.reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${terms.amount}|${b.admissionReceipt}|${b.expiresAt}`);
+      const want = await hmacHex(env.DOOR_SECRET, `pay-ticket|${b.reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${terms.amount}|${b.admissionReceipt}|${b.expiresAt}|${b.payer!.toLowerCase()}`);
       if (want !== b.ticket) return json({ error: 'ticket_invalid' }, 403);
       if (b.expiresAt < Math.floor(Date.now() / 1000)) return json({ error: 'ticket_expired' }, 403);
-      const spent = await ledger(env).replayStore.consume({ namespace: 'pay-ticket', replayId: b.reference, digest: b.txHash!.toLowerCase(), expiresAt: new Date((b.expiresAt + 86400) * 1000).toISOString() });
-      if (spent !== 'CONSUMED') return json({ error: 'ticket_already_settled', says: 'one ticket settles once' }, 409);
-      // THE TRANSFER, read from the chain: the receipt of THIS transaction (never a log scan — ADR-0012), one ERC-20 Transfer to the
-      // organization's treasury in the ticket's asset, for at least the amount.
-      // On the TERMS' chain — the organization's own — read through the register's endpoint for it; unreachable is a refusal.
+      // THE TRANSFER, read from the chain BEFORE any single-use row is spent (a not-yet-mined or unreadable transaction burns nothing),
+      // on the TERMS' chain — the organization's own; unreachable is a refusal (ADR-0012: the receipt of THIS transaction, never a log scan).
       const pc = clientFor(env, terms.chainId)?.pub;
       if (!pc) return json({ error: 'chain_unreachable', says: `this door cannot read eip155:${terms.chainId}` }, 503);
       let txr: Awaited<ReturnType<typeof pc.getTransactionReceipt>> | null = null;
@@ -491,8 +497,21 @@ export default {
       const TRANSFER = keccak256(toHex('Transfer(address,address,uint256)'));
       const unit = 10n ** BigInt(terms.decimals ?? 6);
       const needed = BigInt(Math.round(Number(terms.amount) * 1e6)) * unit / 1000000n;
-      const hit = txr.logs.find((l) => l.address.toLowerCase() === terms.asset.toLowerCase() && l.topics[0] === TRANSFER && l.topics[2] && `0x${l.topics[2].slice(26)}`.toLowerCase() === terms.payee.toLowerCase() && BigInt(l.data) >= needed);
-      if (!hit) return json({ error: 'transfer_mismatch', says: `the transaction moved no ${terms.symbol ?? 'asset'} of at least ${terms.amount} to the organization's treasury` }, 403);
+      const declaredPayer = b.payer!.toLowerCase();
+      const hit = txr.logs.find((l) => l.address.toLowerCase() === terms.asset.toLowerCase() && l.topics[0] === TRANSFER && l.topics[1] && `0x${l.topics[1].slice(26)}`.toLowerCase() === declaredPayer && l.topics[2] && `0x${l.topics[2].slice(26)}`.toLowerCase() === terms.payee.toLowerCase() && BigInt(l.data) >= needed);
+      if (!hit) return json({ error: 'transfer_mismatch', says: `the transaction moved no ${terms.symbol ?? 'asset'} of at least ${terms.amount} from the ticket's payer treasury to the organization's treasury` }, 403);
+      // Made AFTER the ticket was issued (issue time = expiry - ttl, both bound by the MAC): an earlier transfer settles nothing (audit H-23).
+      const issuedAt = b.expiresAt - (mp.ticketTtlSeconds ?? 900);
+      let blockAt = 0;
+      try { blockAt = Number((await pc.getBlock({ blockNumber: txr.blockNumber })).timestamp); } catch { blockAt = 0; }
+      if (!blockAt) return json({ error: 'transfer_time_unreadable', says: 'the block time of that transaction could not be read' }, 503);
+      if (blockAt < issuedAt) return json({ error: 'transfer_before_ticket', says: 'the transfer predates the ticket' }, 403);
+      // ONE transaction settles ONE ticket (per chain), and one ticket settles once (audit H-23).
+      const exp = new Date((b.expiresAt + 86400) * 1000).toISOString();
+      const txSpent = await ledger(env).replayStore.consume({ namespace: 'pay-ticket-tx', replayId: `${terms.chainId}:${b.txHash!.toLowerCase()}`, digest: b.reference, expiresAt: exp });
+      if (txSpent !== 'CONSUMED') return json({ error: 'transfer_already_settled', says: 'this transaction has already settled a ticket' }, 409);
+      const spent = await ledger(env).replayStore.consume({ namespace: 'pay-ticket', replayId: b.reference, digest: b.txHash!.toLowerCase(), expiresAt: exp });
+      if (spent !== 'CONSUMED') return json({ error: 'ticket_already_settled', says: 'one ticket settles once' }, 409);
       const payer = `0x${hit.topics[1]!.slice(26)}`.toLowerCase();
       const rcpt = await ledger(env).audit.append({ kind: 'door.payment', effect: 'ADMIT', reference: b.reference, admissionReceipt: b.admissionReceipt, txHash: b.txHash!.toLowerCase(), payerTreasury: payer, payee: terms.payee.toLowerCase(), asset: terms.asset.toLowerCase(), chainId: terms.chainId, amount: BigInt(hit.data).toString(), purpose: terms.purpose ?? 'membership', at: new Date().toISOString() }).catch(() => null);
       return json({ accepted: true, reference: b.reference, txHash: b.txHash!.toLowerCase(), payerTreasury: payer, payee: terms.payee, chainId: terms.chainId, amount: BigInt(hit.data).toString(), receipt: rcpt, says: 'accepted into the organization\'s treasury — recorded beside the predicate admission that earned the ticket; the organization knows a member over 18 paid, and not which member' });

@@ -84,10 +84,11 @@ check('ADMIT on the predicate proved in zero knowledge (over 18 AND member), the
 // A DENY carries a receipt too (the refusal is on the record) — only an ADMIT's receipt buys a ticket, so stop here on anything else.
 if (k.json?.effect !== 'ADMIT' || !k.receipt) { console.log('\nMEMBER-PAYMENT GATE RED · no admission (the door refuses a reused nullifier for an hour per device key — re-run after the window)'); process.exit(1); }
 
+const dues = JSON.parse(readFileSync(need(DUES_WIRE_FILE), 'utf8')) as StandingWireV1;
 // ── 2. the ticket, on the ADMIT only ──
 const noReceipt = await j(await fetch(`${DOOR}/federation/pay-ticket`, { method: 'POST' }));
 check('TWIN: no ticket without an admission receipt', noReceipt.error === 'admission_receipt_required');
-const ticket = await j(await fetch(`${DOOR}/federation/pay-ticket`, { method: 'POST', headers: { 'x-ap-admission-receipt': k.receipt } })) as { reference?: string; payee?: string; amount?: string; ticket?: string; expiresAt?: number; admissionReceipt?: string; error?: string };
+const ticket = await j(await fetch(`${DOOR}/federation/pay-ticket`, { method: 'POST', headers: { 'x-ap-admission-receipt': k.receipt, 'content-type': 'application/json' }, body: JSON.stringify({ payer: dues.delegator }) })) as { reference?: string; payee?: string; amount?: string; ticket?: string; expiresAt?: number; admissionReceipt?: string; error?: string };
 check('the organization issued a payment ticket to the member: its treasury, the amount, a reference bound to the predicate admission', !!ticket.reference && ticket.payee?.toLowerCase() === mp.payee.toLowerCase() && ticket.amount === mp.amount && !!ticket.ticket, `${ticket.reference ?? ticket.error} · ${ticket.amount} ${symbol} → ${ticket.payee}`);
 // No ticket, no payment: the member pays only what the organization asked her for.
 if (!ticket.ticket || !ticket.reference) { console.log('\nMEMBER-PAYMENT GATE RED · no ticket, so nothing is paid'); process.exit(1); }
@@ -101,7 +102,6 @@ const session = String(si.homeSession ?? ''); const payerAgent = String(si.agent
 if (!session) throw new Error(`no session for ${PAYER} at ${PAYER_HOME}`);
 const sign = async (digest: Hex): Promise<Hex> => { const b = await j(await fetch(`${PAYER_HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${session}` }, body: JSON.stringify({ digest }) })); if (!b.signature) throw new Error(`persona-sign: ${JSON.stringify(b).slice(0, 140)}`); return b.signature as Hex; };
 const post = async (path: string, body: unknown) => j(await fetch(`${PAYER_HOME}/a2a${path}`, { method: 'POST', headers: H, body: JSON.stringify(body) }));
-const dues = JSON.parse(readFileSync(need(DUES_WIRE_FILE), 'utf8')) as StandingWireV1;
 const duesLimits = (dues.requirement.limits ?? {}) as { payee?: string; asset?: string; maxAmount?: string };
 check('her standing dues wire names the organization\'s treasury as payee and her own treasury as the money (issued once, at her Home, revocable on chain)', String(duesLimits.payee ?? '').toLowerCase() === mp.payee.toLowerCase() && String(duesLimits.asset ?? '').toLowerCase() === mp.asset.toLowerCase(), `wire ${dues.ref.slice(0, 14)}… payee ${duesLimits.payee} cap ${duesLimits.maxAmount}`);
 const payMessage = `Memo ${ticket.reference}: pay ${mp.amount} ${symbol} from my treasury to ${mp.payee}`;
@@ -132,11 +132,11 @@ check(`${mp.amount} ${symbol} arrived in the organization's treasury`, moved ===
 // ── 4. settled: the organization reads the transfer and records the acceptance beside the predicate ──
 if (txHash) {
   const settle = async (body: unknown) => j(await fetch(`${DOOR}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
-  const s1 = await settle({ reference: ticket.reference, ticket: ticket.ticket, txHash, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
+  const s1 = await settle({ reference: ticket.reference, ticket: ticket.ticket, txHash, payer: dues.delegator, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
   check('the organization ACCEPTED the payment: the transfer read from the chain, recorded beside the predicate admission — a member over 18 paid, not which member', s1.accepted === true, `${s1.reference ?? s1.error} · receipt ${String((s1.receipt as { receiptRef?: string } | null)?.receiptRef ?? '').slice(0, 24)}`);
-  const s2 = await settle({ reference: ticket.reference, ticket: ticket.ticket, txHash, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
-  check('TWIN: one ticket settles once', s2.error === 'ticket_already_settled');
-  const s3 = await settle({ reference: `${ticket.reference}-x`, ticket: ticket.ticket, txHash, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
+  const s2 = await settle({ reference: ticket.reference, ticket: ticket.ticket, txHash, payer: dues.delegator, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
+  check('TWIN: one ticket settles once', s2.error === 'transfer_already_settled' || s2.error === 'ticket_already_settled');
+  const s3 = await settle({ reference: `${ticket.reference}-x`, ticket: ticket.ticket, txHash, payer: dues.delegator, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
   check('TWIN: a forged reference is refused (the ticket is the door\'s own MAC)', s3.error === 'ticket_invalid');
   // the identical payment again: the chain refuses the reused nonce, nothing moves
   const again = await post('/harness/ask', { session, addressee: payerAgent, message: payMessage, runRef: `${runRef}-again`, surface: 'ask' });

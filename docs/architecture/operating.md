@@ -86,8 +86,8 @@ POST <door>/federation/knock                # decide, do not forward
 POST <door>/a2a                             # decide, forward to the estate's A2A door with the evidence
 GET  <door>/federation/credentials          # the predicate policy: claim schema, predicates, nullifier window, the trust set of issuers, their facets
 POST <door>/federation/present              # hold a zero-knowledge presentation under a reference (10 min); the knock cites it in x-ap-credential-presentation
-POST <door>/federation/pay-ticket           # x-ap-admission-receipt of a predicate ADMIT → a ticket for the issuer's terms (payee, asset, chain)
-POST <door>/federation/pay-ticket/settled   # { reference, ticket, txHash, admissionReceipt, expiresAt } → the transfer read on that chain, once
+POST <door>/federation/pay-ticket           # x-ap-admission-receipt of a predicate ADMIT + { payer: <treasury> } → one outstanding a ticket for the issuer's terms (payee, asset, chain)
+POST <door>/federation/pay-ticket/settled   # { reference, ticket, txHash, payer, admissionReceipt, expiresAt } → a transfer from that payer, after the ticket, that settled no other ticket, read on that chain
 ```
 
 **The predicate grade** (impact-agent's door): the OpenAC verifier runs in a Node container beside the Worker (the
