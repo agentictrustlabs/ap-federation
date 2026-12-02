@@ -32,7 +32,7 @@
 //        trusts (from the register), the verifier's health. POST /federation/present { presentation } → a reference the
 //        door holds for ten minutes; the knock then carries `x-ap-credential-presentation: <reference>`.
 import { createAdmissionEngine, credentialPresentationEvaluator, foreignEstateEvaluator, verifyRequestProof, sha256Of, type AdmissionRequest, type AdmissionDecision, type AgenticRequestProofClaims, type AtomicReplayStore } from '@agenticprimitives/admission';
-import { credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierChains, verifierClient, type DoorCredentialPolicy, type RegisterIssuer, acceptedIssuers, issuerOfKey } from './credential';
+import { credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierClient, type DoorCredentialPolicy, type RegisterIssuer, acceptedIssuers, issuerOfKey } from './credential';
 import type { PrivatePresentationV1 } from '@agenticprimitives/privacy-credentials';
 import { readAnchoredRoots, type AuthorityPresentationV1 } from '@agenticprimitives/estate-projection';
 import { acceptBearerV1From, presentationVerifier, VALIDATOR_ABI } from './presentation';
@@ -278,7 +278,7 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
   const credEvaluator = credRequest && verifier && !('error' in verifier)
     ? credentialPresentationEvaluator({
       resolve: async (ref) => (ref === credRef && cred ? { presentation: cred.presentation, request: credRequest } : null),
-      verify: credentialVerify({ client: verifier, issuers: register().issuers, chains: verifierChains(register(), acceptedIssuers(credPolicy, register().issuers)), policy: credPolicy!, consumeChallenge, consume: async (namespace, id, digest) => L.replayStore.consume({ namespace, replayId: id, digest, expiresAt: new Date((nowSec + (credPolicy!.nullifier?.windowSeconds ?? 365 * 86400)) * 1000).toISOString() }) }),
+      verify: credentialVerify({ client: verifier, issuers: register().issuers, fed: register(), policy: credPolicy!, consumeChallenge, consume: async (namespace, id, digest) => L.replayStore.consume({ namespace, replayId: id, digest, expiresAt: new Date((nowSec + (credPolicy!.nullifier?.windowSeconds ?? 365 * 86400)) * 1000).toISOString() }) }),
       predicateDigestOf,
       ...(credPolicy!.nullifier ? { nullifier: credPolicy!.nullifier } : {}),
       now: () => nowSec,

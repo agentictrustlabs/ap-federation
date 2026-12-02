@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { acceptedIssuers, verifierChains, type DoorCredentialPolicy, type RegisterIssuer } from '../src/credential';
+import { acceptedIssuers, credentialVerify, verifierChains, type DoorCredentialPolicy, type RegisterIssuer, type VerifierClient } from '../src/credential';
 
 const f = parse(readFileSync(new URL('../../../federation.yaml', import.meta.url), 'utf8')) as { registry: never; towns: never; credentials: { issuers: RegisterIssuer[] }; doors: Array<{ estate: string; credentialProofs?: DoorCredentialPolicy }> };
 const issuers = f.credentials.issuers;
@@ -34,5 +34,22 @@ describe('verifierChains (audit P10-federation-10)', () => {
     expect(t['7']).toBeUndefined();
     const n = verifierChains({ registry: { chainId: 1, address: '0x' }, towns: [] }, [{ ...a, chainId: 1 } as RegisterIssuer]).chains;
     expect(n['1']?.rpcEnv).toBe('FEDERATION_RPC_URL');
+  });
+
+  it('two declarations of one chain\'s endpoint that disagree fail closed; an omitted one never replaces a declared one (audit P10-federation-10)', () => {
+    const a = { id: 'a', chainId: 7, rpcEnv: 'RPC_7A' } as unknown as RegisterIssuer;
+    const b = { id: 'b', chainId: 7, rpcEnv: 'RPC_7B' } as unknown as RegisterIssuer;
+    expect(() => verifierChains({ registry: { chainId: 1, address: '0x' }, towns: [] }, [a, b])).toThrow(/two different endpoints/);
+    const t = verifierChains({ registry: { chainId: 1, address: '0x' }, towns: [{ chainId: 1, rpcEnv: 'NEUTRAL_RPC' }] }, [{ id: 'c', chainId: 1 } as unknown as RegisterIssuer]).chains;
+    expect(t['1']?.rpcEnv).toBe('NEUTRAL_RPC');
+  });
+
+  it('the verifier is handed the chain table of the trusted issuers only, whatever register the caller holds (audit P10-federation-10)', async () => {
+    let sent: { chains?: Record<string, { attestationRegistry?: string }> } = {};
+    const spy = { verify: async (b: unknown) => { sent = b as typeof sent; return { valid: false, reason: 'proof_invalid' }; }, health: async () => ({}) } as unknown as VerifierClient;
+    await credentialVerify({ client: spy, issuers, fed: f, policy, consume: async () => 'CONSUMED' as const, consumeChallenge: async () => 'CONSUMED' as const })({} as never, { audience: 'x', nonce: '0x00' } as never);
+    const untrusted = issuers.find((i) => i.id === 'faithnet-gate-issuer')!;
+    expect(Object.values(sent.chains ?? {}).some((c) => c.attestationRegistry?.toLowerCase() === untrusted.attestationRegistry!.toLowerCase())).toBe(false);
+    expect(Object.keys(sent.chains ?? {}).length).toBeGreaterThan(0);
   });
 });

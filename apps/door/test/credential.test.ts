@@ -74,21 +74,21 @@ describe('one mechanism for the verifier', () => {
 });
 
 describe('the nullifier is the door\'s to consume', () => {
-  const chains = { chains: {}, registry: { chainId: 1, address: '0x' + '11'.repeat(20), rpcEnv: 'X' } };
+  const fed = { registry: { chainId: 1, address: '0x' + '11'.repeat(20), rpcEnv: 'X' }, towns: [] };
   const client = (verdict: Record<string, unknown>) => ({ placement: 'url' as const, verify: async () => verdict as never, health: async () => ({ ok: true, status: 200, body: null }) });
   const req = proofRequestFor(policy, ORIGIN, { nonce: '0xab', audience: ORIGIN }, REGISTER);
   const freshChallenge = async () => 'CONSUMED' as const;
   it('consumes once per (audience, value); the second is `nullifier_reused`', async () => {
     const seen = new Set<string>();
     const consume = async (ns: string, id: string) => { const k = `${ns}|${id}`; if (seen.has(k)) return 'REPLAY' as const; seen.add(k); return 'CONSUMED' as const; };
-    const verify = credentialVerify({ client: client({ valid: true, reason: 'ok', issuerKeyId: 'k', expressionResult: true, nullifier: { audience: ORIGIN, value: '0xAA', grade: 'asserted' } }), issuers: [], chains, policy, consume, consumeChallenge: freshChallenge });
+    const verify = credentialVerify({ client: client({ valid: true, reason: 'ok', issuerKeyId: 'k', expressionResult: true, nullifier: { audience: ORIGIN, value: '0xAA', grade: 'asserted' } }), issuers: [], fed, policy, consume, consumeChallenge: freshChallenge });
     expect(await verify({}, req)).toMatchObject({ valid: true });
     expect(await verify({}, req)).toMatchObject({ valid: false, reason: 'nullifier_reused' });
     expect([...seen]).toEqual([`nullifier:${ORIGIN}:w${365 * 86400}|0xaa`]);
   });
   it('consumes nothing — no nullifier and no challenge — for a verdict that was not valid', async () => {
     let calls = 0; let challenges = 0;
-    const verify = credentialVerify({ client: client({ valid: false, reason: 'status_not_live', nullifier: { audience: ORIGIN, value: '0xBB', grade: 'asserted' } }), issuers: [], chains, policy, consume: async () => { calls++; return 'CONSUMED' as const; }, consumeChallenge: async () => { challenges++; return 'CONSUMED' as const; } });
+    const verify = credentialVerify({ client: client({ valid: false, reason: 'status_not_live', nullifier: { audience: ORIGIN, value: '0xBB', grade: 'asserted' } }), issuers: [], fed, policy, consume: async () => { calls++; return 'CONSUMED' as const; }, consumeChallenge: async () => { challenges++; return 'CONSUMED' as const; } });
     expect(await verify({}, req)).toMatchObject({ valid: false, reason: 'status_not_live' });
     expect(calls).toBe(0);
     expect(challenges).toBe(0);
@@ -99,11 +99,11 @@ describe('the nullifier is the door\'s to consume', () => {
     const consume = async () => { order.push('nullifier'); return 'CONSUMED' as const; };
     const good = { valid: true, reason: 'ok', issuerKeyId: 'k', expressionResult: true, nullifier: { audience: ORIGIN, value: '0xCC', grade: 'asserted' } };
     // 1. junk under the visitor's nonce: refused by the verifier — nothing is written
-    const junk = credentialVerify({ client: client({ valid: false, reason: 'proof_invalid' }), issuers: [], chains, policy, consume, consumeChallenge });
+    const junk = credentialVerify({ client: client({ valid: false, reason: 'proof_invalid' }), issuers: [], fed, policy, consume, consumeChallenge });
     expect(await junk({}, req)).toMatchObject({ valid: false, reason: 'proof_invalid' });
     expect(order).toEqual([]);
     // 2. the genuine presentation under the SAME nonce still verifies — challenge first, then the nullifier
-    const genuine = credentialVerify({ client: client(good), issuers: [], chains, policy, consume, consumeChallenge });
+    const genuine = credentialVerify({ client: client(good), issuers: [], fed, policy, consume, consumeChallenge });
     expect(await genuine({}, req)).toMatchObject({ valid: true });
     expect(order).toEqual(['challenge', 'nullifier']);
     // 3. the same challenge answered again: a replay, and the nullifier store is not touched for it
@@ -114,8 +114,8 @@ describe('the nullifier is the door\'s to consume', () => {
     const sent: Array<Record<string, unknown>> = [];
     const spy = { placement: 'url' as const, verify: async (b: unknown) => { sent.push((b as { policy: Record<string, unknown> }).policy); return { valid: false, reason: 'x' } as never; }, health: async () => ({ ok: true, status: 200, body: null }) };
     const { status: _s, ...unstated } = policy;
-    await credentialVerify({ client: spy, issuers: [], chains, policy, consume: freshChallenge, consumeChallenge: freshChallenge })({}, req);
-    await credentialVerify({ client: spy, issuers: [], chains, policy: unstated, consume: freshChallenge, consumeChallenge: freshChallenge })({}, req);
+    await credentialVerify({ client: spy, issuers: [], fed, policy, consume: freshChallenge, consumeChallenge: freshChallenge })({}, req);
+    await credentialVerify({ client: spy, issuers: [], fed, policy: unstated, consume: freshChallenge, consumeChallenge: freshChallenge })({}, req);
     expect(sent[0]!.status).toBe('required');
     expect('status' in sent[1]!).toBe(false);
   });
