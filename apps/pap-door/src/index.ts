@@ -212,6 +212,11 @@ export default {
     if (p === '/.well-known/oauth-authorization-server') return json({ issuer: origin, token_endpoint: tokenEndpoint, revocation_endpoint: `${origin}/oauth/revoke`, device_authorization_endpoint: `${origin}/oauth/device`, dpop_signing_alg_values_supported: ['ES256'], poppy_domains: [host] }, 200, { 'cache-control': 'public, max-age=300' });
     if (p === '/openapi.json') return json({ openapi: '3.1.0', info: { title: `${env.COMPANY_NAME} orders`, version: '1' }, paths: { '/api/orders/exchange': { post: { summary: 'Exchange an item on an order (proposes an operation; HTTP 202)', requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { order_id: { type: 'string' }, item_id: { type: 'string' }, replacement_sku: { type: 'string' } } } } } } } } } });
 
+    // ── RESERVED FOR INVITATION (spec 442 §7.3): the resolution-grant admission (`admitGrantPresentation`) is not built, so a door
+    // whose company is not publicly listed admits NO ONE — every route below answers the uniform `invalid_client`, the same answer
+    // the 404 on poppy.json gives a prober no hint to tell apart (audit P10-federation-4). Fail closed until the grant check exists.
+    if (env.LISTING !== 'public') return oauthError('invalid_client', 401);
+
     // ── the token endpoint ──
     if (p === '/oauth/token' && req.method === 'POST') {
       if (!env.DOOR_SECRET) return oauthError('temporarily_unavailable', 503);
@@ -276,7 +281,7 @@ export default {
       await L('device.put', { device: d });
       return json({ device_code: d.deviceCode, user_code: d.userCode, verification_uri: `${origin}/device`, verification_uri_complete: `${origin}/device?user_code=${encodeURIComponent(d.userCode)}`, interval: 2, expires_in: 600 });
     }
-    if (p === '/device') return new Response(`<!doctype html><title>${env.COMPANY_NAME} — approve your personal agent</title><h1>${env.COMPANY_NAME}</h1><p>Your personal agent asked to act for you here. Approve by signing the code below with your per-door pairwise key — no password is ever entered here.</p><pre>code: ${url.searchParams.get('user_code') ?? '…'}</pre><p>POST /oauth/device/approve { user_code, signature } where signature is your per-door pairwise key's signature (EIP-191) over keccak256("pap-device-approve:" + issuer + ":" + user_code).</p>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    if (p === '/device') return new Response(`<!doctype html><title>${env.COMPANY_NAME} — approve your personal agent</title><h1>${env.COMPANY_NAME}</h1><p>Your personal agent asked to act for you here. Approve by signing the code below with your per-door pairwise key — no password is ever entered here.</p><pre>code: ${/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(url.searchParams.get('user_code') ?? '') ? url.searchParams.get('user_code') : '…'}</pre><p>POST /oauth/device/approve { user_code, signature } where signature is your per-door pairwise key's signature (EIP-191) over keccak256("pap-device-approve:" + issuer + ":" + user_code).</p>`, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" } });
     if (p === '/oauth/device/approve' && req.method === 'POST') {
       // THE PERSON SIGNS, WITH HER PER-DOOR PAIRWISE KEY: the approval is an EIP-191 signature over the user code by the
       // account the person's agent derives for THIS door alone (spec 442 §7.1). The door recovers that key from the signature and
@@ -306,7 +311,11 @@ export default {
       const s = await sessionOf(env, L, req, req.url, now); if (!s.ok) return s.response;
       const b = (await req.json().catch(() => ({}))) as { order_id?: string; item_id?: string; replacement_sku?: string; price_difference?: { amount: string; currency: string } };
       if (!b.order_id || !b.replacement_sku) return json({ error: 'invalid_request', detail: 'order_id and replacement_sku' }, 400);
-      const terms = { order_id: b.order_id, item_id: b.item_id ?? null, replacement_sku: b.replacement_sku, price_difference: b.price_difference ?? { amount: '0.00', currency: 'USD' } };
+      // Each field is a short token or a money amount, and the terms are REBUILT from them: nothing a caller wrote reaches the company
+      // agent's harness as prose, and nothing else is stored or forwarded (audit P10-federation-5).
+      const ID = /^[A-Za-z0-9_.-]{1,64}$/; const pd = b.price_difference ?? { amount: '0.00', currency: 'USD' };
+      if (!ID.test(b.order_id) || !ID.test(b.replacement_sku) || (b.item_id != null && !ID.test(String(b.item_id))) || typeof pd.amount !== 'string' || !/^\d{1,7}(\.\d{1,2})?$/.test(pd.amount) || typeof pd.currency !== 'string' || !/^[A-Z]{3}$/.test(pd.currency)) return json({ error: 'invalid_request', detail: 'order_id, item_id, replacement_sku: 1-64 of [A-Za-z0-9_.-]; price_difference: { amount: "12.34", currency: "USD" }' }, 400);
+      const terms = { order_id: b.order_id, item_id: b.item_id != null ? String(b.item_id) : null, replacement_sku: b.replacement_sku, price_difference: { amount: pd.amount, currency: pd.currency } };
       const op: OperationRow = { operationId: rid('exc'), sessionId: s.session.sessionId, account: s.session.account, clientId: s.session.clientId, sub: s.session.sub, revision: 1, state: 'proposed', summary: `Exchange item ${terms.item_id ?? ''} on order ${terms.order_id} for ${terms.replacement_sku}${Number(terms.price_difference.amount) ? `, for ${terms.price_difference.amount} ${terms.price_difference.currency} more` : ''}.`, terms, expiresAt: now + 900, userApprovalRequired: false, confirmation: null, result: null, taskId: null, runRef: null, url: `${origin}/orders/${encodeURIComponent(b.order_id)}` };
       await L('op.put', { operation: op });
       return json({ operation: pubOp(op) }, 202);
