@@ -23,8 +23,10 @@ in a Worker secret and in `.secrets/pap-faithnet-client-key.env` (move it to the
 `A2A_ALLOW_LOCAL_DEVICE_KEY=true`; the door session wire lives 90 days and the PAP door's Account Token 30 days without rotation;
 all three ap-federation key-service caller identities hold `RAW_32_BYTE_DIGEST` (`projector-faithnet` and
 `pap-door-ligonier` in the faithnet tenant, `projector-imb` in the imb tenant); the stand-in issuer's row signer and facet signer are the same
-registry agent that anchors the estate; one `OPS_TOKEN` serves both estates' projector submissions; the verifier image's
-transitive dependencies float (no lockfile) and its base image is not pinned by digest.
+registry agent that anchors the estate; one `OPS_TOKEN` serves both estates' projector submissions; the verifier's base-image
+digest and its lockfile (committed 2026-12-02) were taken from this machine's Docker and npm caches, and its verifying-key digests
+from the cached keys the deployed verifier was built with — none is yet checked against its publisher (Docker Official Images,
+the npm registry's provenance, the OpenAC release).
 
 Not on this list because they are not test relaxations: the asserted nullifier grade, the linkable status proof, and
 network privacy. Those are real limits, recorded in `docs/architecture/decisions-and-findings.md` and the essay.
