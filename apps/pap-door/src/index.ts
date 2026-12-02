@@ -6,7 +6,9 @@
 //                                                   fetched and checked, RFC 7523 client + session assertions, DPoP, jti replay);
 //                                                   device_code and refresh_token grants; errors as PAP 4.2 names them
 //   POST /oauth/device · POST /oauth/device/approve device sign-in: the person approves by SIGNING the user code with her own
-//                                                   pairwise key for this door (recovered at the door, never a Smart Agent address); no password
+//                                                   pairwise key for this door (recovered at the door, never a Smart Agent address); the
+//                                                   first approval of a code stands, and it signs a session in only when it is the key
+//                                                   that session's client declared for the subject (`ap_approval_key`); no password
 //   POST /oauth/revoke                              the Account Token revoked; sessions signed out
 //   POST /api/orders/exchange                       the company's API: proposes an operation (HTTP 202, PAP Operations 4.1)
 //   GET/POST /poppy/operations/:id[/confirm|/cancel] the Operations extension. A confirm RECORDS the presenter's approved_by as its
@@ -162,10 +164,12 @@ async function knockHeaders(env: Env, method: string, body: string): Promise<Rec
   const assertion = await sessionWireSigner({ agent, wire: wire.wire, signDigest: (d) => key.sign({ hash: d }), audience: u.origin })(body, method);
   return { 'content-type': 'application/json', ...assertion, 'x-ap-request-proof': b64url(enc.encode(JSON.stringify({ claims, signature: proofSig }))) };
 }
-async function forwardToCompanyAgent(env: Env, op: OperationRow, approvedByClaim: string, proof: unknown): Promise<{ state: 'in_progress' | 'succeeded' | 'failed'; taskId: string | null; runRef: string | null; said: string }> {
+/** THE FORWARDING BOUNDARY (audit P10-federation-5): the text part is the door's own sentence, naming only the door-made
+ *  operation id, its revision and the enum claim; the terms and the proof travel as data, each already through its schema. */
+async function forwardToCompanyAgent(env: Env, op: OperationRow, terms: ExchangeTerms, approvedByClaim: 'user' | 'standing_permission', proof: Record<string, unknown> | null): Promise<{ state: 'in_progress' | 'succeeded' | 'failed'; taskId: string | null; runRef: string | null; said: string }> {
   if (!doorConfigured(env)) return { state: 'in_progress', taskId: null, runRef: null, said: 'the door has no session wire or key-service key; the act waits' };
-  const text = `A personal agent at the company door confirms operation ${op.operationId} (revision ${op.revision}): ${op.summary}. The presenter says approved_by=${approvedByClaim} — recorded as its claim; the owner's mandate decides.`;
-  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts: [{ text }, { data: { papOperation: { operationId: op.operationId, revision: op.revision, terms: op.terms, summary: op.summary }, approvedByClaim, ...(proof ? { proof } : {}) } }], metadata: { papOperationId: op.operationId, approvedByClaim } } } });
+  const text = `A personal agent at the company door confirms operation ${op.operationId} (revision ${op.revision}); its terms are in the data part. The presenter says approved_by=${approvedByClaim} — recorded as its claim; the owner's mandate decides.`;
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts: [{ text }, { data: { papOperation: { operationId: op.operationId, revision: op.revision, terms }, approvedByClaim, ...(proof ? { proof } : {}) } }], metadata: { papOperationId: op.operationId, approvedByClaim } } } });
   let r: Response;
   try { r = await f(env)(env.COMPANY_A2A, { method: 'POST', headers: await knockHeaders(env, 'SendMessage', body), body, signal: AbortSignal.timeout(60_000) }); }
   catch (e) { return { state: 'in_progress', taskId: null, runRef: null, said: `the company agent's door did not answer (${(e as Error).message}); the act waits` }; }
@@ -187,6 +191,37 @@ async function trackCompanyAgent(env: Env, op: OperationRow): Promise<OperationR
   return op;
 }
 
+// ─── what may cross to the company agent (audit P10-federation-5) ───────────────────────────────────
+const ID = /^[A-Za-z0-9_.-]{1,64}$/;
+interface ExchangeTerms { order_id: string; item_id: string | null; replacement_sku: string; price_difference: { amount: string; currency: string } }
+/** An exchange's terms, rebuilt from fields that each pass a bounded token schema; null when any does not. Applied when the
+ *  operation is proposed AND again when it is forwarded, so a row stored before the schema existed is never forwarded. */
+function exchangeTerms(t: unknown): ExchangeTerms | null {
+  const o = (t ?? {}) as Record<string, unknown>; const pd = (o.price_difference ?? { amount: '0.00', currency: 'USD' }) as Record<string, unknown>;
+  if (typeof o.order_id !== 'string' || !ID.test(o.order_id) || typeof o.replacement_sku !== 'string' || !ID.test(o.replacement_sku)) return null;
+  if (o.item_id != null && (typeof o.item_id !== 'string' || !ID.test(o.item_id))) return null;
+  if (typeof pd.amount !== 'string' || !/^\d{1,7}(\.\d{1,2})?$/.test(pd.amount) || typeof pd.currency !== 'string' || !/^[A-Z]{3}$/.test(pd.currency)) return null;
+  return { order_id: o.order_id, item_id: o.item_id != null ? String(o.item_id) : null, replacement_sku: o.replacement_sku, price_difference: { amount: pd.amount, currency: pd.currency } };
+}
+/** A value made only of tokens — no whitespace in any string, bounded depth, keys and length — so it can carry hex, base64url,
+ *  URLs and ids but never a sentence. */
+function tokensOnly(v: unknown, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) return true;
+  if (typeof v === 'string') return /^[A-Za-z0-9_.:\/+=~-]{0,4096}$/.test(v);
+  if (Array.isArray(v)) return v.length <= 256 && v.every((x) => tokensOnly(x, depth + 1));
+  if (typeof v === 'object') { const e = Object.entries(v as Record<string, unknown>); return e.length <= 64 && e.every(([k, x]) => /^[A-Za-z0-9_.:-]{1,64}$/.test(k) && tokensOnly(x, depth + 1)); }
+  return false;
+}
+/** The confirmation proof, as spec 442 §5 shapes it: an identity JWS (compact, base64url) or a standing presentation (tokens only). */
+function boundedProof(p: unknown): { ok: true; proof: Record<string, unknown> | null } | { ok: false } {
+  if (p === undefined || p === null) return { ok: true, proof: null };
+  const o = p as Record<string, unknown>;
+  if (o.grade === 'identity' && Object.keys(o).length === 2 && typeof o.jws === 'string' && o.jws.length <= 16_384 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(o.jws)) return { ok: true, proof: { grade: 'identity', jws: o.jws } };
+  if (o.grade === 'standing' && Object.keys(o).length === 2 && o.presentation !== undefined && JSON.stringify(o.presentation).length <= 65_536 && tokensOnly(o.presentation)) return { ok: true, proof: { grade: 'standing', presentation: o.presentation } };
+  return { ok: false };
+}
+
 const pubOp = (o: OperationRow) => ({ operation_id: o.operationId, revision: o.revision, state: o.state, summary: o.summary, terms: o.terms, expires_at: new Date(o.expiresAt * 1000).toISOString(), user_approval_required: o.userApprovalRequired, ...(o.url ? { url: o.url } : {}), confirmation: o.confirmation, result: o.result });
 const form = async (req: Request) => new URLSearchParams(await req.text());
 
@@ -200,6 +235,8 @@ export default {
     const tokenEndpoint = `${origin}/oauth/token`;
     const opsEndpoint = `${origin}/poppy/operations`;
 
+    // A door reserved for invitation tells a prober only that something answers (audit P10-federation-4).
+    if ((p === '/' || p === '/health') && env.LISTING !== 'public') return json({ ok: true });
     if (p === '/' || p === '/health') return json({ ok: true, service: 'ap-federation-pap-door', company: env.COMPANY_NAME, companyAgent: env.COMPANY_AGENT, doorAgent: env.DOOR_AGENT, listing: env.LISTING, configured: !!env.DOOR_SECRET && doorConfigured(env), says: 'a PAP company door: it admits sessions on a foreign client\'s own documents and parks every act at the company agent for the owner\'s mandate; approved_by is the presenter\'s claim' });
 
     // ── discovery: the company-door projection, rendered as PAP; refused for listing: none (the profile travels inside the invitation) ──
@@ -209,13 +246,14 @@ export default {
       const d = projected.artifact;
       return json({ protocol_version: '0.1', organization: { name: d.organization.name, domain: host }, auth: { issuer: d.auth.issuer, ...(d.auth.signInKinds.includes('device') ? { device: { scopes: ['poppy:read', 'poppy:write'] } } : {}), ...(d.auth.signInKinds.includes('direct') ? { direct: { scopes: ['poppy:read', 'poppy:write'] } } : {}) }, agent: { protocols: d.surfaces.filter((s) => s.kind === 'a2a').map((s) => ({ type: 'a2a', endpoint: s.url })) }, apis: d.surfaces.filter((s) => s.kind === 'openapi').map((s) => ({ type: 'openapi', url: s.url, description: s.description ?? '' })), extensions: Object.fromEntries(d.extensions.map((e) => [e.id, { version: '1', endpoint: e.endpoint, ...(e.id === 'operations' ? { proof_grades: ['identity', 'standing'] } : {}) }])), 'ap:requiresInvitation': d.requiresInvitation, 'ap:losses': projected.losses.map((l) => `${l.category}:${l.sourcePointer ?? l.targetPointer}`) }, 200, { 'cache-control': 'public, max-age=300' });
     }
-    if (p === '/.well-known/oauth-authorization-server') return json({ issuer: origin, token_endpoint: tokenEndpoint, revocation_endpoint: `${origin}/oauth/revoke`, device_authorization_endpoint: `${origin}/oauth/device`, dpop_signing_alg_values_supported: ['ES256'], poppy_domains: [host] }, 200, { 'cache-control': 'public, max-age=300' });
-    if (p === '/openapi.json') return json({ openapi: '3.1.0', info: { title: `${env.COMPANY_NAME} orders`, version: '1' }, paths: { '/api/orders/exchange': { post: { summary: 'Exchange an item on an order (proposes an operation; HTTP 202)', requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { order_id: { type: 'string' }, item_id: { type: 'string' }, replacement_sku: { type: 'string' } } } } } } } } } });
-
     // ── RESERVED FOR INVITATION (spec 442 §7.3): the resolution-grant admission (`admitGrantPresentation`) is not built, so a door
     // whose company is not publicly listed admits NO ONE — every route below answers the uniform `invalid_client`, the same answer
     // the 404 on poppy.json gives a prober no hint to tell apart (audit P10-federation-4). Fail closed until the grant check exists.
     if (env.LISTING !== 'public') return oauthError('invalid_client', 401);
+
+    if (p === '/.well-known/oauth-authorization-server') return json({ issuer: origin, token_endpoint: tokenEndpoint, revocation_endpoint: `${origin}/oauth/revoke`, device_authorization_endpoint: `${origin}/oauth/device`, dpop_signing_alg_values_supported: ['ES256'], poppy_domains: [host] }, 200, { 'cache-control': 'public, max-age=300' });
+    if (p === '/openapi.json') return json({ openapi: '3.1.0', info: { title: `${env.COMPANY_NAME} orders`, version: '1' }, paths: { '/api/orders/exchange': { post: { summary: 'Exchange an item on an order (proposes an operation; HTTP 202)', requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { order_id: { type: 'string' }, item_id: { type: 'string' }, replacement_sku: { type: 'string' } } } } } } } } } });
+
 
     // ── the token endpoint ──
     if (p === '/oauth/token' && req.method === 'POST') {
@@ -235,10 +273,18 @@ export default {
         const sa = await verifyAssertion(env, L, fm.get('assertion') ?? '', ck.keys, { iss: clientId, aud: tokenEndpoint }, 'session', now);
         if (!sa.ok) return oauthError('invalid_grant', 400, { error_description: sa.detail });
         const sub = String(sa.payload.sub ?? ''); if (!sub) return oauthError('invalid_grant', 400, { error_description: 'sub required' });
-        let sessionId = fm.get('session_id'); let account: string | null = null;
-        if (sessionId) { const prior = (await L('session.get', { sessionId })).session as SessionRow | null; if (!prior || prior.clientId !== clientId || prior.sub !== sub) return oauthError('invalid_session', 400); account = prior.account; }
+        // The key that will sign this subject's device approvals, declared by the authenticated client in its session assertion.
+        const declared = sa.payload.ap_approval_key;
+        if (declared !== undefined && (typeof declared !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(declared))) return oauthError('invalid_grant', 400, { error_description: 'ap_approval_key must be an address' });
+        let sessionId = fm.get('session_id'); let account: string | null = null; let approvalKey: string | null = declared ? declared.toLowerCase() : null;
+        if (sessionId) {
+          const prior = (await L('session.get', { sessionId })).session as SessionRow | null;
+          if (!prior || prior.clientId !== clientId || prior.sub !== sub) return oauthError('invalid_session', 400);
+          if (prior.approvalKey && approvalKey && prior.approvalKey !== approvalKey) return oauthError('invalid_session', 400, { error_description: 'the session\'s approval key cannot change' });
+          account = prior.account; approvalKey = approvalKey ?? prior.approvalKey ?? null;
+        }
         else sessionId = rid('ses');
-        const s: SessionRow = { sessionId, clientId, sub, account, jkt: dp.jkt, token: rid('tok'), scope: '', expiresAt: now + 3600 };
+        const s: SessionRow = { sessionId, clientId, sub, account, jkt: dp.jkt, token: rid('tok'), scope: '', expiresAt: now + 3600, approvalKey };
         await L('session.put', { session: s });
         await receipt(env, L, { kind: 'door.session', effect: 'ADMIT', signedIn: false, subjectDigest: await subjectDigest(env, `${clientId}|${sub}`) });
         return json({ access_token: s.token, token_type: 'DPoP', expires_in: 3600, scope: '', session_id: sessionId, signed_in: false });
@@ -250,6 +296,10 @@ export default {
         const sessionId = fm.get('session_id'); if (!sessionId) return oauthError('invalid_session', 400, { error_description: 'session_id required' });
         const prior = (await L('session.get', { sessionId })).session as SessionRow | null;
         if (!prior || prior.clientId !== clientId) return oauthError('invalid_session', 400);
+        // THE APPROVER MUST BE THE DECLARED KEY (audit H-24): the code signs in only the session whose client declared, for this
+        // subject, the key that approved it. Any other key — someone who saw the code — signs nobody in.
+        if (!prior.approvalKey) return oauthError('invalid_grant', 400, { error_description: 'device sign-in needs ap_approval_key in the session assertion' });
+        if (d.account !== `pairwise:${prior.approvalKey}`) { await receipt(env, L, { kind: 'door.sign-in', effect: 'DENY', code: 'approver is not the declared approval key', subjectDigest: await subjectDigest(env, `${clientId}|${prior.sub}`) }); return oauthError('access_denied', 400); }
         if (prior.account && prior.account !== d.account) return oauthError('account_mismatch', 400);
         const refresh = rid('pat'); const scope = scopeOf('poppy:read poppy:write', d.scope);
         await L('account.put', { account: { token: refresh, clientId, sub: prior.sub, account: d.account, scope, expiresAt: now + 30 * 86400 } satisfies AccountTokenRow });
@@ -293,8 +343,10 @@ export default {
       let pairwise: Address | null = null;
       try { pairwise = (await recoverMessageAddress({ message: { raw: digest }, signature: b.signature as Hex })).toLowerCase() as Address; } catch { pairwise = null; }
       if (!pairwise) { await receipt(env, L, { kind: 'door.sign-in', effect: 'DENY', code: 'approval signature invalid', subjectDigest: await subjectDigest(env, `${origin}|${b.user_code}`) }); return json({ error: 'access_denied', detail: 'the approval signature does not recover a signer' }, 403); }
+      // The FIRST approval of a code stands: a later one, by any key, is refused rather than replacing it (audit H-24).
       const r = await L('device.approve', { userCode: b.user_code, account: `pairwise:${pairwise}` });
-      return r.ok ? json({ ok: true, says: 'approved by the person\'s own agent; the personal agent may now exchange the device code' }) : json({ error: 'invalid_request', detail: String(r.error) }, 400);
+      if (!r.ok) return json({ error: r.error === 'already_approved' ? 'already_approved' : 'invalid_request', detail: String(r.error) }, r.error === 'already_approved' ? 409 : 400);
+      return json({ ok: true, says: 'approval recorded under the signing key; it signs a session in only if that is the key the session\'s client declared for this person at this door' });
     }
     if (p === '/oauth/revoke' && req.method === 'POST') {
       const fm = await form(req); const clientId = fm.get('client_id') ?? '';
@@ -313,9 +365,8 @@ export default {
       if (!b.order_id || !b.replacement_sku) return json({ error: 'invalid_request', detail: 'order_id and replacement_sku' }, 400);
       // Each field is a short token or a money amount, and the terms are REBUILT from them: nothing a caller wrote reaches the company
       // agent's harness as prose, and nothing else is stored or forwarded (audit P10-federation-5).
-      const ID = /^[A-Za-z0-9_.-]{1,64}$/; const pd = b.price_difference ?? { amount: '0.00', currency: 'USD' };
-      if (!ID.test(b.order_id) || !ID.test(b.replacement_sku) || (b.item_id != null && !ID.test(String(b.item_id))) || typeof pd.amount !== 'string' || !/^\d{1,7}(\.\d{1,2})?$/.test(pd.amount) || typeof pd.currency !== 'string' || !/^[A-Z]{3}$/.test(pd.currency)) return json({ error: 'invalid_request', detail: 'order_id, item_id, replacement_sku: 1-64 of [A-Za-z0-9_.-]; price_difference: { amount: "12.34", currency: "USD" }' }, 400);
-      const terms = { order_id: b.order_id, item_id: b.item_id != null ? String(b.item_id) : null, replacement_sku: b.replacement_sku, price_difference: { amount: pd.amount, currency: pd.currency } };
+      const terms = exchangeTerms(b);
+      if (!terms) return json({ error: 'invalid_request', detail: 'order_id, item_id, replacement_sku: 1-64 of [A-Za-z0-9_.-]; price_difference: { amount: "12.34", currency: "USD" }' }, 400);
       const op: OperationRow = { operationId: rid('exc'), sessionId: s.session.sessionId, account: s.session.account, clientId: s.session.clientId, sub: s.session.sub, revision: 1, state: 'proposed', summary: `Exchange item ${terms.item_id ?? ''} on order ${terms.order_id} for ${terms.replacement_sku}${Number(terms.price_difference.amount) ? `, for ${terms.price_difference.amount} ${terms.price_difference.currency} more` : ''}.`, terms, expiresAt: now + 900, userApprovalRequired: false, confirmation: null, result: null, taskId: null, runRef: null, url: `${origin}/orders/${encodeURIComponent(b.order_id)}` };
       await L('op.put', { operation: op });
       return json({ operation: pubOp(op) }, 202);
@@ -339,8 +390,12 @@ export default {
       if (b.revision !== op.revision) return json({ error: 'terms_changed', operation: pubOp(op) }, 409);
       if (b.approved_by !== 'user' && b.approved_by !== 'standing_permission') return json({ error: 'invalid_request', detail: 'approved_by: user | standing_permission' }, 400);
       if (b.approved_by === 'standing_permission' && op.userApprovalRequired) return json({ error: 'user_approval_required', operation: pubOp(op) }, 403);
+      const proof = boundedProof(b.proof);
+      if (!proof.ok) return json({ error: 'invalid_request', detail: 'proof: { grade: "identity", jws: <compact JWS> } | { grade: "standing", presentation: <tokens only> }' }, 400);
+      const terms = exchangeTerms(op.terms);
+      if (!terms) { op = { ...op, state: 'failed', result: { summary: 'The operation\'s stored terms do not pass this door\'s schema; nothing was forwarded.' } }; await L('op.put', { operation: op }); return json({ error: 'operation_invalid', operation: pubOp(op) }, 409); }
       // THE CLAIM IS RECORDED; THE ACT PARKS. Nothing the presenter said is read as approval here (spec 443 decision 4).
-      const fwd = await forwardToCompanyAgent(env, op, b.approved_by, b.proof);
+      const fwd = await forwardToCompanyAgent(env, op, terms, b.approved_by, proof.proof);
       op = { ...op, state: fwd.state, taskId: fwd.taskId, runRef: fwd.runRef, confirmation: { revision: op.revision, approved_by: b.approved_by, confirmed_at: new Date(now * 1000).toISOString(), 'ap:recordedAs': 'the presenter\'s claim', ...(b.proof ? { 'ap:proofReceived': true } : {}) }, result: fwd.state === 'in_progress' ? null : { summary: fwd.said, data: { taskId: fwd.taskId, runRef: fwd.runRef } } };
       await L('op.put', { operation: op });
       const rcpt = await receipt(env, L, { kind: 'door.operation', effect: fwd.state === 'failed' ? 'DENY' : 'ADMIT', operationId: op.operationId, revision: op.revision, approvedByClaim: b.approved_by, parkedAt: env.COMPANY_AGENT, taskId: fwd.taskId, subjectDigest: await subjectDigest(env, `${op.clientId}|${op.sub}`) });

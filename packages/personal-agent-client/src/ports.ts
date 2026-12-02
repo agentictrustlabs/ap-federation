@@ -35,6 +35,10 @@ export interface VaultPort {
   /** Seal a token under the vault KEK → an opaque reference the record carries. */
   seal(secret: string): Promise<string>;
   unseal(sealedRef: string): Promise<string>;
+  /** The address of the key that signs this person's device-sign-in approvals at THIS company alone (derived per issuer, never
+   *  her Smart Agent). Declared to the company in the session assertion (`ap_approval_key`), so a door accepts an approval
+   *  from that key only. Absent: no key is declared, and a door that requires one refuses device sign-in. */
+  deviceApprovalKey?(issuer: string): Promise<string>;
 }
 
 /** A company's proposed operation, as the person sees it at her approval door. */

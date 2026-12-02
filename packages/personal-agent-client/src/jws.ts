@@ -24,9 +24,10 @@ export function clientAssertion(signer: JwsSignerPort, clientId: string, tokenEn
   return signCompactJws(signer, { typ: 'JWT', kid: signer.kid }, { iss: clientId, sub: clientId, aud: tokenEndpoint, iat: now, exp: now + 60, jti: randomId(random) });
 }
 
-/** PAP 4.2 session assertion: `iss` = the client, `sub` = the pairwise subject, `aud` = the token endpoint, one minute. */
-export function sessionAssertion(signer: JwsSignerPort, clientId: string, sub: string, tokenEndpoint: string, now: number, random: (n: number) => Uint8Array): Promise<string> {
-  return signCompactJws(signer, { typ: 'JWT', kid: signer.kid }, { iss: clientId, sub, aud: tokenEndpoint, iat: now, exp: now + 60, jti: randomId(random) });
+/** PAP 4.2 session assertion: `iss` = the client, `sub` = the pairwise subject, `aud` = the token endpoint, one minute;
+ *  `ap_approval_key` when the person's vault declares the key that approves her device sign-ins at this company. */
+export function sessionAssertion(signer: JwsSignerPort, clientId: string, sub: string, tokenEndpoint: string, now: number, random: (n: number) => Uint8Array, approvalKey?: string): Promise<string> {
+  return signCompactJws(signer, { typ: 'JWT', kid: signer.kid }, { iss: clientId, sub, aud: tokenEndpoint, iat: now, exp: now + 60, jti: randomId(random), ...(approvalKey ? { ap_approval_key: approvalKey } : {}) });
 }
 
 /** RFC 9449 DPoP proof. `htu` without query or fragment; `ath` when a token rides with it; `nonce` when the company asks. */

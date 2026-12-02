@@ -51,7 +51,9 @@ let mandateSignatures = 0;
 const client = createPersonalAgentClient({
   clientKey: { binding, signer: clientSigner, redirectUris: ['https://pap.faithnet.io/oauth/return'] },
   dpopKeys: { forIssuer: async (iss) => Object.assign(LocalEs256Signer.generate(), { keyRef: `gate:dpop:${iss}` }) },
-  vault: { pairwiseSecret: async () => pairwiseSecret, subjectDigestKey: async () => new Uint8Array(32).fill(7), readLink: async (iss) => links.get(iss) ?? null, writeLink: async (l) => { links.set(l.issuer, l); }, seal: async (s) => { const ref = `vault:sealed:${sealed.size + 1}`; sealed.set(ref, s); return ref; }, unseal: async (ref) => sealed.get(ref)! },
+  // her device-approval key for a company is derived from her pairwise secret for that issuer alone, and declared in the session
+  // assertion (`ap_approval_key`): the door accepts an approval of the code from that key only (audit H-24).
+  vault: { pairwiseSecret: async () => pairwiseSecret, deviceApprovalKey: async (iss) => (await pairwiseAccountFor(`0x${Buffer.from(pairwiseSecret).toString('hex')}` as Hex, iss)).address, subjectDigestKey: async () => new Uint8Array(32).fill(7), readLink: async (iss) => links.get(iss) ?? null, writeLink: async (l) => { links.set(l.issuer, l); }, seal: async (s) => { const ref = `vault:sealed:${sealed.size + 1}`; sealed.set(ref, s); return ref; }, unseal: async (ref) => sealed.get(ref)! },
   // THE APPROVAL DOOR: the act parks; when the gate "signs", alice's agent signs the intent digest (EIP-191 through her Home) and
   // the gate VERIFIES that signature through the universal validator before it becomes a fact the client may act on.
   approval: { park: async (act) => { parked.push(act); return approvalAnswer; } },
@@ -82,10 +84,13 @@ const approveDigest = keccak256(toBytes(`pap-device-approve:${company.issuer}:${
 // The door never learns her Smart Agent: she approves with the per-door pairwise key her agent derives for THIS door (audit H-24).
 const doorKey = await pairwiseAccountFor(`0x${Buffer.from(pairwiseSecret).toString('hex')}` as Hex, company.issuer);
 const approveSig = await doorKey.signMessage({ message: { raw: approveDigest } });
-const refused = await j(await fetch(`${company.issuer}/oauth/device/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user_code: dev.userCode, agent: aliceAgent, signature: approveSig }) }));
-check('TWIN: the door refuses a request that carries her Smart Agent address', refused.error === 'invalid_request', JSON.stringify(refused).slice(0, 100));
+// A SYNTHETIC address, never hers: the twin proves the door refuses the field without sending anyone's Smart Agent to the company.
+const refused = await j(await fetch(`${company.issuer}/oauth/device/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user_code: dev.userCode, agent: '0x000000000000000000000000000000000000dEaD', signature: approveSig }) }));
+check('TWIN: the door refuses a request that carries a Smart Agent address field (a synthetic one; hers is never sent)', refused.error === 'invalid_request', JSON.stringify(refused).slice(0, 100));
 const approved = await j(await fetch(`${company.issuer}/oauth/device/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user_code: dev.userCode, signature: approveSig }) }));
 check('the door accepted the approval signed by the per-door pairwise key — no password, no Home session, no Smart Agent address', approved.ok === true, JSON.stringify(approved).slice(0, 120));
+const overwrite = await j(await fetch(`${company.issuer}/oauth/device/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user_code: dev.userCode, signature: await (await pairwiseAccountFor(`0x${'99'.repeat(32)}` as Hex, company.issuer)).signMessage({ message: { raw: approveDigest } }) }) }));
+check('TWIN: a second approval of the same code, by another key, is refused — the first approval stands', overwrite.error === 'already_approved', JSON.stringify(overwrite).slice(0, 100));
 let session = s0.session;
 for (let i = 0; i < 5; i++) { const p = await client.signIn.device.poll(company, session, dev); if (p.ok) { session = p.session; break; } if (p.error !== 'authorization_pending' && p.error !== 'slow_down') { check('device poll', false, String(p.error)); break; } await new Promise((r) => setTimeout(r, 1500)); }
 check('the session is signed in; the account token is SEALED in the vault and listed as an account at a company', session.signedIn && links.get(company.issuer)?.status === 'active' && /^vault:sealed:/.test(links.get(company.issuer)?.accountToken.sealedRef ?? ''), `scopes ${session.scope.join(' ')}`);

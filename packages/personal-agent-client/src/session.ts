@@ -74,7 +74,7 @@ export async function startSession(deps: SessionDeps, company: Company, opts: { 
   const now = deps.now();
   const r = await tokenRequest(deps, company, dpop, {
     grant_type: JWT_BEARER,
-    assertion: await sessionAssertion(deps.clientKey.signer, deps.clientKey.binding.clientId, sub, company.metadata.token_endpoint, now, deps.random),
+    assertion: await sessionAssertion(deps.clientKey.signer, deps.clientKey.binding.clientId, sub, company.metadata.token_endpoint, now, deps.random, deps.vault.deviceApprovalKey ? await deps.vault.deviceApprovalKey(company.issuer) : undefined),
     session_id: opts.sessionId, scope: opts.scope?.join(' '), resource: opts.resource,
   });
   if (!r.ok) return r;

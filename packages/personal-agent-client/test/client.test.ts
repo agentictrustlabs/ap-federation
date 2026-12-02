@@ -12,7 +12,7 @@ const PAP_SVC = 'eip155:34348:0x2222222222222222222222222222222222222222';
 let now = 1_760_000_000;
 const clock = () => now;
 
-function world(opts: { requireNonce?: boolean; naming?: string } = {}) {
+function world(opts: { requireNonce?: boolean; naming?: string; approvalKey?: string } = {}) {
   const clientSigner = new LocalEs256Signer({ privateKeyHex: '11'.repeat(32) });
   const binding: ClientKeyBindingV1 = { canonicalAgentId: PAP_SVC, scope: 'service', clientId: 'https://pap.estate.example/client.json', jwkThumbprint: clientSigner.kid, alg: 'ES256', custodyEpoch: 1, notBefore: now - 10, notAfter: now + 90 * 86400 };
   const company = stubCompany({ domain: 'acme.example', issuer: 'https://auth.acme.example', clientJwks: async () => [clientSigner.publicJwk()], requireNonce: opts.requireNonce, now: clock });
@@ -21,6 +21,7 @@ function world(opts: { requireNonce?: boolean; naming?: string } = {}) {
   const dpopKeys = new Map<string, LocalEs256Signer & { keyRef: string }>();
   let parkedActs: ParkedExternalOperation[] = [];
   let answer: ExternalOperationAuthorityFacts | null = null;
+  const sent: string[] = [];
   const client = createPersonalAgentClient({
     clientKey: { binding, signer: clientSigner, redirectUris: ['https://www.estate.example/oauth/return'] },
     dpopKeys: { forIssuer: async (iss) => { let k = dpopKeys.get(iss); if (!k) { k = Object.assign(new LocalEs256Signer(), { keyRef: `kms:estate:dpop:${iss}` }); dpopKeys.set(iss, k); } return k; } },
@@ -29,13 +30,14 @@ function world(opts: { requireNonce?: boolean; naming?: string } = {}) {
       subjectDigestKey: async () => new Uint8Array(32).map((_, i) => 99 - i),
       readLink: async (iss) => links.get(iss) ?? null, writeLink: async (l) => { links.set(l.issuer, l); },
       seal: async (s) => { const ref = `vault:sealed:${sealed.size + 1}`; sealed.set(ref, s); return ref; }, unseal: async (ref) => sealed.get(ref)!,
+      ...(opts.approvalKey ? { deviceApprovalKey: async () => opts.approvalKey! } : {}),
     },
     approval: { park: async (act) => { parkedActs.push(act); return answer; } },
     proofs: { identity: async (ref) => `jws.by.${PERSON_SA}.over.${ref.operationId}.${ref.revision}` },
     posture: { naming: opts.naming ?? 'none', listing: 'none' },
-    fetch: company.fetch, now: clock, random: (n) => new Uint8Array(n).map(() => Math.floor(Math.random() * 256)),
+    fetch: (input, init) => { if (typeof init?.body === 'string') sent.push(init.body); return company.fetch(input, init); }, now: clock, random: (n) => new Uint8Array(n).map(() => Math.floor(Math.random() * 256)),
   });
-  return { client, company, links, sealed, parked: () => parkedActs, setAnswer: (a: ExternalOperationAuthorityFacts | null) => { answer = a; }, resetParked: () => { parkedActs = []; } };
+  return { client, company, links, sealed, sent: () => sent, parked: () => parkedActs, setAnswer: (a: ExternalOperationAuthorityFacts | null) => { answer = a; }, resetParked: () => { parkedActs = []; } };
 }
 
 async function signedIn(w: ReturnType<typeof world>) {
@@ -49,6 +51,18 @@ async function signedIn(w: ReturnType<typeof world>) {
 
 describe('personal-agent-client — the twin at unit scale', () => {
   beforeEach(() => { now = 1_760_000_000; });
+
+  it('the session assertion declares the vault\'s device-approval key for this company (audit H-24)', async () => {
+    const KEY = '0x7777777777777777777777777777777777777777';
+    const claims = async (w: ReturnType<typeof world>) => {
+      const d = await w.client.discover('acme.example'); if (!d.ok) throw new Error(d.refusal);
+      expect((await w.client.startSession(d.company)).ok).toBe(true);
+      const a = w.sent().map((b) => new URLSearchParams(b).get('assertion')).find(Boolean)!;
+      return JSON.parse(Buffer.from(a.split('.')[1]!, 'base64url').toString()) as Record<string, unknown>;
+    };
+    expect((await claims(world({ approvalKey: KEY }))).ap_approval_key).toBe(KEY);
+    expect((await claims(world())).ap_approval_key).toBeUndefined();
+  });
 
   it('discovers the company the way PAP 3.1–3.2 says, and refuses a document that fails a check', async () => {
     const w = world();
