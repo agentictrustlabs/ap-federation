@@ -153,6 +153,7 @@ function ledger(env: Env) {
   };
   return {
     replayStore, audit, receipt: (id: string) => call(`/receipt/${encodeURIComponent(id)}`), recent: () => call('/receipts'),
+    issue: (row: { outstandingId: string; outstandingExpiresAt: string; amountPrefix: string; base: string; h: string; space: string; refBase: string; reservationExpiresAt: string }) => call('/issue', { method: 'POST', body: JSON.stringify(row), headers: { 'content-type': 'application/json' } }),
     settle: (row: { txClaim: string; reference: string; txHash: string; expiresAt: string; record: Record<string, unknown> }) => call('/settle', { method: 'POST', body: JSON.stringify(row), headers: { 'content-type': 'application/json' } }),
     present: (ref: string, presentation: PrivatePresentationV1, expiresAt: string) => call('/present', { method: 'POST', body: JSON.stringify({ ref, body: JSON.stringify(presentation), expiresAt }), headers: { 'content-type': 'application/json' } }),
     presentation: async (ref: string): Promise<PrivatePresentationV1 | null> => { const r = await call(`/presentation/${encodeURIComponent(ref)}`); return r.status === 200 ? (JSON.parse(String(r.body.body)) as PrivatePresentationV1) : null; },
@@ -168,14 +169,22 @@ function sameMac(a: string, b: string): boolean {
 
 /** THE TICKET'S EXACT AMOUNT, its reference on the chain (audit H-23). A plain ERC-20 transfer carries no memo, so the
  *  reference rides in the one field every treasury-to-treasury transfer does carry: the amount. The list price less a
- *  per-ticket discriminator below one hundredth of a unit (at most 9,999 lowest units), derived from the reference under the
- *  door's secret, so the settlement recomputes it and nobody can choose it. Less, never more, so a standing wire capped at
- *  the list price still covers it. `null` when the asset is too coarse to carry a discriminator: then no ticket is issued. */
-async function ticketAmountUnits(secret: string, reference: string, amount: string, decimals: number): Promise<bigint | null> {
+ *  per-ticket discriminator below one hundredth of a unit (at most 9,999 lowest units): `1 + (h + k) mod (space - 1)`, where h
+ *  is derived from the reference's base under the door's secret (nobody can choose it) and k — the reference's last segment —
+ *  is the probe the ledger took to find an amount no open ticket holds. Settlement recomputes it from the reference. Less,
+ *  never more, so a standing wire capped at the list price still covers it. `null` when the asset is too coarse to carry a
+ *  discriminator: then no ticket is issued. */
+async function ticketAmountPlan(secret: string, refBase: string, amount: string, decimals: number): Promise<{ base: bigint; h: bigint; space: bigint } | null> {
   let space = 10n ** BigInt(Math.max(decimals - 2, 0)); if (space > 10_000n) space = 10_000n;
   let base: bigint; try { base = parseUnits(amount, decimals); } catch { return null; }
   if (space < 100n || base <= space) return null;
-  return base - (1n + BigInt(`0x${(await hmacHex(secret, `pay-ticket-amount|${reference}`)).slice(0, 16)}`) % (space - 1n));
+  return { base, h: BigInt(`0x${(await hmacHex(secret, `pay-ticket-amount|${refBase}`)).slice(0, 16)}`) % (space - 1n), space };
+}
+async function ticketAmountUnits(secret: string, reference: string, amount: string, decimals: number): Promise<bigint | null> {
+  const m = /^(.+)-(\d{1,5})$/.exec(reference); if (!m) return null;
+  const plan = await ticketAmountPlan(secret, m[1]!, amount, decimals); if (!plan) return null;
+  const k = BigInt(m[2]!); if (k >= plan.space - 1n) return null;
+  return plan.base - (1n + ((plan.h + k) % (plan.space - 1n)));
 }
 
 async function hmacHex(secret: string, message: string): Promise<string> {
@@ -488,20 +497,18 @@ export default {
       const expiresAt = Math.floor(Date.now() / 1000) + ttl;
       const terms = paymentTermsFor(env, mp, r.body);
       const decimals = terms.decimals ?? 6;
-      // THE EXACT AMOUNT IS UNIQUE among this treasury's open tickets in this asset on this chain (audit H-23): reserved in the ledger
-      // until a day past the ticket's expiry, so a late payment of an expired ticket is not another ticket's either.
-      let reference = ''; let units: bigint | null = null;
-      for (let attempt = 0; attempt < 8 && !reference; attempt++) {
-        const ref = `member-${receiptId.slice(-12)}-${crypto.randomUUID().slice(0, 8)}`;
-        const u = await ticketAmountUnits(env.DOOR_SECRET, ref, terms.amount, decimals);
-        if (u === null) return json({ error: 'asset_too_coarse', says: 'this asset cannot carry a per-ticket amount; no ticket is issued' }, 503);
-        const held = await ledger(env).replayStore.consume({ namespace: 'pay-ticket-amount', replayId: `${terms.chainId}:${terms.asset.toLowerCase()}:${terms.payee.toLowerCase()}:${u}`, digest: ref, expiresAt: new Date((expiresAt + 86400) * 1000).toISOString() });
-        if (held === 'CONSUMED') { reference = ref; units = u; }
-      }
-      if (!reference || units === null) return json({ error: 'ticket_amounts_exhausted', says: 'too many open tickets to this treasury; try again later' }, 503);
-      // ONE outstanding ticket per admission and purpose until it expires (audit H-23): the row is atomic in the ledger DO.
-      const outstanding = await ledger(env).replayStore.consume({ namespace: 'pay-ticket-issued', replayId: `${receiptId}|${terms.purpose ?? 'membership'}`, digest: reference, expiresAt: new Date(expiresAt * 1000).toISOString() });
-      if (outstanding !== 'CONSUMED') return json({ error: 'ticket_outstanding', says: 'this admission already holds a ticket for this purpose; settle it or wait for it to expire' }, 409);
+      // THE EXACT AMOUNT IS UNIQUE among this treasury's open tickets in this asset on this chain, and ONE ticket is outstanding per
+      // admission and purpose (audit H-23): both reserved in ONE ledger transaction, until a day past expiry for the amount (a late
+      // payment of an expired ticket is not another ticket's either) and until expiry for the outstanding row. A refused issue —
+      // a ticket already outstanding, or every amount held — reserves nothing.
+      const refBase = `member-${receiptId.slice(-12)}-${crypto.randomUUID().slice(0, 8)}`;
+      const plan = await ticketAmountPlan(env.DOOR_SECRET, refBase, terms.amount, decimals);
+      if (!plan) return json({ error: 'asset_too_coarse', says: 'this asset cannot carry a per-ticket amount; no ticket is issued' }, 503);
+      const issued = await ledger(env).issue({ outstandingId: `${receiptId}|${terms.purpose ?? 'membership'}`, outstandingExpiresAt: new Date(expiresAt * 1000).toISOString(), amountPrefix: `${terms.chainId}:${terms.asset.toLowerCase()}:${terms.payee.toLowerCase()}:`, base: plan.base.toString(), h: plan.h.toString(), space: plan.space.toString(), refBase, reservationExpiresAt: new Date((expiresAt + 86400) * 1000).toISOString() }).catch(() => null);
+      if (!issued || issued.status !== 200) return json({ error: 'ledger_unavailable' }, 503);
+      if (issued.body.result === 'ticket_outstanding') return json({ error: 'ticket_outstanding', says: 'this admission already holds a ticket for this purpose; settle it or wait for it to expire' }, 409);
+      if (issued.body.result !== 'ISSUED') return json({ error: 'ticket_amounts_exhausted', says: 'too many open tickets to this treasury; try again later' }, 503);
+      const reference = String(issued.body.reference); const units = BigInt(String(issued.body.units));
       const ticket = await hmacHex(env.DOOR_SECRET, `pay-ticket|${reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${units}|${receiptId}|${expiresAt}|${payer}`);
       const amount = formatUnits(units, decimals);
       await ledger(env).audit.append({ kind: 'door.pay-ticket', effect: 'ADMIT', reference, admissionReceipt: receiptId, actingAgentId: rec.actingAgentId, amount, chainId: terms.chainId, ...(terms.issuer ? { issuer: terms.issuer } : {}), at: new Date().toISOString() }).catch(() => undefined);
@@ -511,15 +518,24 @@ export default {
       const mp = register().doors.find((d) => d.url === env.PUBLIC_ORIGIN)?.membershipPayments;
       if (!mp || !env.DOOR_SECRET) return json({ error: 'door_unconfigured' }, 503);
       const b = (await req.json().catch(() => ({}))) as { reference?: string; ticket?: string; txHash?: string; admissionReceipt?: string; expiresAt?: number; payer?: string };
-      if (!/^0x[0-9a-fA-F]{40}$/.test(b.payer ?? '')) return json({ error: 'invalid_request', hint: '{ reference, ticket, txHash, payer, admissionReceipt, expiresAt }' }, 400);
-      if (!b.reference || !b.ticket || !/^0x[0-9a-fA-F]{64}$/.test(b.txHash ?? '') || !b.admissionReceipt || !b.expiresAt) return json({ error: 'invalid_request', hint: '{ reference, ticket, txHash, admissionReceipt, expiresAt }' }, 400);
+      if (!b.reference || !b.ticket || !/^0x[0-9a-fA-F]{64}$/.test(b.txHash ?? '') || !b.admissionReceipt || !b.expiresAt || (b.payer !== undefined && !/^0x[0-9a-fA-F]{40}$/.test(b.payer))) return json({ error: 'invalid_request', hint: '{ reference, ticket, txHash, payer, admissionReceipt, expiresAt }' }, 400);
       const adm = await ledger(env).receipt(b.admissionReceipt);
       if (adm.status !== 200) return json({ error: 'admission_receipt_unknown' }, 403);
       const terms = paymentTermsFor(env, mp, adm.body);
-      const units = await ticketAmountUnits(env.DOOR_SECRET, b.reference, terms.amount, terms.decimals ?? 6);
-      if (units === null) return json({ error: 'ticket_invalid' }, 403);
-      const want = await hmacHex(env.DOOR_SECRET, `pay-ticket|${b.reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${units}|${b.admissionReceipt}|${b.expiresAt}|${b.payer!.toLowerCase()}`);
-      if (!sameMac(want, String(b.ticket))) return json({ error: 'ticket_invalid' }, 403);
+      const decimals = terms.decimals ?? 6;
+      let units: bigint | null = b.payer ? await ticketAmountUnits(env.DOOR_SECRET, b.reference, terms.amount, decimals) : null;
+      if (units !== null && !sameMac(await hmacHex(env.DOOR_SECRET, `pay-ticket|${b.reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${units}|${b.admissionReceipt}|${b.expiresAt}|${b.payer!.toLowerCase()}`), String(b.ticket))) units = null;
+      // A TICKET OF THE FORM ISSUED BEFORE H-23's FIX (no payer, list price), honoured for ITS OWN LIFETIME only: the door no longer
+      // mints that form, so every such ticket was issued before this code ran and expires within one ticket lifetime of it. It is
+      // settled under its old terms (any payer, at least the list price), still after its issue time, still one transaction per
+      // ticket. A new ticket never verifies under it (its MAC is over another string), so the new binding is not weakened.
+      let v1 = false;
+      if (units === null) {
+        const issuedAt = b.expiresAt - (mp.ticketTtlSeconds ?? 900);
+        const v1Mac = await hmacHex(env.DOOR_SECRET, `pay-ticket|${b.reference}|${terms.chainId}|${terms.payee.toLowerCase()}|${terms.asset.toLowerCase()}|${terms.amount}|${b.admissionReceipt}|${b.expiresAt}`);
+        try { if (sameMac(v1Mac, String(b.ticket)) && issuedAt <= Math.floor(Date.now() / 1000)) { units = parseUnits(terms.amount, decimals); v1 = true; } } catch { units = null; }
+        if (units === null) return json({ error: 'ticket_invalid' }, 403);
+      }
       if (b.expiresAt < Math.floor(Date.now() / 1000)) return json({ error: 'ticket_expired' }, 403);
       // THE TRANSFER, read from the chain BEFORE any single-use row is spent (a not-yet-mined or unreadable transaction burns nothing),
       // on the TERMS' chain — the organization's own; unreachable is a refusal (ADR-0012: the receipt of THIS transaction, never a log scan).
@@ -529,11 +545,11 @@ export default {
       try { txr = await pc.getTransactionReceipt({ hash: b.txHash as Hex }); } catch { txr = null; }
       if (!txr || txr.status !== 'success') return json({ error: 'transfer_not_found', says: 'no successful transaction with that hash on this chain' }, 404);
       const TRANSFER = keccak256(toHex('Transfer(address,address,uint256)'));
-      const declaredPayer = b.payer!.toLowerCase();
+      const declaredPayer = v1 ? null : b.payer!.toLowerCase();
       // EXACTLY this ticket's amount (audit H-23): the amount is the ticket's reference, so a transfer made for another ticket — even
       // from the same treasury, even one an attacker watched land — does not match this one.
-      const hit = txr.logs.find((l) => l.address.toLowerCase() === terms.asset.toLowerCase() && l.topics[0] === TRANSFER && l.topics[1] && `0x${l.topics[1].slice(26)}`.toLowerCase() === declaredPayer && l.topics[2] && `0x${l.topics[2].slice(26)}`.toLowerCase() === terms.payee.toLowerCase() && BigInt(l.data) === units);
-      if (!hit) return json({ error: 'transfer_mismatch', says: `the transaction moved no transfer of exactly this ticket's ${formatUnits(units, terms.decimals ?? 6)} ${terms.symbol ?? ''} from the ticket's payer treasury to the organization's treasury` }, 403);
+      const hit = txr.logs.find((l) => l.address.toLowerCase() === terms.asset.toLowerCase() && l.topics[0] === TRANSFER && l.topics[1] && (declaredPayer === null || `0x${l.topics[1].slice(26)}`.toLowerCase() === declaredPayer) && l.topics[2] && `0x${l.topics[2].slice(26)}`.toLowerCase() === terms.payee.toLowerCase() && (v1 ? BigInt(l.data) >= units! : BigInt(l.data) === units));
+      if (!hit) return json({ error: 'transfer_mismatch', says: `the transaction moved no transfer of exactly this ticket's ${formatUnits(units, decimals)} ${terms.symbol ?? ''} from the ticket's payer treasury to the organization's treasury` }, 403);
       // Made AFTER the ticket was issued (issue time = expiry - ttl, both bound by the MAC): an earlier transfer settles nothing (audit H-23).
       const issuedAt = b.expiresAt - (mp.ticketTtlSeconds ?? 900);
       let blockAt = 0;

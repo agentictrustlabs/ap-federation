@@ -179,4 +179,49 @@ describe('pay-ticket settlement is bound to the payment (audit H-23 / P10-federa
     const L2 = realLedger(); const noPayer = await ticketOf(mkEnv(L2), await admit(L2), null);
     expect([noPayer.status, noPayer.body.error]).toEqual([400, 'payer_required']);
   });
+  it('a refused duplicate ticket request reserves no amount: the pool is untouched (audit H-23, round 2)', async () => {
+    const L = realLedger(); const env = mkEnv(L); const adm = await admit(L);
+    expect((await ticketOf(env, adm)).status).toBe(200);
+    for (let i = 0; i < 5; i++) expect((await ticketOf(env, adm)).body.error).toBe('ticket_outstanding');
+    expect(L.rows(`SELECT 1 FROM replay WHERE namespace = 'pay-ticket-amount'`).length).toBe(1);
+  });
+
+  it('a ticket is issued while any amount is free: the last free amount is found, not missed by chance (audit H-23, round 2)', async () => {
+    const L = realLedger(); const env = mkEnv(L); const adm = await admit(L);
+    const FREE = LIST_PRICE - 4321n;
+    const ins = L.obj as unknown as { sql: { exec: (q: string, ...b: unknown[]) => unknown } };
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    for (let d = 1n; d <= 9999n; d++) if (LIST_PRICE - d !== FREE) ins.sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, 'pay-ticket-amount', `34348:${ASSET}:${PAYEE}:${LIST_PRICE - d}`, 'other', until);
+    const t = await ticketOf(env, adm);
+    expect([t.status, t.body.amountUnits]).toEqual([200, FREE.toString()]);
+    const L2 = realLedger(); const env2 = mkEnv(L2); const adm2 = await admit(L2);
+    for (let d = 1n; d <= 9999n; d++) (L2.obj as unknown as typeof ins).sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, 'pay-ticket-amount', `34348:${ASSET}:${PAYEE}:${LIST_PRICE - d}`, 'other', until);
+    const full = await ticketOf(env2, adm2);
+    expect([full.status, full.body.error]).toEqual([503, 'ticket_amounts_exhausted']);
+    // exhaustion reserves nothing either: the admission may ask again once an amount frees
+    expect(L2.rows(`SELECT 1 FROM replay WHERE namespace = 'pay-ticket-issued'`).length).toBe(0);
+  });
+
+  it('a ticket issued before this door changed form still settles within its own lifetime, and not after (audit H-23, round 2)', async () => {
+    const L = realLedger(); const env = mkEnv(L); const adm = await admit(L);
+    const mac = async (m: string) => { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode('test-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); return [...new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(m)))].map((b) => b.toString(16).padStart(2, '0')).join(''); };
+    // the form the deployed door issued: list price, no payer, no per-ticket amount
+    const v1 = async (reference: string, expiresAt: number) => ({ reference, expiresAt, admissionReceipt: adm, amount: '5', ticket: await mac(`pay-ticket|${reference}|34348|${PAYEE}|${ASSET}|5|${adm}|${expiresAt}`) });
+    const live = await v1('member-aaaaaaaaaaaa-12345678', now() + 840);       // issued 60 s ago, 900 s life
+    chain({ [TX1]: { from: STRANGER, value: LIST_PRICE, time: now() - 30 } });
+    const r = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...live, txHash: TX1 }) }), env);
+    expect([r.status, ((await r.json()) as { accepted?: boolean }).accepted]).toEqual([200, true]);
+    // the same transaction settles no second ticket, of either form
+    const other = await v1('member-aaaaaaaaaaaa-87654321', now() + 840);
+    const again = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...other, txHash: TX1 }) }), env);
+    expect(again.status).toBe(409);
+    // past its lifetime a ticket of the old form settles nothing, and a payment made before it was issued never did
+    chain({ [TX2]: { from: STRANGER, value: LIST_PRICE, time: now() - 3000 } });
+    const old = await v1('member-aaaaaaaaaaaa-11112222', now() - 10);
+    const late = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...old, txHash: TX2 }) }), env);
+    expect(late.status).toBe(403);
+    const early = await v1('member-aaaaaaaaaaaa-33334444', now() + 840);
+    const pre = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...early, txHash: TX2 }) }), env);
+    expect(((await pre.json()) as { error?: string }).error).toBe('transfer_before_ticket');
+  });
 });

@@ -27,6 +27,10 @@ async function sha256Hex(s: string): Promise<string> {
 /** A payment settlement: both single-use claims and the receipt, written together or not at all. */
 export interface SettleRow { txClaim: string; reference: string; txHash: string; expiresAt: string; record: Record<string, unknown> }
 
+/** A ticket issue: the admission's one outstanding ticket and a free exact amount, reserved together or not at all. The amount is
+ *  `base - (1 + (h + k) mod (space - 1))` for the first k whose amount no open ticket to this treasury holds. */
+export interface IssueRow { outstandingId: string; outstandingExpiresAt: string; amountPrefix: string; base: string; h: string; space: string; refBase: string; reservationExpiresAt: string }
+
 export class DoorLedgerDO {
   private sql: SqlStorage;
   private storage: DurableObjectStorage;
@@ -77,6 +81,27 @@ export class DoorLedgerDO {
         this.sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, 'pay-ticket-tx', r.txClaim, r.reference, r.expiresAt);
         this.sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, 'pay-ticket', r.reference, r.txHash, r.expiresAt);
         return { result: 'SETTLED' as const, ...this.appendSync(r.record) };
+      });
+      return json(out);
+    }
+    if (req.method === 'POST' && url.pathname === '/issue') {
+      // ONE ISSUE, ONE TRANSACTION (audit H-23): the outstanding-ticket row and the amount's reservation are checked and written
+      // together. A refused issue (an outstanding ticket, or no free amount) writes nothing, and every free amount is tried.
+      const r = (await req.json()) as IssueRow;
+      const out = this.storage.transactionSync(() => {
+        this.sql.exec(`DELETE FROM replay WHERE expires_at < ?`, new Date().toISOString());
+        if (this.sql.exec(`SELECT 1 FROM replay WHERE namespace = 'pay-ticket-issued' AND replay_id = ?`, r.outstandingId).toArray().length > 0) return { result: 'ticket_outstanding' as const };
+        const held = new Set(this.sql.exec<{ replay_id: string }>(`SELECT replay_id FROM replay WHERE namespace = 'pay-ticket-amount' AND substr(replay_id, 1, ?) = ?`, r.amountPrefix.length, r.amountPrefix).toArray().map((x) => x.replay_id));
+        const base = BigInt(r.base); const h = BigInt(r.h); const m = BigInt(r.space) - 1n;
+        for (let k = 0n; k < m; k++) {
+          const units = base - (1n + ((h + k) % m));
+          if (held.has(`${r.amountPrefix}${units}`)) continue;
+          const reference = `${r.refBase}-${k}`;
+          this.sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, 'pay-ticket-amount', `${r.amountPrefix}${units}`, reference, r.reservationExpiresAt);
+          this.sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, 'pay-ticket-issued', r.outstandingId, reference, r.outstandingExpiresAt);
+          return { result: 'ISSUED' as const, reference, units: units.toString() };
+        }
+        return { result: 'ticket_amounts_exhausted' as const };
       });
       return json(out);
     }
