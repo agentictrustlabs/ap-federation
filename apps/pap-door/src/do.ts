@@ -2,9 +2,11 @@
 // sessions (bound to a DPoP key thumbprint), device codes, account tokens, operations (with the company agent's task
 // id), receipts (hash-chained; the public face is counts and subject digests). Wipe it and every session ends and every
 // open operation is lost on THIS side — the company agent's own run and its receipts live at the company agent.
-export interface SessionRow { sessionId: string; clientId: string; sub: string; account: string | null; jkt: string; token: string; scope: string; expiresAt: number }
+export interface SessionRow { sessionId: string; clientId: string; sub: string; account: string | null; jkt: string; token: string; scope: string; expiresAt: number; /** The device-approval key the client declared for `sub` in its session assertion (`ap_approval_key`). */ approvalKey?: string | null }
 export interface AccountTokenRow { token: string; clientId: string; sub: string; account: string; scope: string; expiresAt: number }
-export interface DeviceRow { deviceCode: string; userCode: string; clientId: string; scope: string; approved: boolean; account: string | null; expiresAt: number }
+/** A device code is bound, when it is issued, to the ONE session it may sign in and the ONE key that may approve it (audit H-24):
+ *  `expectedAccount` is `pairwise:<the key that session's client declared>`. */
+export interface DeviceRow { deviceCode: string; userCode: string; clientId: string; scope: string; approved: boolean; account: string | null; expiresAt: number; sessionId?: string; expectedAccount?: string }
 export interface OperationRow { operationId: string; sessionId: string; account: string | null; clientId: string; sub: string; revision: number; state: string; summary: string; terms: unknown; expiresAt: number; userApprovalRequired: boolean; confirmation: null | Record<string, unknown>; result: null | Record<string, unknown>; taskId: string | null; runRef: string | null; url?: string }
 
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
@@ -18,6 +20,11 @@ export class PapDoorDO {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS jti (ns TEXT NOT NULL, jti TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (ns, jti));
       CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, expires_at INTEGER);
       CREATE TABLE IF NOT EXISTS receipts (seq INTEGER PRIMARY KEY AUTOINCREMENT, receipt_id TEXT NOT NULL UNIQUE, record TEXT NOT NULL, prev_hash TEXT NOT NULL, record_hash TEXT NOT NULL, at TEXT NOT NULL);`);
+    // RETIRED: an account that is not a per-door pairwise key (audit H-24). Rows written before device sign-in kept the person's
+    // Smart Agent address as the account; sessions, account tokens and device codes holding one are deleted (the person signs in
+    // again, with her pairwise key) and an operation's copy is cleared. Idempotent; runs each time the object starts.
+    this.sql.exec(`DELETE FROM kv WHERE (k LIKE 'session:%' OR k LIKE 'account:%' OR k LIKE 'device:%') AND json_extract(v, '$.account') IS NOT NULL AND json_extract(v, '$.account') NOT LIKE 'pairwise:%'`);
+    this.sql.exec(`UPDATE kv SET v = json_set(v, '$.account', NULL) WHERE k LIKE 'op:%' AND json_extract(v, '$.account') IS NOT NULL AND json_extract(v, '$.account') NOT LIKE 'pairwise:%'`);
   }
   private get(k: string): unknown | null { const r = this.sql.exec<{ v: string; expires_at: number | null }>(`SELECT v, expires_at FROM kv WHERE k = ?`, k).toArray()[0]; if (!r) return null; if (r.expires_at && r.expires_at < Math.floor(Date.now() / 1000)) return null; return JSON.parse(r.v); }
   private put(k: string, v: unknown, expiresAt?: number): void { this.sql.exec(`INSERT OR REPLACE INTO kv (k, v, expires_at) VALUES (?, ?, ?)`, k, JSON.stringify(v), expiresAt ?? null); }
@@ -46,7 +53,24 @@ export class PapDoorDO {
       case 'device.put': { const d = body.device as DeviceRow; this.put(`device:${d.deviceCode}`, d, d.expiresAt); this.put(`usercode:${d.userCode}`, d.deviceCode, d.expiresAt); return json({ ok: true }); }
       case 'device.get': return json({ device: this.get(`device:${String(body.deviceCode)}`) });
       case 'device.byUserCode': { const dc = this.get(`usercode:${String(body.userCode)}`); return json({ device: dc ? this.get(`device:${String(dc)}`) : null }); }
-      case 'device.approve': { const dc = this.get(`usercode:${String(body.userCode)}`); if (!dc) return json({ ok: false, error: 'unknown_code' }); const d = this.get(`device:${String(dc)}`) as DeviceRow | null; if (!d) return json({ ok: false, error: 'expired' }); this.put(`device:${d.deviceCode}`, { ...d, approved: true, account: String(body.account) }, d.expiresAt); return json({ ok: true }); }
+      case 'device.approve': {
+        // Only the key bound to the code at issue approves it; any other signer is refused and NOTHING is written, so whoever saw
+        // the code cannot block its holder by approving first (audit H-24). The first approval by the bound key stands.
+        const dc = this.get(`usercode:${String(body.userCode)}`); if (!dc) return json({ ok: false, error: 'unknown_code' });
+        const d = this.get(`device:${String(dc)}`) as DeviceRow | null; if (!d) return json({ ok: false, error: 'expired' });
+        if (!d.expectedAccount || d.expectedAccount !== String(body.account)) return json({ ok: false, error: 'not_the_bound_key' });
+        if (d.approved) return json({ ok: false, error: 'already_approved' });
+        this.put(`device:${d.deviceCode}`, { ...d, approved: true, account: d.expectedAccount }, d.expiresAt); return json({ ok: true });
+      }
+      case 'device.consume': {
+        // THE ONE EXCHANGE (audit H-24): read and delete with no await between, so of two exchanges of one approved code exactly one
+        // gets it; it is spent only by the session it was bound to, and only once approved.
+        const d = this.get(`device:${String(body.deviceCode)}`) as DeviceRow | null;
+        if (!d || d.clientId !== String(body.clientId) || !d.sessionId || d.sessionId !== String(body.sessionId)) return json({ device: null });
+        if (!d.approved || !d.account) return json({ device: null, pending: true });
+        this.del(`device:${d.deviceCode}`); this.del(`usercode:${d.userCode}`);
+        return json({ device: d });
+      }
       case 'op.put': { const o = body.operation as OperationRow; this.put(`op:${o.operationId}`, o); return json({ ok: true }); }
       case 'op.get': return json({ operation: this.get(`op:${String(body.operationId)}`) });
       case 'receipt.append': {

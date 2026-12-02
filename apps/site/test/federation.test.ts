@@ -97,4 +97,10 @@ describe('protocols (spec 443 §2 — the person is never the client)', () => {
     expect(errs.some((e) => e.includes('not a family'))).toBe(true);
     expect(errs.some((e) => e.includes('requires an invitation'))).toBe(true);
   });
+  it('a door that requires an invitation publishes no public document (audit P10-federation-4)', () => {
+    const fed = base();
+    const pr = JSON.parse(JSON.stringify(fed.protocols![0]));
+    pr.companyDoors = [{ agent: 'quiet.svc', poppy: 'https://door.quiet.example/.well-known/poppy.json', requiresInvitation: true }];
+    expect(validateFederation({ ...fed, protocols: [pr] }).some((e) => e.includes('publishes no public document'))).toBe(true);
+  });
 });

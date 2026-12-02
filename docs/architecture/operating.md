@@ -86,8 +86,8 @@ POST <door>/federation/knock                # decide, do not forward
 POST <door>/a2a                             # decide, forward to the estate's A2A door with the evidence
 GET  <door>/federation/credentials          # the predicate policy: claim schema, predicates, nullifier window, the trust set of issuers, their facets
 POST <door>/federation/present              # hold a zero-knowledge presentation under a reference (10 min); the knock cites it in x-ap-credential-presentation
-POST <door>/federation/pay-ticket           # x-ap-admission-receipt of a predicate ADMIT → a ticket for the issuer's terms (payee, asset, chain)
-POST <door>/federation/pay-ticket/settled   # { reference, ticket, txHash, admissionReceipt, expiresAt } → the transfer read on that chain, once
+POST <door>/federation/pay-ticket           # x-ap-admission-receipt of a predicate ADMIT + { payer: <treasury> } → one outstanding ticket for the issuer's terms (payee, asset, chain) and its OWN exact amount (list price less < 0.01, unique among open tickets: the reference a plain ERC-20 transfer carries); the outstanding ticket and its amount are reserved in one ledger transaction, so a refused request reserves nothing, and every free amount is tried before 503 `ticket_amounts_exhausted`
+POST <door>/federation/pay-ticket/settled   # { reference, ticket, txHash, payer, admissionReceipt, expiresAt } → a transfer of exactly that amount from that payer, after the ticket, that settled no other ticket, read on that chain; claims + receipt commit together. A ticket of the form issued before the exact-amount change (no `payer`, list price) still settles under its old terms until its own expiry, which is at most one ticket lifetime after the new door is deployed
 ```
 
 **The predicate grade** (impact-agent's door): the OpenAC verifier runs in a Node container beside the Worker (the

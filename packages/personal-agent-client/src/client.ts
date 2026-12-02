@@ -32,7 +32,7 @@ export function createPersonalAgentClient(config: PersonalAgentClientConfig) {
     fetch: (session: Session, url: string, init?: RequestInit) => sessionFetch(deps, session, url, init),
     signIn: {
       direct: { start: (company: Company, session: Session, scopes: string[]) => directSignInStart(deps, company, session, scopes), complete: (company: Company, session: Session, started: DirectSignInStart, cb: { code: string; state: string }) => directSignInComplete(deps, company, session, started, cb) },
-      device: { start: (company: Company, scopes: string[]) => deviceSignInStart(deps, company, scopes), poll: (company: Company, session: Session, started: DeviceSignInStart) => deviceSignInPoll(deps, company, session, started) },
+      device: { start: (company: Company, session: Session, scopes: string[]) => deviceSignInStart(deps, company, session, scopes), poll: (company: Company, session: Session, started: DeviceSignInStart) => deviceSignInPoll(deps, company, session, started) },
       mediated: (company: Company) => mediatedSignIn(company, config.operatorPolicy),
     },
     operations: {

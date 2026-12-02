@@ -135,11 +135,30 @@ export function verifierClient(env: { VERIFIER?: DurableObjectNamespace; VERIFIE
 /** The chain table the verifier reads with: every town's endpoint NAME (the URL is a secret the Container holds), its
  *  validator and attestation registry; plus neutral ground for the issuer rows. */
 export function verifierChains(fed: { registry: { chainId: number; address: string; rpcEnv?: string }; towns?: Array<{ chainId: number; rpcEnv?: string; universalSignatureValidator?: string; attestationRegistry?: string }> }, issuers: RegisterIssuer[]) {
+  // Callers pass the issuers THIS DOOR TRUSTS, never the whole register (audit P10-federation-10). A chain's endpoint is the one its
+  // row declares; only neutral ground's own chain may read through FEDERATION_RPC_URL — a chain with no declared endpoint is left
+  // out of the table, and the verifier refuses it, rather than reading it through some other chain's endpoint (ADR-0013).
+  const neutral = fed.registry.chainId;
+  // Every row is read first; only then is neutral ground's FEDERATION_RPC_URL installed, for a chain no row declared an endpoint
+  // for — so the order of the rows never turns an omitted endpoint into a conflict with the one that is declared.
+  const declared: Record<string, string> = {};
+  const sets: Record<string, { universalSignatureValidator?: string; attestationRegistry?: string }> = {};
+  const declare = (chainId: number, rpcEnv: string | undefined, v?: string, a?: string) => {
+    const key = String(chainId);
+    // One chain, one endpoint: a declared endpoint that differs from an earlier declaration fails closed.
+    if (rpcEnv && declared[key] && declared[key] !== rpcEnv) throw new Error(`eip155:${chainId} is declared with two different endpoints in the register`);
+    if (rpcEnv) declared[key] = rpcEnv;
+    const c = sets[key];
+    // One chain, one contract set: two declarations that disagree are a configuration error, not a last-row-wins.
+    if (c && ((v && c.universalSignatureValidator && c.universalSignatureValidator.toLowerCase() !== v.toLowerCase()) || (a && c.attestationRegistry && c.attestationRegistry.toLowerCase() !== a.toLowerCase()))) throw new Error(`eip155:${chainId} is declared with two different contract sets in the register`);
+    sets[key] = { ...(c?.universalSignatureValidator || v ? { universalSignatureValidator: c?.universalSignatureValidator ?? v } : {}), ...(c?.attestationRegistry || a ? { attestationRegistry: c?.attestationRegistry ?? a } : {}) };
+  };
+  for (const t of fed.towns ?? []) declare(t.chainId, t.rpcEnv, t.universalSignatureValidator, t.attestationRegistry);
+  for (const i of issuers) declare(i.chainId, i.rpcEnv, i.universalSignatureValidator, i.attestationRegistry);
   const chains: Record<string, { rpcEnv: string; universalSignatureValidator?: string; attestationRegistry?: string }> = {};
-  for (const t of fed.towns ?? []) chains[String(t.chainId)] = { rpcEnv: t.rpcEnv ?? 'FEDERATION_RPC_URL', universalSignatureValidator: t.universalSignatureValidator, attestationRegistry: t.attestationRegistry };
-  for (const i of issuers) {
-    const c = chains[String(i.chainId)] ?? { rpcEnv: i.rpcEnv ?? 'FEDERATION_RPC_URL' };
-    chains[String(i.chainId)] = { ...c, ...(i.universalSignatureValidator ? { universalSignatureValidator: i.universalSignatureValidator } : {}), ...(i.attestationRegistry ? { attestationRegistry: i.attestationRegistry } : {}) };
+  for (const [key, set] of Object.entries(sets)) {
+    const rpc = declared[key] ?? (Number(key) === neutral ? 'FEDERATION_RPC_URL' : undefined);
+    if (rpc) chains[key] = { rpcEnv: rpc, ...set };
   }
   return { chains, registry: { chainId: fed.registry.chainId, address: fed.registry.address, rpcEnv: fed.registry.rpcEnv ?? 'FEDERATION_RPC_URL' } };
 }
@@ -147,7 +166,9 @@ export function verifierChains(fed: { registry: { chainId: number; address: stri
 /** The evaluator's `verify`: the Node verifier's verdict, then the door's own one-per-audience store — the nullifier's
  *  atomic insert happens HERE, in the ledger DO, because the verifier holds no state and must not. */
 export function credentialVerify(deps: {
-  client: VerifierClient; issuers: RegisterIssuer[]; chains: ReturnType<typeof verifierChains>; policy: DoorCredentialPolicy;
+  /** The whole register's issuers and chain declarations; the chain table and the facets the verifier sees are both cut to the
+   *  issuers this door's policy trusts HERE, so no caller can hand the verifier an untrusted row (audit P10-federation-10). */
+  client: VerifierClient; issuers: RegisterIssuer[]; fed: Parameters<typeof verifierChains>[0]; policy: DoorCredentialPolicy;
   consume: (namespace: string, id: string, digest: string) => Promise<'CONSUMED' | 'REPLAY' | 'CONFLICT'>;
   /** THE CHALLENGE IS SINGLE-USE, AND SPENT ONLY BY A PROOF THAT VERIFIED (spec 445 / DATA-17). Called once, after the
    *  verifier's verdict is `valid` and before the nullifier is stored: the ledger DO's insert-if-absent is the atomic
@@ -156,11 +177,12 @@ export function credentialVerify(deps: {
   consumeChallenge: (challenge: { audience: string; nonce: string }) => Promise<'CONSUMED' | 'REPLAY' | 'CONFLICT'>;
 }): CredentialPresentationEvaluatorDeps['verify'] {
   return async (presentation, request) => {
+    const chains = verifierChains(deps.fed, acceptedIssuers(deps.policy, deps.issuers));
     const v = await deps.client.verify({
       presentation, request,
       // Only the trust set's facets reach the verifier: a facet the door does not accept cannot verify anything here.
       issuers: acceptedIssuers(deps.policy, deps.issuers).flatMap((i) => (i.facets ?? []).filter((f) => f.document).map((f) => ({ id: i.id, chainId: i.chainId, rowSigner: i.rowSigner ?? i.sa, attestation: f.attestation, document: f.document }))),
-      chains: deps.chains.chains, registry: deps.chains.registry,
+      chains: chains.chains, registry: chains.registry,
       // `status` is sent AS THE REGISTER STATES IT (spec 445 / DATA-18): `required` → the verifier reads the issuer's row
       // on neutral ground; `none` → the door has declared it checks no status; absent → the verifier refuses
       // (`status_check_unstated`). It used to default to `none` here, which made silence a relaxation.
