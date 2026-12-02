@@ -192,8 +192,12 @@ doors:
     # reads the transfer on the chain and records the acceptance beside the predicate admission. The organization's membership
     # treasury is a treasury agent on faithchain chartered 2026-10-16, custodied by maya through www.impact-agent.me.
     membershipPayments:
-      payee: "0x94886C8491Cd850A903d8140C3044AA475cf5D9b"
-      asset: "0xdae09066a2cc32f6203605619137dcf01a9b49ae"
+      # RE-POINTED 2026-12-02 (generation 4). The 2026-10-16 terms named a generation-1 treasury (0x94886C84…, no agent type
+      # recorded, orphaned by the 2026-11-11 reset) and the generation-1 test USDC (0xdae09066…). A faithnet Home pays in its
+      # MOCK_USDC and the runtime forces that asset, so the door must ask for it. The payee is imbnet-dues.treasury, chartered
+      # under imbreg (imbnet's registry persona at www.faithnet.me), typed, named, ap:charteredUnder ACTIVE, on faithchain.
+      payee: "0x41c3CB2584aACD3b692a90c628080F5CD6EF6Bad"
+      asset: "0xAe86bE64FAeC447e58DE215787e400DaDDD0FC89"   # faithchain deployments-faithchain.json#mockUsdc (generation 4)
       symbol: USDC
       decimals: 6
       amount: "5"
