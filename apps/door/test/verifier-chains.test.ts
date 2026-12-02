@@ -44,6 +44,11 @@ describe('verifierChains (audit P10-federation-10)', () => {
     expect(t['1']?.rpcEnv).toBe('NEUTRAL_RPC');
   });
 
+  it('a neutral-ground row that omits its endpoint, read before the one row that declares it, is no conflict (audit P10-federation-10, round 2)', () => {
+    const t = verifierChains({ registry: { chainId: 1, address: '0x' }, towns: [] }, [{ id: 'a', chainId: 1 } as unknown as RegisterIssuer, { id: 'b', chainId: 1, rpcEnv: 'NEUTRAL_RPC' } as unknown as RegisterIssuer]).chains;
+    expect(t['1']?.rpcEnv).toBe('NEUTRAL_RPC');
+  });
+
   it('the verifier is handed the chain table of the trusted issuers only, whatever register the caller holds (audit P10-federation-10)', async () => {
     let sent: { chains?: Record<string, { attestationRegistry?: string }> } = {};
     const spy = { verify: async (b: unknown) => { sent = b as typeof sent; return { valid: false, reason: 'proof_invalid' }; }, health: async () => ({}) } as unknown as VerifierClient;

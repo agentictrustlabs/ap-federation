@@ -139,21 +139,27 @@ export function verifierChains(fed: { registry: { chainId: number; address: stri
   // row declares; only neutral ground's own chain may read through FEDERATION_RPC_URL — a chain with no declared endpoint is left
   // out of the table, and the verifier refuses it, rather than reading it through some other chain's endpoint (ADR-0013).
   const neutral = fed.registry.chainId;
-  const chains: Record<string, { rpcEnv: string; universalSignatureValidator?: string; attestationRegistry?: string }> = {};
+  // Every row is read first; only then is neutral ground's FEDERATION_RPC_URL installed, for a chain no row declared an endpoint
+  // for — so the order of the rows never turns an omitted endpoint into a conflict with the one that is declared.
+  const declared: Record<string, string> = {};
+  const sets: Record<string, { universalSignatureValidator?: string; attestationRegistry?: string }> = {};
   const declare = (chainId: number, rpcEnv: string | undefined, v?: string, a?: string) => {
     const key = String(chainId);
-    const c = chains[key];
-    // One chain, one endpoint: a declared endpoint that differs from an earlier declaration fails closed, and an omitted one
-    // keeps the earlier declaration — neutral ground's FEDERATION_RPC_URL is used only when nothing declared one.
-    if (rpcEnv && c && c.rpcEnv !== rpcEnv) throw new Error(`eip155:${chainId} is declared with two different endpoints in the register`);
-    const rpc = rpcEnv ?? c?.rpcEnv ?? (chainId === neutral ? 'FEDERATION_RPC_URL' : undefined);
-    if (!rpc) return;
+    // One chain, one endpoint: a declared endpoint that differs from an earlier declaration fails closed.
+    if (rpcEnv && declared[key] && declared[key] !== rpcEnv) throw new Error(`eip155:${chainId} is declared with two different endpoints in the register`);
+    if (rpcEnv) declared[key] = rpcEnv;
+    const c = sets[key];
     // One chain, one contract set: two declarations that disagree are a configuration error, not a last-row-wins.
     if (c && ((v && c.universalSignatureValidator && c.universalSignatureValidator.toLowerCase() !== v.toLowerCase()) || (a && c.attestationRegistry && c.attestationRegistry.toLowerCase() !== a.toLowerCase()))) throw new Error(`eip155:${chainId} is declared with two different contract sets in the register`);
-    chains[key] = { rpcEnv: rpc, ...(c?.universalSignatureValidator || v ? { universalSignatureValidator: c?.universalSignatureValidator ?? v } : {}), ...(c?.attestationRegistry || a ? { attestationRegistry: c?.attestationRegistry ?? a } : {}) };
+    sets[key] = { ...(c?.universalSignatureValidator || v ? { universalSignatureValidator: c?.universalSignatureValidator ?? v } : {}), ...(c?.attestationRegistry || a ? { attestationRegistry: c?.attestationRegistry ?? a } : {}) };
   };
   for (const t of fed.towns ?? []) declare(t.chainId, t.rpcEnv, t.universalSignatureValidator, t.attestationRegistry);
   for (const i of issuers) declare(i.chainId, i.rpcEnv, i.universalSignatureValidator, i.attestationRegistry);
+  const chains: Record<string, { rpcEnv: string; universalSignatureValidator?: string; attestationRegistry?: string }> = {};
+  for (const [key, set] of Object.entries(sets)) {
+    const rpc = declared[key] ?? (Number(key) === neutral ? 'FEDERATION_RPC_URL' : undefined);
+    if (rpc) chains[key] = { rpcEnv: rpc, ...set };
+  }
   return { chains, registry: { chainId: fed.registry.chainId, address: fed.registry.address, rpcEnv: fed.registry.rpcEnv ?? 'FEDERATION_RPC_URL' } };
 }
 
