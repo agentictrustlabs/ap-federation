@@ -27,6 +27,16 @@ const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods
 const json = (body: unknown, status = 200, maxAge = 15): Response =>
   new Response(JSON.stringify(body, null, 2), { status, headers: { ...CORS, 'content-type': 'application/json; charset=utf-8', 'cache-control': `public, max-age=${maxAge}` } });
 
+/** THE PAGE'S CSP (audit P10-federation-7): no script runs but the page's own inline one, admitted by its hash; the page fetches
+ *  only this origin; nothing frames it. Computed per response because the script embeds the register. */
+async function htmlCsp(html: string): Promise<string> {
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+  const hashes = await Promise.all(scripts.map(async (s) => `'sha256-${btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))))}'`));
+  return `default-src 'none'; script-src ${hashes.join(' ') || "'none'"}; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+}
+/** An SVG opened on its own runs no script. */
+const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+
 let cached: { fed: Federation; errors: string[] } | null = null;
 function register(): { fed: Federation; errors: string[] } {
   if (!cached) {
@@ -190,7 +200,7 @@ export default {
       const signals = { towns: Object.fromEntries(towns), townEstates: Object.fromEntries(townEstates.filter((x): x is readonly [string, string[]] => x[1] !== null)), naming: naming ? naming.ok : null, kms: kms.ok, doors: Object.fromEntries(doors) };
       const scene = groundScene(fed, signals, env.PUBLIC_ORIGIN ?? url.origin);
       if (p === '/api/scene') return json({ scene, signals, at: new Date().toISOString() }, 200, 30);
-      return new Response(sceneSvg(scene), { headers: { ...CORS, 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=30' } });
+      return new Response(sceneSvg(scene), { headers: { ...CORS, 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=30', 'content-security-policy': SVG_CSP } });
     }
     if (p === '/api/credentials') {
       // THE PREDICATE GRADE, read live from each door: what it asks, which issuers the register lists, whether its verifier
@@ -210,6 +220,7 @@ export default {
     }
     if (p === '/api/health') return json({ ok: true, service: 'ap-federation-site', federation: fed.federation, towns: fed.towns.length, registerErrors: errors.length }, 200, 5);
     if (p.startsWith('/api/')) return json({ error: 'not_found' }, 404);
-    return new Response(page(fed, errors, env.PUBLIC_ORIGIN ?? url.origin), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=60' } });
+    const html = page(fed, errors, env.PUBLIC_ORIGIN ?? url.origin);
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=60', 'content-security-policy': await htmlCsp(html) } });
   },
 };
