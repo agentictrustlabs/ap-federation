@@ -8,8 +8,8 @@ import worker from '../src/index';
 import { DoorLedgerDO } from '../src/ledger-do';
 import { namespaceOf, sqliteState } from './sqlite-do';
 const ORIGIN = 'https://door.ap-federation.faithnet.io';
-const PAYEE = '0x94886C8491Cd850A903d8140C3044AA475cf5D9b'.toLowerCase();   // federation.yaml doors[impact-agent].membershipPayments.payee
-const ASSET = '0xdae09066a2cc32f6203605619137dcf01a9b49ae';                   // …asset
+const PAYEE = '0x41c3CB2584aACD3b692a90c628080F5CD6EF6Bad'.toLowerCase();   // federation.yaml doors[impact-agent].membershipPayments.payee
+const ASSET = '0xae86be64faec447e58de215787e400daddd0fc89';                   // …asset
 const LIST_PRICE = 5_000_000n;                                                // …amount "5", decimals 6
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const pad = (a: string) => `0x${'0'.repeat(24)}${a.slice(2)}`;
