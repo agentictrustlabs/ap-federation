@@ -13,6 +13,7 @@
 // the receiving estate's registry agent's, and the presenter's own. This door has no vault; the ledger is the
 // serving copy until F2.5 hands the receipt to the estate's registry agent. Wiping it loses the door's copy only:
 // every decision also went back to the presenter in the response.
+import { sha256 as sha256Sync, toBytes } from 'viem';
 import { collapseRecord, fullRecordUntil, retentionDays } from './receipt-retention.js';
 
 export interface ReplayRow { namespace: string; replayId: string; digest: string; expiresAt: string }
@@ -23,15 +24,32 @@ async function sha256Hex(s: string): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** A payment settlement: both single-use claims and the receipt, written together or not at all. */
+export interface SettleRow { txClaim: string; reference: string; txHash: string; expiresAt: string; record: Record<string, unknown> }
+
 export class DoorLedgerDO {
   private sql: SqlStorage;
+  private storage: DurableObjectStorage;
   private days: number;
   constructor(state: DurableObjectState, env: { RECEIPT_FULL_RECORD_DAYS?: string }) {
+    this.storage = state.storage;
     this.sql = state.storage.sql;
     this.days = retentionDays(env?.RECEIPT_FULL_RECORD_DAYS);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS replay (namespace TEXT NOT NULL, replay_id TEXT NOT NULL, digest TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (namespace, replay_id));
       CREATE TABLE IF NOT EXISTS receipts (seq INTEGER PRIMARY KEY AUTOINCREMENT, receipt_id TEXT NOT NULL UNIQUE, record TEXT NOT NULL, prev_hash TEXT NOT NULL, record_hash TEXT NOT NULL, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS presentations (ref TEXT PRIMARY KEY, body TEXT NOT NULL, expires_at TEXT NOT NULL);`);
+  }
+
+  /** Appends one receipt to the hash chain with no await between reading the chain's head and writing the row. */
+  private appendSync(record: Record<string, unknown>): { receiptRef: string; recordHash: string } {
+    const last = this.sql.exec<{ record_hash: string }>(`SELECT record_hash FROM receipts ORDER BY seq DESC LIMIT 1`).toArray()[0];
+    const prevHash = last?.record_hash ?? 'sha256:genesis';
+    const at = new Date().toISOString();
+    const rnd = new Uint8Array(16); crypto.getRandomValues(rnd);
+    const receiptId = `rcpt-${at.replace(/[-:.TZ]/g, '').slice(0, 17)}-${[...rnd].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+    const recordHash = `sha256:${sha256Sync(toBytes(JSON.stringify({ receiptId, prevHash, record, at }))).slice(2)}`;
+    this.sql.exec(`INSERT INTO receipts (receipt_id, record, prev_hash, record_hash, at) VALUES (?, ?, ?, ?, ?)`, receiptId, JSON.stringify(record), prevHash, recordHash, at);
+    return { receiptRef: receiptId, recordHash };
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -45,6 +63,22 @@ export class DoorLedgerDO {
       if (prior) return json({ result: prior.digest === r.digest ? 'REPLAY' : 'CONFLICT' });
       this.sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, r.namespace, r.replayId, r.digest, r.expiresAt);
       return json({ result: 'CONSUMED' });
+    }
+    if (req.method === 'POST' && url.pathname === '/settle') {
+      // ONE SETTLEMENT, ONE TRANSACTION (audit H-23): the transaction's claim, the ticket's claim and the payment receipt are
+      // checked and written inside one synchronous storage transaction. A refusal writes nothing, so a payment refused against
+      // an already-settled ticket stays unclaimed; a failure anywhere rolls all three back, so no claim is spent without its receipt.
+      const r = (await req.json()) as SettleRow;
+      const out = this.storage.transactionSync(() => {
+        this.sql.exec(`DELETE FROM replay WHERE expires_at < ?`, new Date().toISOString());
+        const taken = (ns: string, id: string) => this.sql.exec(`SELECT 1 FROM replay WHERE namespace = ? AND replay_id = ?`, ns, id).toArray().length > 0;
+        if (taken('pay-ticket-tx', r.txClaim)) return { result: 'transfer_already_settled' as const };
+        if (taken('pay-ticket', r.reference)) return { result: 'ticket_already_settled' as const };
+        this.sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, 'pay-ticket-tx', r.txClaim, r.reference, r.expiresAt);
+        this.sql.exec(`INSERT INTO replay (namespace, replay_id, digest, expires_at) VALUES (?, ?, ?, ?)`, 'pay-ticket', r.reference, r.txHash, r.expiresAt);
+        return { result: 'SETTLED' as const, ...this.appendSync(r.record) };
+      });
+      return json(out);
     }
     if (req.method === 'POST' && url.pathname === '/present') {
       const r = (await req.json()) as { ref: string; body: string; expiresAt: string };
