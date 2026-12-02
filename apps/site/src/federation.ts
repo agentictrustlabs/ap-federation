@@ -357,6 +357,7 @@ export function validateFederation(f: Federation): string[] {
       if (!/^[a-z0-9-]+\.(svc|org|team)$/.test(d.agent ?? '')) errs.push(`${dat}: agent must be a .svc / .org / .team — a person is not a company door`);
       if (d.poppy !== null && !isUrl(d.poppy)) errs.push(`${dat}.poppy: an https URL, or null for a listing: none company (the profile travels inside the invitation)`);
       if (d.poppy === null && d.requiresInvitation !== true) errs.push(`${dat}: a door with no public document requires an invitation`);
+      if (d.requiresInvitation === true && d.poppy !== null) errs.push(`${dat}: a door that requires an invitation publishes no public document (poppy: null) — its profile travels inside the invitation`);
       for (const g of d.proofGrades ?? []) if (!['identity', 'standing', 'predicate'].includes(g)) errs.push(`${dat}.proofGrades: identity | standing | predicate`);
     }
   }

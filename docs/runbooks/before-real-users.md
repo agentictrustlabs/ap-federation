@@ -16,11 +16,13 @@ re-run the named gate before the first real person relies on a door.
 | 8 | Issuer status left unchecked at a door (`credentialProofs.status: none` → the verifier's `acceptUncheckedStatus`, Ring 0 spec 445 DATA-18) | **Not used by any door**: the one door with a credential policy states `status: required`, and the verifier reads the issuer's live-credential row on neutral ground. An openac proof hides the credential's own expiry, so the status row is the only liveness a door gets; `status: none` is the door declaring that it checks none. A policy that states neither is refused (`status_check_unstated`) | Keep `required` on every door. If a door is ever set to `none` for a test, it goes on this list by name and comes off before real users | `federation.yaml` → `doors[].credentialProofs.status`; `apps/door/verifier/server.mjs` | `gate:predicate` |
 
 Also relaxed in the tree, and not on the table above (audit P10-federation-13, 2026-12-02): every estate-level identity (each
-`.estate` agent, projection signers, issuers other than imbnet-org, the membership treasuries, `faithnet-pap.svc`, the Ligonier
-door agent) is custodied by a demo persona on these development estates (accepted); `PAP_CLIENT_KEY_P256` is a raw P-256 scalar
+`.estate` agent, projection signers, every issuer — `imbnet-org` included: its register row names the demo persona maya as
+custodian — the membership treasuries, `faithnet-pap.svc`, the Ligonier door agent) is custodied by a demo persona on these
+development estates (accepted); `PAP_CLIENT_KEY_P256` is a raw P-256 scalar
 in a Worker secret and in `.secrets/pap-faithnet-client-key.env` (move it to the key service's P-256 kind); `pap-twin` runs with
 `A2A_ALLOW_LOCAL_DEVICE_KEY=true`; the door session wire lives 90 days and the PAP door's Account Token 30 days without rotation;
-both ap-federation key-service callers hold `RAW_32_BYTE_DIGEST`; the stand-in issuer's row signer and facet signer are the same
+all three ap-federation key-service caller identities hold `RAW_32_BYTE_DIGEST` (`projector-faithnet` and
+`pap-door-ligonier` in the faithnet tenant, `projector-imb` in the imb tenant); the stand-in issuer's row signer and facet signer are the same
 registry agent that anchors the estate; one `OPS_TOKEN` serves both estates' projector submissions; the verifier image's
 transitive dependencies float (no lockfile) and its base image is not pinned by digest.
 

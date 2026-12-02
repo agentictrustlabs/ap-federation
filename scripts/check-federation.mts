@@ -8,6 +8,20 @@ import { parseFederation, validateFederation } from '../apps/site/src/federation
 const text = readFileSync('federation.yaml', 'utf8');
 const fed = parseFederation(text);
 const errs = validateFederation(fed);
+// A company door's register row and its Worker agree on listing (audit P10-federation-4): the Worker's LISTING decides what the
+// door admits, so a row that says "invitation only" over a Worker that lists publicly — or the reverse — is a register error.
+const toml = readFileSync('apps/pap-door/wrangler.toml', 'utf8');
+const workerListing = new Map<string, string>();
+for (const block of toml.split(/^\[/m)) {
+  const origin = /^PUBLIC_ORIGIN\s*=\s*"([^"]+)"/m.exec(block)?.[1]; const listing = /^LISTING\s*=\s*"([^"]+)"/m.exec(block)?.[1];
+  if (origin && listing) workerListing.set(new URL(origin).origin, listing);
+}
+for (const pr of fed.protocols ?? []) for (const d of pr.companyDoors ?? []) {
+  if (!d.poppy) continue;
+  const listing = workerListing.get(new URL(d.poppy).origin);
+  if (listing === undefined) errs.push(`companyDoors[${d.agent}]: no pap-door Worker env serves ${new URL(d.poppy).origin}`);
+  else if ((listing === 'public') !== (d.requiresInvitation !== true)) errs.push(`companyDoors[${d.agent}]: requiresInvitation ${d.requiresInvitation} but the Worker's LISTING is "${listing}"`);
+}
 if (errs.length) {
   console.error(`✗ check:federation — ${errs.length} problem(s) in federation.yaml:\n`);
   for (const e of errs) console.error(`  ${e}`);
