@@ -36,11 +36,12 @@ export async function directSignInComplete(deps: SessionDeps, company: Company, 
 
 export interface DeviceSignInStart { deviceCode: string; userCode: string; verificationUri: string; verificationUriComplete?: string; intervalSeconds: number; expiresAt: number }
 
-/** PAP 4.6 step 1 — the link and code the Home shows the person. */
-export async function deviceSignInStart(deps: SessionDeps, company: Company, scopes: string[]): Promise<DeviceSignInStart | { refusal: 'DEVICE_NOT_OFFERED' } | { refusal: 'DEVICE_START_FAILED'; status: number }> {
+/** PAP 4.6 step 1 — the link and code the Home shows the person. The code is asked FOR `session` (`session_id`): a door that
+ *  binds a code to the session it will sign in (audit H-24) lets no other session of this client spend it. */
+export async function deviceSignInStart(deps: SessionDeps, company: Company, session: Session, scopes: string[]): Promise<DeviceSignInStart | { refusal: 'DEVICE_NOT_OFFERED' } | { refusal: 'DEVICE_START_FAILED'; status: number }> {
   if (!company.poppy.auth?.device || !company.metadata.device_authorization_endpoint) return { refusal: 'DEVICE_NOT_OFFERED' };
   const now = deps.now();
-  const r = await deps.fetch(company.metadata.device_authorization_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form({ client_id: deps.clientKey.binding.clientId, scope: scopes.join(' '), client_assertion_type: CLIENT_ASSERTION_TYPE, client_assertion: await clientAssertion(deps.clientKey.signer, deps.clientKey.binding.clientId, company.metadata.token_endpoint, now, deps.random) }) });
+  const r = await deps.fetch(company.metadata.device_authorization_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form({ client_id: deps.clientKey.binding.clientId, scope: scopes.join(' '), session_id: session.sessionId, client_assertion_type: CLIENT_ASSERTION_TYPE, client_assertion: await clientAssertion(deps.clientKey.signer, deps.clientKey.binding.clientId, company.metadata.token_endpoint, now, deps.random) }) });
   if (!r.ok) return { refusal: 'DEVICE_START_FAILED', status: r.status };
   const j = (await r.json()) as { device_code: string; user_code: string; verification_uri: string; verification_uri_complete?: string; interval?: number; expires_in: number };
   return { deviceCode: j.device_code, userCode: j.user_code, verificationUri: j.verification_uri, ...(j.verification_uri_complete ? { verificationUriComplete: j.verification_uri_complete } : {}), intervalSeconds: j.interval ?? 5, expiresAt: now + j.expires_in };

@@ -78,7 +78,7 @@ check('the person is only a pairwise subject at this company; her agent appears 
 check('TWIN: mediated sign-in (a password relayed) is refused by the client', 'refusal' in client.signIn.mediated(company));
 
 // ── 4. device sign-in, approved by her per-door pairwise key signing the code at the door ──
-const dev = await client.signIn.device.start(company, ['poppy:read', 'poppy:write']);
+const dev = await client.signIn.device.start(company, s0.session, ['poppy:read', 'poppy:write']);
 if ('refusal' in dev) { check('device sign-in offered', false, dev.refusal); console.log('\nPAP TWIN RED'); process.exit(1); }
 const approveDigest = keccak256(toBytes(`pap-device-approve:${company.issuer}:${dev.userCode}`));
 // The door never learns her Smart Agent: she approves with the per-door pairwise key her agent derives for THIS door (audit H-24).

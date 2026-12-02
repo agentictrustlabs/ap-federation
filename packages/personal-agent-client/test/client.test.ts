@@ -43,7 +43,7 @@ function world(opts: { requireNonce?: boolean; naming?: string; approvalKey?: st
 async function signedIn(w: ReturnType<typeof world>) {
   const d = await w.client.discover('acme.example'); if (!d.ok) throw new Error(d.refusal);
   const s = await w.client.startSession(d.company); if (!s.ok) throw new Error(s.error);
-  const dev = await w.client.signIn.device.start(d.company, ['poppy:read', 'poppy:write']); if ('refusal' in dev) throw new Error(dev.refusal);
+  const dev = await w.client.signIn.device.start(d.company, s.session, ['poppy:read', 'poppy:write']); if ('refusal' in dev) throw new Error(dev.refusal);
   w.company.approveDevice();
   const si = await w.client.signIn.device.poll(d.company, s.session, dev); if (!si.ok) throw new Error(si.error);
   return { company: d.company, session: si.session };
@@ -51,6 +51,15 @@ async function signedIn(w: ReturnType<typeof world>) {
 
 describe('personal-agent-client — the twin at unit scale', () => {
   beforeEach(() => { now = 1_760_000_000; });
+
+  it('a device sign-in is started FOR the session it will sign in: the request names it (audit H-24, round 2)', async () => {
+    const w = world();
+    const d = await w.client.discover('acme.example'); if (!d.ok) throw new Error(d.refusal);
+    const s = await w.client.startSession(d.company); if (!s.ok) throw new Error(s.error);
+    await w.client.signIn.device.start(d.company, s.session, ['poppy:read']);
+    const start = w.sent().map((b) => new URLSearchParams(b)).find((q) => q.get('grant_type') === null && q.get('scope') === 'poppy:read')!;
+    expect(start.get('session_id')).toBe(s.session.sessionId);
+  });
 
   it('the session assertion declares the vault\'s device-approval key for this company (audit H-24)', async () => {
     const KEY = '0x7777777777777777777777777777777777777777';

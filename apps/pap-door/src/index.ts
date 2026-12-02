@@ -5,10 +5,11 @@
 //   POST /oauth/token                              jwt-bearer sessions for a FOREIGN client_id (its metadata document + JWKS
 //                                                   fetched and checked, RFC 7523 client + session assertions, DPoP, jti replay);
 //                                                   device_code and refresh_token grants; errors as PAP 4.2 names them
-//   POST /oauth/device · POST /oauth/device/approve device sign-in: the person approves by SIGNING the user code with her own
-//                                                   pairwise key for this door (recovered at the door, never a Smart Agent address); the
-//                                                   first approval of a code stands, and it signs a session in only when it is the key
-//                                                   that session's client declared for the subject (`ap_approval_key`); no password
+//   POST /oauth/device · POST /oauth/device/approve device sign-in: a code is issued FOR one session (`session_id`) and bound to the
+//                                                   key that session's client declared for its subject (`ap_approval_key`); only a
+//                                                   signature by that key over the code approves it (any other is refused, not recorded);
+//                                                   the bound session exchanges it once. What this proves, and what it does not: see
+//                                                   docs/architecture/how-it-works.md "Device sign-in at a company door". No password
 //   POST /oauth/revoke                              the Account Token revoked; sessions signed out
 //   POST /api/orders/exchange                       the company's API: proposes an operation (HTTP 202, PAP Operations 4.1)
 //   GET/POST /poppy/operations/:id[/confirm|/cancel] the Operations extension. A confirm RECORDS the presenter's approved_by as its
@@ -164,12 +165,16 @@ async function knockHeaders(env: Env, method: string, body: string): Promise<Rec
   const assertion = await sessionWireSigner({ agent, wire: wire.wire, signDigest: (d) => key.sign({ hash: d }), audience: u.origin })(body, method);
   return { 'content-type': 'application/json', ...assertion, 'x-ap-request-proof': b64url(enc.encode(JSON.stringify({ claims, signature: proofSig }))) };
 }
+/** The capability the forwarded data part names. An A2A receiver built on the AP harness hands a message's data part to the run
+ *  as its material ONLY when the part carries a top-level string `skill` (ap-home agent-runtime `standard-a2a.ts`), and the run
+ *  keeps `{ skill, input }`; so the terms ride as `input` under this skill, or the company agent never sees them. */
+const EXCHANGE_SKILL = 'orders.exchange';
 /** THE FORWARDING BOUNDARY (audit P10-federation-5): the text part is the door's own sentence, naming only the door-made
  *  operation id, its revision and the enum claim; the terms and the proof travel as data, each already through its schema. */
 async function forwardToCompanyAgent(env: Env, op: OperationRow, terms: ExchangeTerms, approvedByClaim: 'user' | 'standing_permission', proof: Record<string, unknown> | null): Promise<{ state: 'in_progress' | 'succeeded' | 'failed'; taskId: string | null; runRef: string | null; said: string }> {
   if (!doorConfigured(env)) return { state: 'in_progress', taskId: null, runRef: null, said: 'the door has no session wire or key-service key; the act waits' };
   const text = `A personal agent at the company door confirms operation ${op.operationId} (revision ${op.revision}); its terms are in the data part. The presenter says approved_by=${approvedByClaim} — recorded as its claim; the owner's mandate decides.`;
-  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts: [{ text }, { data: { papOperation: { operationId: op.operationId, revision: op.revision, terms }, approvedByClaim, ...(proof ? { proof } : {}) } }], metadata: { papOperationId: op.operationId, approvedByClaim } } } });
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts: [{ text }, { data: { skill: EXCHANGE_SKILL, input: { papOperation: { operationId: op.operationId, revision: op.revision, terms }, approvedByClaim, ...(proof ? { proof } : {}) } } }], metadata: { papOperationId: op.operationId, approvedByClaim } } } });
   let r: Response;
   try { r = await f(env)(env.COMPANY_A2A, { method: 'POST', headers: await knockHeaders(env, 'SendMessage', body), body, signal: AbortSignal.timeout(60_000) }); }
   catch (e) { return { state: 'in_progress', taskId: null, runRef: null, said: `the company agent's door did not answer (${(e as Error).message}); the act waits` }; }
@@ -290,16 +295,15 @@ export default {
         return json({ access_token: s.token, token_type: 'DPoP', expires_in: 3600, scope: '', session_id: sessionId, signed_in: false });
       }
       if (grant === 'urn:ietf:params:oauth:grant-type:device_code') {
-        const d = (await L('device.get', { deviceCode: fm.get('device_code') ?? '' })).device as DeviceRow | null;
-        if (!d || d.clientId !== clientId) return oauthError('invalid_grant', 400);
-        if (!d.approved || !d.account) return oauthError('authorization_pending', 400);
         const sessionId = fm.get('session_id'); if (!sessionId) return oauthError('invalid_session', 400, { error_description: 'session_id required' });
         const prior = (await L('session.get', { sessionId })).session as SessionRow | null;
         if (!prior || prior.clientId !== clientId) return oauthError('invalid_session', 400);
-        // THE APPROVER MUST BE THE DECLARED KEY (audit H-24): the code signs in only the session whose client declared, for this
-        // subject, the key that approved it. Any other key — someone who saw the code — signs nobody in.
-        if (!prior.approvalKey) return oauthError('invalid_grant', 400, { error_description: 'device sign-in needs ap_approval_key in the session assertion' });
-        if (d.account !== `pairwise:${prior.approvalKey}`) { await receipt(env, L, { kind: 'door.sign-in', effect: 'DENY', code: 'approver is not the declared approval key', subjectDigest: await subjectDigest(env, `${clientId}|${prior.sub}`) }); return oauthError('access_denied', 400); }
+        // THE CODE IS SPENT ONCE, BY THE SESSION IT WAS BOUND TO (audit H-24): a code approved by the key that session's client
+        // declared, exchanged atomically in the ledger — another session, or the same code again, gets nothing.
+        const c = await L('device.consume', { deviceCode: fm.get('device_code') ?? '', clientId, sessionId });
+        const d = c.device as DeviceRow | null;
+        if (!d) return oauthError(c.pending ? 'authorization_pending' : 'invalid_grant', 400);
+        if (!prior.approvalKey || d.account !== `pairwise:${prior.approvalKey}`) { await receipt(env, L, { kind: 'door.sign-in', effect: 'DENY', code: 'approver is not the declared approval key', subjectDigest: await subjectDigest(env, `${clientId}|${prior.sub}`) }); return oauthError('access_denied', 400); }
         if (prior.account && prior.account !== d.account) return oauthError('account_mismatch', 400);
         const refresh = rid('pat'); const scope = scopeOf('poppy:read poppy:write', d.scope);
         await L('account.put', { account: { token: refresh, clientId, sub: prior.sub, account: d.account, scope, expiresAt: now + 30 * 86400 } satisfies AccountTokenRow });
@@ -327,7 +331,13 @@ export default {
       const ck = await clientKeys(env, clientId); if ('error' in ck) return oauthError('invalid_client', 401);
       const ca = await verifyAssertion(env, L, fm.get('client_assertion') ?? '', ck.keys, { iss: clientId, aud: tokenEndpoint, sub: clientId }, 'client', now);
       if (!ca.ok) return oauthError('invalid_client', 401);
-      const d: DeviceRow = { deviceCode: rid('dev'), userCode: userCode(), clientId, scope: fm.get('scope') ?? '', approved: false, account: null, expiresAt: now + 600 };
+      // BOUND AT ISSUE (audit H-24): the code names the session it will sign in and the key that may approve it — the one that
+      // session's client declared for its subject. A code for no session, or for one with no declared key, is not issued.
+      const sessionId = fm.get('session_id') ?? '';
+      const bound = sessionId ? (await L('session.get', { sessionId })).session as SessionRow | null : null;
+      if (!bound || bound.clientId !== clientId) return oauthError('invalid_request', 400, { error_description: 'session_id: the session this code will sign in' });
+      if (!bound.approvalKey) return oauthError('invalid_request', 400, { error_description: 'device sign-in needs ap_approval_key in the session assertion' });
+      const d: DeviceRow = { deviceCode: rid('dev'), userCode: userCode(), clientId, scope: fm.get('scope') ?? '', approved: false, account: null, expiresAt: now + 600, sessionId, expectedAccount: `pairwise:${bound.approvalKey}` };
       await L('device.put', { device: d });
       return json({ device_code: d.deviceCode, user_code: d.userCode, verification_uri: `${origin}/device`, verification_uri_complete: `${origin}/device?user_code=${encodeURIComponent(d.userCode)}`, interval: 2, expires_in: 600 });
     }
@@ -343,10 +353,11 @@ export default {
       let pairwise: Address | null = null;
       try { pairwise = (await recoverMessageAddress({ message: { raw: digest }, signature: b.signature as Hex })).toLowerCase() as Address; } catch { pairwise = null; }
       if (!pairwise) { await receipt(env, L, { kind: 'door.sign-in', effect: 'DENY', code: 'approval signature invalid', subjectDigest: await subjectDigest(env, `${origin}|${b.user_code}`) }); return json({ error: 'access_denied', detail: 'the approval signature does not recover a signer' }, 403); }
-      // The FIRST approval of a code stands: a later one, by any key, is refused rather than replacing it (audit H-24).
+      // Only the key bound to the code approves it: any other signature is refused and nothing is recorded (audit H-24).
       const r = await L('device.approve', { userCode: b.user_code, account: `pairwise:${pairwise}` });
+      if (!r.ok && r.error === 'not_the_bound_key') { await receipt(env, L, { kind: 'door.sign-in', effect: 'DENY', code: 'approval by a key not bound to the code', subjectDigest: await subjectDigest(env, `${origin}|${b.user_code}`) }); return json({ error: 'access_denied', detail: 'this code is approved only by the key the session it was issued for declared' }, 403); }
       if (!r.ok) return json({ error: r.error === 'already_approved' ? 'already_approved' : 'invalid_request', detail: String(r.error) }, r.error === 'already_approved' ? 409 : 400);
-      return json({ ok: true, says: 'approval recorded under the signing key; it signs a session in only if that is the key the session\'s client declared for this person at this door' });
+      return json({ ok: true, says: 'approved by the key bound to this code; the session it was issued for may now exchange it, once' });
     }
     if (p === '/oauth/revoke' && req.method === 'POST') {
       const fm = await form(req); const clientId = fm.get('client_id') ?? '';
