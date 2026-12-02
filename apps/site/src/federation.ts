@@ -129,7 +129,7 @@ export interface FederationProtocolsEstate {
     speaks: Record<string, string>;
     mediatedSignIn: 'refused' | { allowedIssuers: string[]; audit: 'fail-hard' };
   };
-  companyDoors?: Array<{ agent: string; poppy: string | null; requiresInvitation: boolean; proofGrades?: string[] }>;
+  companyDoors?: Array<{ agent: string; poppy: string | null; requiresInvitation: boolean; proofGrades?: string[]; /** The door's own service agent: its pap-door Worker's DOOR_AGENT. */ doorAgent?: string }>;
 }
 
 export interface Federation {
