@@ -13,8 +13,9 @@ mkdir -p "$VERIFIER_DIR" "$PROVING_DIR"
 # The verifying keys are the root of trust of the zero-knowledge check: each is checked against the digest committed in
 # apps/door/verifier/keys.sha256 — a fetched file that does not match is deleted, a kept one that does not match fails (audit P10-federation-11).
 PINS="$(dirname "$0")/../apps/door/verifier/keys.sha256"
-pinned() { # dest → exit 0 when the file is pinned and matches, 2 when it is not a pinned file, 1 on a mismatch
-  want="$(grep " $(basename "$1")\$" "$PINS" | cut -d' ' -f1)"; [ -n "$want" ] || return 2
+pinned() { # dest → exit 0 when the file is pinned and matches, 2 when it is a proving key with no pin, 1 on a mismatch or an unpinned VERIFYING key
+  want="$(grep " $(basename "$1")\$" "$PINS" | cut -d' ' -f1)"
+  if [ -z "$want" ]; then case "$(basename "$1")" in *_verifying.key) return 1 ;; *) return 2 ;; esac; fi
   have="$(sha256sum "$1" | cut -d' ' -f1)"; [ "$want" = "$have" ]
 }
 fetch() { # url dest
