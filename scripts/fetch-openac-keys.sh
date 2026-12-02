@@ -10,9 +10,21 @@ BASE="${OPENAC_KEYS_BASE_URL:-https://pub-d941fd6fc0c84bd892810e681a55edcd.r2.de
 VERIFIER_DIR="$(dirname "$0")/../apps/door/verifier/keys"
 PROVING_DIR="${OPENAC_KEYS_DIR:-$HOME/.cache/openac-5.0.0}"
 mkdir -p "$VERIFIER_DIR" "$PROVING_DIR"
+# The verifying keys are the root of trust of the zero-knowledge check: each is checked against the digest committed in
+# apps/door/verifier/keys.sha256 — a fetched file that does not match is deleted, a kept one that does not match fails (audit P10-federation-11).
+PINS="$(dirname "$0")/../apps/door/verifier/keys.sha256"
+pinned() { # dest → exit 0 when the file is pinned and matches, 2 when it is not a pinned file, 1 on a mismatch
+  want="$(grep " $(basename "$1")\$" "$PINS" | cut -d' ' -f1)"; [ -n "$want" ] || return 2
+  have="$(sha256sum "$1" | cut -d' ' -f1)"; [ "$want" = "$have" ]
+}
 fetch() { # url dest
-  if [ -s "$2" ]; then echo "  kept   $2 ($(wc -c < "$2") bytes)"; return; fi
-  echo "  fetch  $1"; curl -fsSL --retry 3 -o "$2.part" "$1" && mv "$2.part" "$2"; echo "  wrote  $2 ($(wc -c < "$2") bytes)"
+  if [ -s "$2" ]; then
+    pinned "$2" || [ $? -eq 2 ] || { echo "  MISMATCH $2 does not match its pinned digest" >&2; exit 1; }
+    echo "  kept   $2 ($(wc -c < "$2") bytes)"; return
+  fi
+  echo "  fetch  $1"; curl -fsSL --retry 3 -o "$2.part" "$1" && mv "$2.part" "$2"
+  pinned "$2" || [ $? -eq 2 ] || { rm -f "$2"; echo "  MISMATCH fetched $1 does not match its pinned digest; removed" >&2; exit 1; }
+  echo "  wrote  $2 ($(wc -c < "$2") bytes)"
 }
 echo "verifying keys → $VERIFIER_DIR"
 fetch "$BASE/1k_prepare_verifying.key" "$VERIFIER_DIR/1k_prepare_verifying.key"

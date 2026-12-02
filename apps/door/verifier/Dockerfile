@@ -7,8 +7,13 @@
 FROM node:22-slim
 WORKDIR /verifier
 COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund --no-package-lock 2>&1 | tail -2
+# A failed install fails the build (no pipe to hide it). The dependency versions are exact pins in package.json; transitive
+# versions still float until a lockfile is committed (audit P10-federation-11).
+RUN npm install --omit=dev --no-audit --no-fund --no-package-lock --loglevel=error
 COPY keys/1k_prepare_verifying.key keys/1k_show_verifying.key /keys/
+# A verifying key is the root of trust of the zero-knowledge check: the build fails unless each is the pinned one.
+COPY keys.sha256 /keys.sha256
+RUN cd /keys && sha256sum -c /keys.sha256
 COPY server.mjs ./
 ENV NODE_ENV=production PORT=8080 OPENAC_KEYS_DIR=/keys NODE_OPTIONS=--max-old-space-size=3072
 EXPOSE 8080
