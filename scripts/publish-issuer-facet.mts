@@ -17,6 +17,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
 import { createPublicClient, encodeFunctionData, http, keccak256, toBytes, type Address, type Hex } from 'viem';
+import { classifiedIsValidSig } from './lib/authority-checks.mts';
 import { parse } from 'yaml';
 import { computeFacetHash, type IssuerKeyFacetV1, type SignedIssuerKeyFacetV1 } from './lib/predicate-setup-deps.mts';
 import { associationAttestationDigest, computeAttestationUid } from '@agenticprimitives/attestations';
@@ -58,7 +59,6 @@ if ((facet.publicKeyJwk as { x?: string }).x !== x) die(`${recordFile} holds a f
 const facetHash = await computeFacetHash(facet);
 const facetDigest = `0x${facetHash.slice(7)}` as Hex;
 
-const VALIDATOR_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
 const ATTESTATION_ABI = [
   { type: 'function', name: 'assertAssociation', stateMutability: 'nonpayable', inputs: [{ name: 'req', type: 'tuple', components: [
     { name: 'schemaId', type: 'bytes32' }, { name: 'credentialType', type: 'bytes32' }, { name: 'credentialHash', type: 'bytes32' }, { name: 'offchainCredentialStatusList', type: 'bytes32' },
@@ -73,7 +73,7 @@ const personaSign = async (digest: Hex): Promise<Hex> => { const b = await j(awa
 let document = prior?.document ?? null;
 if (!document) {
   const signature = await personaSign(facetDigest);
-  const ok = await pub.readContract({ address: issuer.universalSignatureValidator, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [issuer.sa, facetDigest, signature] }).catch(() => false);
+  const ok = await classifiedIsValidSig(pub)(issuer.sa, facetDigest, signature);
   if (!ok) die(`the facet signature by ${BY} does not validate for ${issuer.sa} on eip155:${issuer.chainId} — is ${BY}'s credential a custodian of that agent?`);
   document = { facet, facetHash, signature };
   console.log(`facet ${keyId}: kid ${kid} · signed by the organization (custodian ${BY}), verified through the validator on eip155:${issuer.chainId}`);

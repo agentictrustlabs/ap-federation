@@ -112,7 +112,7 @@ export interface VerifierClient {
 export function verifierClient(env: { VERIFIER?: DurableObjectNamespace; VERIFIER_URL?: string; VERIFIER_SECRET?: string; BOUNDARY_ID: string }): VerifierClient | { error: string } {
   const url = (env.VERIFIER_URL ?? '').trim();
   if (url && env.VERIFIER) return { error: 'both VERIFIER (the Container binding) and VERIFIER_URL are set — one mechanism per deployment' };
-  if (!url && !env.VERIFIER) return { error: 'no verifier: neither the VERIFIER Container binding nor VERIFIER_URL is configured' };
+  if (!url && !env.VERIFIER) return { error: 'no verifier is configured: neither the VERIFIER Container binding nor VERIFIER_URL is configured' };
   if (!env.VERIFIER_SECRET) return { error: 'VERIFIER_SECRET is not set' };
   const secret = env.VERIFIER_SECRET;
   const send = async (path: string, init?: RequestInit) => {

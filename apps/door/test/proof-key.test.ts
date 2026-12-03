@@ -6,6 +6,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { hashMessage } from 'viem';
 import { requestProofDigest, verifyRequestProof, type AgenticRequestProofClaims } from '@agenticprimitives/admission';
 import { accountAddressOfKeyId, configuredValidator, proofKeyId } from '../src/proof-key';
+import { verifyAccountSignature } from '../src/account-signature';
 
 const who = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
 const ORIGIN = 'https://door.example';
@@ -18,6 +19,10 @@ const claims = {
   a2a: { protocolVersion: '1.0', protocolBinding: 'HTTP+JSON', operation: 'SendMessage' },
 } as unknown as AgenticRequestProofClaims;
 
+const VALIDATOR = ('0x' + '0f'.repeat(20)) as `0x${string}`;
+// A chain where the signer is an EOA: no code, and the validator recovers the signer (what it answers for an EOA).
+const EOA_CHAIN = { getCode: async () => undefined, readContract: async ({ args }: { args: readonly [`0x${string}`, `0x${string}`, `0x${string}`] }) => (await (await import('viem')).recoverAddress({ hash: args[1], signature: args[2] })).toLowerCase() === args[0].toLowerCase() };
+
 const run = async (keyId: string) => {
   const body = new Uint8Array();
   const { sha256Of } = await import('@agenticprimitives/admission');
@@ -25,7 +30,8 @@ const run = async (keyId: string) => {
   const signature = await who.signMessage({ message: await requestProofDigest(c) });
   return verifyRequestProof({
     claims: c, signature, observed: { method: 'POST', authority: 'door.example', pathAndQuery: '/federation/knock', rawBody: body }, expectedAudience: ORIGIN,
-    verifySignature: async ({ keyId: k, digest, signature: s }) => { const a = accountAddressOfKeyId(k); return !!a && a.toLowerCase() === who.address.toLowerCase() && (await import('viem')).recoverAddress({ hash: hashMessage(digest), signature: s as `0x${string}` }).then((r) => r.toLowerCase() === a.toLowerCase()); },
+    // The door's own check, over an EOA signer (no code): the universal validator answers, here by ECDSA as the real one does for an EOA.
+    verifySignature: ({ keyId: k, digest, signature: sg }) => verifyAccountSignature({ pub: EOA_CHAIN, validator: VALIDATOR }, { account: accountAddressOfKeyId(k) as `0x${string}`, hash: hashMessage(digest), signature: sg as `0x${string}` }),
     keyId, replayStore: { consume: async () => 'CONSUMED' } as never, replayNamespace: 'urn:ap:boundary:test',
   });
 };

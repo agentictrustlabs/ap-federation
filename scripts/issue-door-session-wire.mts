@@ -15,6 +15,7 @@ import { checkSessionWireShape, delegationToWire, skillSelector } from '@agentic
 import { STANDARD_SURFACE_SKILL } from '@agenticprimitives/a2a/standard';
 import { deploymentFor } from './lib/estate-deployment.mts';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
+import { classifiedIsValidSig } from './lib/authority-checks.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const addr = (v: string | undefined) => (/^0x[0-9a-fA-F]{40}$/.test(v ?? '') ? (v!.toLowerCase() as Address) : null);
@@ -57,7 +58,7 @@ const wire = delegationToWire(d);
 const refused = checkSessionWireShape(wire, { timestamp: C.timestampEnforcer, allowedMethods: C.allowedMethodsEnforcer, allowedTargets: C.allowedTargetsEnforcer }, Math.floor(Date.now() / 1000), { target, skill: STANDARD_SURFACE_SKILL });
 if (refused) { console.error(`the wire's shape is refused: ${refused}`); process.exit(1); }
 const pc = createPublicClient({ transport: http(RPC) });
-const valid = await pc.readContract({ address: C.universalSignatureValidator, abi: [{ type: 'function', name: 'isValidSig', stateMutability: 'nonpayable', inputs: [{ type: 'address' }, { type: 'bytes32' }, { type: 'bytes' }], outputs: [{ type: 'bool' }] }], functionName: 'isValidSig', args: [door, digest, d.signature] });
-if (valid !== true) { console.error(`the door agent ${door} does not accept ${by}'s signature (ERC-1271) — is ${by} its custodian? nothing written`); process.exit(1); }
+const valid = await classifiedIsValidSig(pc)(door, digest, d.signature as Hex);
+if (!valid) { console.error(`the door agent ${door} does not accept ${by}'s signature (ERC-1271) — is ${by} its custodian? nothing written`); process.exit(1); }
 writeFileSync(out, `${JSON.stringify({ type: 'ap.door-session-wire.v1', chainId: CHAIN_ID, delegationManager: C.delegationManager, digest, validUntil, wire, note: `signed by ${by} as the door agent's custodian; revoke it on chain to stop the door knocking` }, null, 2)}\n`, { mode: 0o600 });
 console.log(`door session wire: ${door} → ${delegate} · harness.ask at ${target} · until ${new Date(validUntil * 1000).toISOString().slice(0, 10)} · ERC-1271 valid · digest ${digest} → ${out}`);

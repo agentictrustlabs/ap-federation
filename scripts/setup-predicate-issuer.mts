@@ -28,6 +28,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createPublicClient, encodeFunctionData, hashMessage, http, keccak256, toBytes, type Address, type Hex } from 'viem';
+import { classifiedIsValidSig } from './lib/authority-checks.mts';
 import { privateKeyToAccount } from 'viem/accounts';
 import { parse } from 'yaml';
 import { anchorAccount } from '../apps/projector/src/config.js';
@@ -79,7 +80,6 @@ const policy = door.credentialProofs!;
 const rpc = (process.env[issuer.rpcEnv ?? 'FEDERATION_RPC_URL'] ?? '').trim() || (() => { throw new Error(`${issuer.rpcEnv ?? 'FEDERATION_RPC_URL'} is not set (set -a && . .secrets/ops.env)`); })();
 const chain = { id: issuer.chainId, name: `chain-${issuer.chainId}`, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
 const pub = createPublicClient({ chain, transport: http(rpc) });
-const VALIDATOR_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
 const ATTESTATION_ABI = [
   { type: 'function', name: 'assertAssociation', stateMutability: 'nonpayable', inputs: [{ name: 'req', type: 'tuple', components: [
     { name: 'schemaId', type: 'bytes32' }, { name: 'credentialType', type: 'bytes32' }, { name: 'credentialHash', type: 'bytes32' }, { name: 'offchainCredentialStatusList', type: 'bytes32' },
@@ -91,7 +91,7 @@ const ATTESTATION_ABI = [
 const DEP = deploymentFor(issuer.chainId);
 const ENFORCERS: EnforcerAddresses = { delegationManager: DEP.delegationManager, timestamp: DEP.timestampEnforcer, value: DEP.valueEnforcer, allowedTargets: DEP.allowedTargetsEnforcer, allowedMethods: DEP.allowedMethodsEnforcer, digestBinding: DEP.digestBindingEnforcer, payment: DEP.paymentEnforcer };
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200) }; } };
-const isValidSig = (signer: Address, hash: Hex, sig: Hex) => pub.readContract({ address: issuer.universalSignatureValidator, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [signer, hash, sig] }).catch(() => false);
+const isValidSig = classifiedIsValidSig(pub);
 /** persona-sign: EIP-191 over a 32-byte digest by the persona's custodian key; the SA's ERC-1271 answers for it. */
 async function personaSign(home: string, handle: string, digest: Hex): Promise<{ signature: Hex; agent: Address }> {
   const signin = await j(await fetch(`${home}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle, client_id: 'demo-jp' }) }));

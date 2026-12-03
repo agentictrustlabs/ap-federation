@@ -9,9 +9,9 @@
 // here; a changed revision under the old mandate parks; mediated sign-in returns the refusal; the public ledger face names nobody.
 //
 //   set -a; . .secrets/ops.env; set +a; A2A_ALLOW_LOCAL_DEVICE_KEY=true npx tsx scripts/gate-pap-twin.mts
-import { deploymentFor } from './lib/estate-deployment.mts';
 import { existsSync, readFileSync } from 'node:fs';
-import { createPublicClient, http, keccak256, toBytes, parseAbi, hashMessage, type Address, type Hex } from 'viem';
+import { createPublicClient, http, keccak256, toBytes, hashMessage, type Address, type Hex } from 'viem';
+import { classifiedIsValidSig } from './lib/authority-checks.mts';
 import { LocalEs256Signer, derivePairwiseSubject, type ExternalAccountLinkV1 } from '@agenticprimitives/key-custody';
 import { externalOperationIntentDigest, type ExternalOperationAuthorityFacts } from '@agenticprimitives/intent-engagement';
 import type { ClientKeyBindingV1 } from '@agenticprimitives/agent-profile';
@@ -24,7 +24,6 @@ const HOME = process.env.PAP_HOLDER_HOME ?? 'https://www.faithnet.me';
 const HOLDER = process.env.PAP_HOLDER ?? 'alice';
 const RPC = (process.env.FEDERATION_RPC_URL ?? '').trim() || (() => { throw new Error('FEDERATION_RPC_URL is not set'); })();
 // The holder's chain (faithnet, 34348): the universal validator of its CURRENT deployment, from the pinned contracts manifest.
-const USV = deploymentFor(34348).universalSignatureValidator as Address;
 const checks: { name: string; ok: boolean; detail: string }[] = [];
 const check = (name: string, ok: boolean, detail = '') => { checks.push({ name, ok, detail }); console.log(`${ok ? '✓' : '✗'} ${name}${detail ? ` — ${detail}` : ''}`); };
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 200) }; } };
@@ -43,7 +42,7 @@ const aliceAgent = String(signin.agent ?? '').toLowerCase() as Address; const to
 if (!/^0x[0-9a-f]{40}$/.test(aliceAgent) || !token) throw new Error(`no session for ${HOLDER} at ${HOME}`);
 const personaSign = async (digest: Hex): Promise<Hex> => { const b = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ digest }) })); if (!b.signature) throw new Error(`persona-sign: ${JSON.stringify(b).slice(0, 160)}`); return b.signature as Hex; };
 const pc = createPublicClient({ transport: http(RPC) });
-const isValidSig = (signer: Address, hash: Hex, sig: Hex) => pc.readContract({ address: USV, abi: parseAbi(['function isValidSig(address,bytes32,bytes) view returns (bool)']), functionName: 'isValidSig', args: [signer, hash, sig] }).catch(() => false) as Promise<boolean>;
+const isValidSig = classifiedIsValidSig(pc);
 
 // ── the person's vault, in memory for the gate (her real vault is the Home's; the client never sees a token in clear) ──
 const links = new Map<string, ExternalAccountLinkV1>(); const sealed = new Map<string, string>();

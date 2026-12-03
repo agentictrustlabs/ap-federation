@@ -38,7 +38,7 @@ function sides() {
   const asked: Array<{ chainId: number; validator: Address; signer: Address }> = [];
   const side = (chainId: number): ChainSide => ({
     validator: VALIDATOR,
-    pub: { readContract: async ({ address, args }) => { asked.push({ chainId, validator: address, signer: args[0] }); return (await recoverAddress({ hash: args[1], signature: args[2] })).toLowerCase() === args[0].toLowerCase(); } },
+    pub: { getCode: async () => undefined, readContract: async ({ address, args }) => { asked.push({ chainId, validator: address, signer: args[0] }); return (await recoverAddress({ hash: args[1], signature: args[2] })).toLowerCase() === args[0].toLowerCase(); } },
   });
   return { asked, side };
 }
@@ -85,7 +85,7 @@ describe('the door verifies the subject\'s signature on the presenting estate\'s
   });
 
   it('an unreadable chain is a refusal, not an acceptance', async () => {
-    const { verify } = verifierWith({ clientFor: () => ({ validator: VALIDATOR, pub: { readContract: async () => { throw new Error('rpc down'); } } }) });
+    const { verify } = verifierWith({ clientFor: () => ({ validator: VALIDATOR, pub: { getCode: async () => { throw new Error('rpc down'); }, readContract: async () => { throw new Error('rpc down'); } } }) });
     expect(await verify(await signed(subject, estatesHalf()), roots, expectFor(SUBJECT))).toMatchObject({ ok: false, code: 'subject_signature_invalid' });
   });
 });

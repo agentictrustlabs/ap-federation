@@ -11,7 +11,8 @@
 //   · THE CHAIN IS DECLARED OR IT IS AN ERROR. The chain is the subject's, named by whoever verifies; the register's
 //     `towns[]` row for it gives the endpoint (an environment variable — it carries an app token) and the validator.
 //     A chain with no row, no endpoint or no validator is a refusal with the reason, never a read on some other chain.
-import { createPublicClient, http, type Address, type Hex } from 'viem';
+import { createPublicClient, http, recoverAddress, type Address, type Hex } from 'viem';
+import { classifyAccountCode } from '@agenticprimitives/types';
 
 /** The register's row for a chain: how to reach it and which validator answers for a signature there. */
 export interface TownRow { id: string; chainId: number; rpcEnv?: string; universalSignatureValidator?: Address }
@@ -41,6 +42,23 @@ export function subjectSignatureCheckFor(towns: readonly TownRow[] | undefined, 
   if (!rpc) throw new Error(`${town.rpcEnv ?? `an rpcEnv for town ${town.id}`} is not set — the subject's signature is read on eip155:${chainId} over it`);
   const pub = createPublicClient({ chain: { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } } }, transport: http(rpc) });
   const validator = town.universalSignatureValidator;
-  return async (subject, digest, signature) =>
-    (await pub.readContract({ address: validator, abi: UNIVERSAL_VALIDATOR_ABI, functionName: 'isValidSig', args: [subject, digest, signature] })) as boolean;
+  return (subject, digest, signature) => subjectSignatureAnswer(pub, validator, subject, digest, signature);
+}
+
+/** What the check needs of a chain: an account's code and the validator read. */
+export interface SubjectSignatureChain {
+  getCode(args: { address: Address }): Promise<Hex | undefined>;
+  readContract(args: { address: Address; abi: typeof UNIVERSAL_VALIDATOR_ABI; functionName: 'isValidSig'; args: readonly [Address, Hex, Hex] }): Promise<unknown>;
+}
+
+/**
+ * The subject judged by what its address IS (spec 448 §0, review M-3), as the door judges it: an EIP-7702 designator by ECDSA
+ * only (its attached code is never asked), any other account through the validator. A failed READ still throws, as it always did: "could not ask" is not "invalid".
+ */
+export async function subjectSignatureAnswer(pub: SubjectSignatureChain, validator: Address, subject: Address, digest: Hex, signature: Hex): Promise<boolean> {
+  const code = await pub.getCode({ address: subject });
+  if (classifyAccountCode(code) === 'eip7702-designator') {
+    try { return (await recoverAddress({ hash: digest, signature })).toLowerCase() === subject.toLowerCase(); } catch { return false; }
+  }
+  return (await pub.readContract({ address: validator, abi: UNIVERSAL_VALIDATOR_ABI, functionName: 'isValidSig', args: [subject, digest, signature] })) === true;
 }

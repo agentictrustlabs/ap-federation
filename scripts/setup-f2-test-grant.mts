@@ -15,6 +15,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createPublicClient, hashMessage, http, type Address, type Hex } from 'viem';
+import { classifiedIsValidSig } from './lib/authority-checks.mts';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { buildCaveat, encodeAllowedMethodsTerms, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { skillSelector } from '@agenticprimitives/a2a';
@@ -72,11 +73,10 @@ const towns = (parse(readFileSync('federation.yaml', 'utf8')) as { towns?: { cha
 const homeRpc = chainId === fed.registry.chainId ? (process.env.FEDERATION_RPC_URL ?? '') : String(process.env[towns.find((t) => t.chainId === chainId)?.rpcEnv ?? ''] ?? '');
 if (!homeRpc) throw new Error(`no endpoint for the estate's home chain eip155:${chainId} (the town's rpcEnv)`);
 const pub = createPublicClient({ chain: { id: chainId, name: 'h', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [homeRpc] } } }, transport: http(homeRpc) });
-const USV = (DEP ? String(DEP.universalSignatureValidator) : CONTRACTS.universalSignatureValidator) as Address;
-const VALIDATOR_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
 // A persona signs EIP-191 over the digest (memory: EOA delegator signs EIP-191); her Smart Agent accepts its custodian under ERC-1271.
-const okRaw = await pub.readContract({ address: USV, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [d.delegator, digest, d.signature] }).catch(() => false);
-const ok191 = okRaw ? true : await pub.readContract({ address: USV, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [d.delegator, hashMessage({ raw: digest }), d.signature] }).catch(() => false);
+const isValidSig = classifiedIsValidSig(pub);
+const okRaw = await isValidSig(d.delegator as Address, digest, d.signature as Hex);
+const ok191 = okRaw ? true : await isValidSig(d.delegator as Address, hashMessage({ raw: digest }), d.signature as Hex);
 if (!okRaw && !ok191) throw new Error(`the wire's signature does not verify for ${d.delegator} on chain ${chainId} — nothing written`);
 console.log(`wire ${digest} — ${by} (${d.delegator}) → ${me.address}, harness.read, 365d; signature verified (${okRaw ? 'raw digest' : 'EIP-191'})`);
 writeFileSync(`.secrets/f2-test-wire${estateId === 'impact-agent' ? '' : `-${estateId}`}.json`, JSON.stringify({ estate: estateId, chainId, delegationManager: C.delegationManager, digest, delegation: { ...d, salt: d.salt.toString() }, by, issuedAt: new Date().toISOString() }, null, 2), { mode: 0o600 });

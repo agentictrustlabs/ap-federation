@@ -13,10 +13,11 @@
     "deploy:impact-agent": "wrangler deploy --env impact-agent"
   },
   "dependencies": {
-    "@agenticprimitives/admission": "0.0.0-alpha.23",
-    "@agenticprimitives/delegation": "1.0.0-alpha.49",
-    "@agenticprimitives/estate-projection": "0.0.0-alpha.24",
-    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.23",
+    "@agenticprimitives/admission": "0.0.0-alpha.24",
+    "@agenticprimitives/delegation": "1.0.0-alpha.50",
+    "@agenticprimitives/estate-projection": "0.0.0-alpha.25",
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.24",
+    "@agenticprimitives/types": "1.0.0-alpha.50",
     "@cloudflare/containers": "0.3.7",
     "viem": "2.52.2",
     "yaml": "2.8.1"
