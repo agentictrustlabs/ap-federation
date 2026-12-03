@@ -35,9 +35,10 @@ import { createAdmissionEngine, credentialPresentationEvaluator, foreignEstateEv
 import { credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierClient, type DoorCredentialPolicy, type RegisterIssuer, acceptedIssuers, issuerOfKey } from './credential';
 import type { PrivatePresentationV1 } from '@agenticprimitives/privacy-credentials';
 import { readAnchoredRoots, type AuthorityPresentationV1 } from '@agenticprimitives/estate-projection';
-import { acceptBearerV1From, presentationVerifier, VALIDATOR_ABI } from './presentation';
+import { acceptBearerV1From, presentationVerifier } from './presentation';
 import { createPublicClient, formatUnits, hashMessage, http, keccak256, parseUnits, toHex, type Address, type Hex } from 'viem';
 import { proofKeyId, accountAddressOfKeyId, configuredValidator } from './proof-key';
+import { verifyAccountSignature } from './account-signature';
 import { issueChallenge, verifyChallengeHeader } from './challenge';
 
 import { parse as parseYaml } from 'yaml';
@@ -233,9 +234,9 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
     claims: proof.claims, signature: proof.signature,
     observed: { method: req.method, authority: url.host, pathAndQuery: url.pathname + url.search, rawBody },
     expectedAudience: env.PUBLIC_ORIGIN,
-    // The principal's own key signed the proof digest (EIP-191 over the digest string); the universal validator
-    // answers for an EOA, a deployed Smart Agent (ERC-1271) or a counterfactual one (ERC-6492) alike.
-    verifySignature: async ({ keyId, digest, signature }) => (await signerSide.pub.readContract({ address: signerSide.validator as Address, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [(accountAddressOfKeyId(keyId) ?? keyId) as Address, hashMessage(digest), signature as Hex] })) as boolean,
+    // The principal's own key signed the proof digest (EIP-191 over the digest string); the signer is classified first —
+    // a designator by ECDSA only, any other account through the universal validator (`verifyAccountSignature`).
+    verifySignature: ({ keyId, digest, signature }) => verifyAccountSignature({ pub: signerSide.pub, validator: signerSide.validator as Address }, { account: (accountAddressOfKeyId(keyId) ?? keyId) as Address, hash: hashMessage(digest), signature: signature as Hex }),
     keyId: proofKeyId(proof.claims),
     replayStore: L.replayStore, replayNamespace: env.BOUNDARY_ID,
   });
@@ -450,7 +451,7 @@ export default {
         acceptedIssuers: policy?.issuers ?? [],
         receipts: { fullRecordDays: retentionDays(env.RECEIPT_FULL_RECORD_DAYS), says: 'a receipt keeps its parties for this many days, then collapses to kind · effect · codes · decision; its hash in the chain never changes' },
         issuers: acceptedIssuers(policy, register().issuers).map((i) => ({ id: i.id, estate: i.estate, sa: i.sa, chainId: i.chainId, facets: (i.facets ?? []).map((f) => ({ keyId: f.keyId, attestation: f.attestation ?? null, thumbprint: f.document?.facet ? (f.document.facet as { publicKeyJwk?: { kid?: string } }).publicKeyJwk?.kid ?? null : null })) })),
-        verifier: v ? ('error' in v ? { configured: false, error: v.error } : { configured: true, placement: `node:${v.placement}`, ...health }) : { configured: false, error: 'this door has no credential policy' },
+        'verifier': v ? ('error' in v ? { configured: false, error: v.error } : { configured: true, placement: `node:${v.placement}`, ...health }) : { configured: false, error: 'this door has no credential policy' },
         challenge: `POST /federation/challenge { subject: <the pairwise account> }; POST /federation/present { presentation } → ref; then knock with x-ap-request-proof (signed by it), x-ap-challenge and x-ap-credential-presentation: <ref>`,
         says: 'A predicate held is evidence about a credential, never a claim about a person and never authority: the estate\'s own mandate still governs every act.',
       }, 200, { 'cache-control': 'public, max-age=30' });

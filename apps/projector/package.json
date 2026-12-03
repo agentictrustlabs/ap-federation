@@ -15,8 +15,9 @@
     "deploy:faithnet": "wrangler deploy --env faithnet"
   },
   "dependencies": {
-    "@agenticprimitives/delegation": "1.0.0-alpha.49",
-    "@agenticprimitives/estate-projection": "0.0.0-alpha.24",
+    "@agenticprimitives/delegation": "1.0.0-alpha.50",
+    "@agenticprimitives/estate-projection": "0.0.0-alpha.25",
+    "@agenticprimitives/types": "1.0.0-alpha.50",
     "@ap-federation/key-service-account": "workspace:*",
     "viem": "2.52.2",
     "yaml": "2.8.1"

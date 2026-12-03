@@ -26,14 +26,11 @@
 // standing header for it.
 import { verifyAuthorityPresentation, type AnchoredRoots, type AuthorityPresentationV1, type PresentationVerdict } from '@agenticprimitives/estate-projection';
 import type { Address, Hex } from 'viem';
-
-export const VALIDATOR_ABI = [
-  { type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] },
-] as const;
+import { verifyAccountSignature, type AccountSignatureClient } from './account-signature';
 
 /** What the door needs of a chain to ask an account about a signature: a contract read and that chain's validator. */
 export interface ChainSide {
-  pub: { readContract(args: { address: Address; abi: typeof VALIDATOR_ABI; functionName: 'isValidSig'; args: readonly [Address, Hex, Hex] }): Promise<unknown> };
+  pub: AccountSignatureClient;
   validator: Address;
 }
 
@@ -68,8 +65,9 @@ export function presentationVerifier(deps: PresentationVerifierDeps) {
     if (!side) return { ok: false, code: 'subject_chain_unreachable', reason: `this door has no endpoint or validator for eip155:${chainId}, the presenting estate's home chain; the signature is never read on another chain` };
     return verifyAuthorityPresentation(pres, roots, expect, {
       chainId, acceptBearerV1,
-      verifySubjectSignature: async (subject, digest, signature) =>
-        (await side.pub.readContract({ address: side.validator, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [subject, digest, signature] })) === true,
+      // The subject is classified first (spec 448 §0, review M-3): an EIP-7702 designator answers by ECDSA only, any other
+      // account through the universal validator. The digest is the EIP-712 digest, never wrapped in EIP-191.
+      verifySubjectSignature: (subject, digest, signature) => verifyAccountSignature(side, { account: subject as Address, hash: digest as Hex, signature: signature as Hex }),
     });
   };
 }

@@ -16,6 +16,7 @@
 //     --issued <act result 1>.json --revoked <act result 2>.json --stale-status <status>.json --device .secrets/hannah-device-key.json
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createPublicClient, hashMessage, http, type Address, type Hex } from 'viem';
+import { classifiedIsValidSig } from './lib/authority-checks.mts';
 import { privateKeyToAccount } from 'viem/accounts';
 import { parse } from 'yaml';
 import { buildStandingWire, signedStandingWire, PRESENTATION_CAPABILITY, type EnforcerAddresses } from '@agenticprimitives/delegation';
@@ -50,7 +51,6 @@ const ENFORCERS: EnforcerAddresses = { delegationManager: D.delegationManager!, 
 for (const [k, v] of Object.entries(ENFORCERS)) if (!/^0x[0-9a-fA-F]{40}$/.test(String(v))) throw new Error(`deployments for chain ${chainId} have no ${k}`);
 const rpc = (process.env[issuer.rpcEnv ?? 'FEDERATION_RPC_URL'] ?? '').trim() || (() => { throw new Error(`${issuer.rpcEnv} is not set`); })();
 const pub = createPublicClient({ transport: http(rpc) });
-const VALIDATOR_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200) }; } };
 
 const env = readFileSync('.secrets/predicate-visitor.env', 'utf8');
@@ -92,7 +92,7 @@ if (!/^0x[0-9a-f]{40}$/.test(holderAgent) || holderAgent !== c.agent.toLowerCase
 const { standing } = buildStandingWire({ template: 'present-as-me', delegator: holderAgent, delegate: runtime.address, capability: PRESENTATION_CAPABILITY, presentation: { audiences: [DOOR], predicateDigests: [predicateDigest], issuerKeyIds: [issuerKeyId] }, validForSeconds: 180 * 86_400, enforcers: ENFORCERS, chainId, delegationManager: ENFORCERS.delegationManager });
 const signed = await j(await fetch(`${HOLDER_HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${signin.homeSession}` }, body: JSON.stringify({ digest: standing.ref }) }));
 if (!signed.signature) throw new Error(`persona-sign refused for ${HOLDER}: ${JSON.stringify(signed).slice(0, 200)}`);
-const ok = await pub.readContract({ address: issuer.universalSignatureValidator, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [holderAgent, hashMessage({ raw: standing.ref }), signed.signature as Hex] }).catch(() => false);
+const ok = await classifiedIsValidSig(pub)(holderAgent, hashMessage({ raw: standing.ref }), signed.signature as Hex);
 if (!ok) throw new Error(`the standing wire's signature does not validate for ${HOLDER} (${holderAgent}) on eip155:${chainId} — nothing written`);
 const wire = { ...signedStandingWire(standing, signed.signature as Hex), holder: HOLDER, holderHome: HOLDER_HOME, door: DOOR, predicateDigest, issuerKeyId, issuedAt: now };
 console.log(`standing wire ${standing.ref}: ${HOLDER} (${holderAgent}) → runtime ${runtime.address} · audience ${DOOR} · predicate ${predicateDigest} · issuer ${issuerKeyId}`);

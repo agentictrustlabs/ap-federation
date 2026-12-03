@@ -11,11 +11,12 @@
 // evidence and the estate's own mandate still governs every act.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createPublicClient, hashMessage, http, type Address, type Hex } from 'viem';
+import type { Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { compileOpenAcPredicates, deriveNullifier, prepareOpenAcCredential, presentOpenAc, OPENAC_SUITE, type PredicateClaimV1, type PrivatePresentationV1, type ProofRequestV1, type ProvingBackendPort, type OpenAcPreparedCredentialV1 } from '@agenticprimitives/privacy-credentials';
 import { createOpenAcBackend, OPENAC_SDK_BUNDLE_VERSION } from '@agenticprimitives/privacy-credentials-openac';
 import { deviceSignerFor, boundEvidenceFromEnv, type DeviceKeyRef } from './predicate-device-key.mts';
+import { observedMandateChecks } from './authority-checks.mts';
 import { createPresentationRelease, deriveFromStanding, hashDelegation, intentDigest, presentationIntent, PRESENTATION_RAR_TYPE, type Delegation, type StandingWireV1 } from '@agenticprimitives/delegation';
 
 export interface DoorCredentialPolicy {
@@ -76,18 +77,11 @@ export function predicateDigestOf(predicates: PredicateClaimV1[] | undefined): H
   return intentDigest(compiled.expression);
 }
 
-/** The chain-side checks a release judges a mandate with: revocation on the DelegationManager, the signature through
- *  the universal validator (EIP-191 over the EIP-712 digest, the form every wire here is signed in), the digest itself. */
+/** The chain-side checks a release judges a mandate with: revocation on the DelegationManager and the signature (EIP-191 over
+ *  the EIP-712 digest, the form every wire here is signed in), each answered WITH the chain read it rested on (spec 450
+ *  wave 1: a plain boolean now reads as revoked / unverified), plus the digest itself. See `./authority-checks.mts`. */
 export function mandateChecks(chain: { chainId: number; rpcUrl: string; delegationManager: Address; universalSignatureValidator: Address }) {
-  const c = { id: chain.chainId, name: `chain-${chain.chainId}`, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [chain.rpcUrl] } } } as const;
-  const pub = createPublicClient({ chain: c, transport: http(chain.rpcUrl) });
-  const IS_REVOKED = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
-  const VALIDATOR = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
-  return {
-    isRevoked: async (d: Delegation) => (await pub.readContract({ address: chain.delegationManager, abi: IS_REVOKED, functionName: 'isRevoked', args: [hashDelegation(d, chain.chainId, chain.delegationManager)] })) as boolean,
-    verifySignature: async ({ signer, digest, signature }: { signer: Address; digest: Hex; signature: Hex }) => (await pub.readContract({ address: chain.universalSignatureValidator, abi: VALIDATOR, functionName: 'isValidSig', args: [signer, hashMessage({ raw: digest }), signature] })) as boolean,
-    delegationDigest: (d: Delegation) => hashDelegation(d, chain.chainId, chain.delegationManager),
-  };
+  return observedMandateChecks(chain);
 }
 
 export interface PresentUnderWireInput {
