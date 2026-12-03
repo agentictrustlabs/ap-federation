@@ -24,7 +24,7 @@ COMPANY_HOMEPAGE = "http://localhost:3000"
 DOOR_AGENT = "0x0000000000000000000000000000000000000000"
 LISTING = "public"
 CHAIN_ID = "34348"
-UNIVERSAL_SIGNATURE_VALIDATOR = "0xeDd56f500325D4701B9985A34e5Fa6EED6716137"
+# UNIVERSAL_SIGNATURE_VALIDATOR: per [env.*] only (the top-level value was a generation-1 address; a bare deploy must not carry it).
 
 [env.ligonier]
 name = "ap-federation-pap-door-ligonier"

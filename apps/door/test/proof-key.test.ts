@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { privateKeyToAccount } from 'viem/accounts';
 import { hashMessage } from 'viem';
 import { requestProofDigest, verifyRequestProof, type AgenticRequestProofClaims } from '@agenticprimitives/admission';
-import { accountAddressOfKeyId, proofKeyId } from '../src/proof-key';
+import { accountAddressOfKeyId, configuredValidator, proofKeyId } from '../src/proof-key';
 
 const who = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
 const ORIGIN = 'https://door.example';
@@ -43,5 +43,12 @@ describe('the door presents the proof key exactly as the claims spell it', () =>
     expect(accountAddressOfKeyId(agent)).toBe(who.address);
     expect(accountAddressOfKeyId(who.address)).toBe(who.address);
     expect(accountAddressOfKeyId('not-an-account')).toBeNull();
+  });
+});
+
+describe('the door has no default validator', () => {
+  it('an unset, empty, zero or malformed UNIVERSAL_SIGNATURE_VALIDATOR is not a validator (twin of a stale top-level var)', () => {
+    for (const v of [undefined, '', '   ', '0x', '0x' + '0'.repeat(40), 'not-an-address', 42]) expect(configuredValidator(v)).toBeNull();
+    expect(configuredValidator('0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E')).toBe('0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E');
   });
 });

@@ -8,6 +8,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev": "wrangler dev",
+    "deploy": "node ../../scripts/wrangler-deploy.mjs",
     "deploy:faithnet": "wrangler deploy --env faithnet",
     "deploy:impact-agent": "wrangler deploy --env impact-agent"
   },

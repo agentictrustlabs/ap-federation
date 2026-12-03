@@ -29,7 +29,9 @@ TARGET_AGENT_ID = "eip155:34349:0xa191daf9c752a5888ca8eed865ae3c056e1f0dad"
 TARGET_RUNTIME_ID = "urn:ap:runtime:impact-agent:prod"
 CHAIN_ID = "34348"
 REGISTRY_ADDRESS = "0x489E2b147C7F13fCf1c9e7A827a4D9Fd7bE2FEb9"
-UNIVERSAL_SIGNATURE_VALIDATOR = "0xeDd56f500325D4701B9985A34e5Fa6EED6716137"
+# UNIVERSAL_SIGNATURE_VALIDATOR is deliberately NOT set here: it is a chain's contract, declared per [env.*] from that chain's
+# deployment manifest. The top-level value was a generation-1 address; a deploy without --env must not carry a stale one (the
+# door refuses to verify a proof when it is unset — `clientFor` answers null, the caller is refused).
 MAX_AGE_SECONDS = "86400"
 # Ring 0 spec 445 §3.8 — a presentation is proof of possession. ACCEPT_BEARER_V1 is deliberately NOT set: a
 # merkle-membership-v1 (pre-445, bearer) presentation is refused. Setting it to exactly "true" on ONE env is a changeover
@@ -38,7 +40,7 @@ MAX_AGE_SECONDS = "86400"
 # ACCEPT_BEARER_V1 = "true"
 # receipt retention (federation.yaml doors[].receipts.fullRecordDays): parties leave the record after this many days
 RECEIPT_FULL_RECORD_DAYS = "30"
-PROFILE_RESOLVER = "0xB03F7C06ad3274F584AB72794406D639c02A45e1"
+# PROFILE_RESOLVER: per [env.*] only (the top-level value was the generation-1 resolver).
 
 [[rules]]
 type = "Text"

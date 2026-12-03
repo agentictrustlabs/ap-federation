@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "projector": "tsx bin/projector.mts",
+    "deploy": "node ../../scripts/wrangler-deploy.mjs",
     "deploy:faithnet": "wrangler deploy --env faithnet"
   },
   "dependencies": {

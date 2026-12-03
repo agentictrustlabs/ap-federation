@@ -14,3 +14,7 @@ export const proofKeyId = (claims: Pick<AgenticRequestProofClaims, 'actingAgentI
 
 /** The account address a key id names, for the validator call; null when it is not an account id. */
 export const accountAddressOfKeyId = (keyId: string): `0x${string}` | null => (CAIP10.exec(keyId)?.[1] ?? (/^0x[0-9a-fA-F]{40}$/.test(keyId) ? keyId : null)) as `0x${string}` | null;
+
+/** The configured signature validator, or null. An unset or malformed value is "this deployment cannot verify on its own
+ *  chain" (the caller is refused), never an address to guess: the top-level wrangler vars carry no validator on purpose. */
+export const configuredValidator = (v: unknown): `0x${string}` | null => (typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v.trim()) && !/^0x0{40}$/i.test(v.trim()) ? (v.trim() as `0x${string}`) : null);

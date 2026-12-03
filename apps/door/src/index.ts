@@ -37,7 +37,7 @@ import type { PrivatePresentationV1 } from '@agenticprimitives/privacy-credentia
 import { readAnchoredRoots, type AuthorityPresentationV1 } from '@agenticprimitives/estate-projection';
 import { acceptBearerV1From, presentationVerifier, VALIDATOR_ABI } from './presentation';
 import { createPublicClient, formatUnits, hashMessage, http, keccak256, parseUnits, toHex, type Address, type Hex } from 'viem';
-import { proofKeyId, accountAddressOfKeyId } from './proof-key';
+import { proofKeyId, accountAddressOfKeyId, configuredValidator } from './proof-key';
 import { issueChallenge, verifyChallengeHeader } from './challenge';
 
 import { parse as parseYaml } from 'yaml';
@@ -107,9 +107,9 @@ const chainOf = (caip10: string): number | null => { const m = caip10.match(/^ei
 /** A read client for one chain, with that chain's signature validator: the registry's own for its chain, else the town's
  *  declared endpoint and validator. `null` when this deployment cannot reach that chain — which is an answer (refuse),
  *  never a reason to verify on some other chain (ADR-0013). */
-function clientFor(env: Env, chainId: number): { pub: ReturnType<typeof createPublicClient>; validator: Address } | null {
+function clientFor(env: Env, chainId: number): { pub: ReturnType<typeof createPublicClient>; validator: Address | null } | null {
   const mk = (rpc: string) => createPublicClient({ chain: { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } } }, transport: http(rpc) });
-  if (chainId === Number(env.CHAIN_ID)) return env.FEDERATION_RPC_URL ? { pub: mk(env.FEDERATION_RPC_URL), validator: env.UNIVERSAL_SIGNATURE_VALIDATOR as Address } : null;
+  if (chainId === Number(env.CHAIN_ID)) return env.FEDERATION_RPC_URL ? { pub: mk(env.FEDERATION_RPC_URL), validator: configuredValidator(env.UNIVERSAL_SIGNATURE_VALIDATOR) } : null;
   const town = register().towns.find((t) => t.chainId === chainId);
   const rpc = town?.rpcEnv ? String(env[town.rpcEnv] ?? '').trim() : '';
   if (!town || !rpc || !town.universalSignatureValidator) return null;
@@ -225,7 +225,7 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
   // registry's because that is the chain at hand. A chain this door cannot reach is refused and logged as such.
   const signerChain = chainOf(proof.claims.actingAgentId ?? '');
   const signerSide = signerChain === null ? null : clientFor(env, signerChain);
-  if (!signerSide) {
+  if (!signerSide || !signerSide.validator) {
     await L.audit.append({ kind: 'door.authentication', effect: 'DENY', code: 'SIGNER_CHAIN_UNREACHABLE', detail: `no endpoint or validator for eip155:${signerChain ?? '?'}`, actingAgentId: proof.claims.actingAgentId, at: new Date().toISOString() }).catch(() => undefined);
     return json({ error: 'authentication_failed' }, 401);
   }
@@ -235,7 +235,7 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
     expectedAudience: env.PUBLIC_ORIGIN,
     // The principal's own key signed the proof digest (EIP-191 over the digest string); the universal validator
     // answers for an EOA, a deployed Smart Agent (ERC-1271) or a counterfactual one (ERC-6492) alike.
-    verifySignature: async ({ keyId, digest, signature }) => (await signerSide.pub.readContract({ address: signerSide.validator, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [(accountAddressOfKeyId(keyId) ?? keyId) as Address, hashMessage(digest), signature as Hex] })) as boolean,
+    verifySignature: async ({ keyId, digest, signature }) => (await signerSide.pub.readContract({ address: signerSide.validator as Address, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [(accountAddressOfKeyId(keyId) ?? keyId) as Address, hashMessage(digest), signature as Hex] })) as boolean,
     keyId: proofKeyId(proof.claims),
     replayStore: L.replayStore, replayNamespace: env.BOUNDARY_ID,
   });
@@ -333,7 +333,8 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
       // default. An estate the register does not know, or a chain this door cannot reach, is a refusal by name.
       verify: presentationVerifier({
         homeChainOf: (id) => { const row = registerEstateOf(id); return row ? (row.homeChainId ?? row.chainId) : null; },
-        clientFor: (chainId) => clientFor(env, chainId),
+        // A chain with no configured validator cannot verify a signature: refused by name, never guessed.
+        clientFor: (chainId) => { const c = clientFor(env, chainId); return c && c.validator ? { pub: c.pub, validator: c.validator } : null; },
         acceptBearerV1: acceptBearerV1From(env.ACCEPT_BEARER_V1),
       }),
       challengeFor: () => (challenge.ok ? { nonce: challenge.nonce, audience: challenge.audience } : null),
