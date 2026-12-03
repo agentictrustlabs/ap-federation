@@ -9,6 +9,7 @@
 // here; a changed revision under the old mandate parks; mediated sign-in returns the refusal; the public ledger face names nobody.
 //
 //   set -a; . .secrets/ops.env; set +a; A2A_ALLOW_LOCAL_DEVICE_KEY=true npx tsx scripts/gate-pap-twin.mts
+import { deploymentFor } from './lib/estate-deployment.mts';
 import { existsSync, readFileSync } from 'node:fs';
 import { createPublicClient, http, keccak256, toBytes, parseAbi, hashMessage, type Address, type Hex } from 'viem';
 import { LocalEs256Signer, derivePairwiseSubject, type ExternalAccountLinkV1 } from '@agenticprimitives/key-custody';
@@ -22,7 +23,8 @@ const DOOR = (process.env.PAP_DOOR_DOMAIN ?? 'ligonier-door.ap-federation.faithn
 const HOME = process.env.PAP_HOLDER_HOME ?? 'https://www.faithnet.me';
 const HOLDER = process.env.PAP_HOLDER ?? 'alice';
 const RPC = (process.env.FEDERATION_RPC_URL ?? '').trim() || (() => { throw new Error('FEDERATION_RPC_URL is not set'); })();
-const USV = '0xeDd56f500325D4701B9985A34e5Fa6EED6716137' as Address;
+// The holder's chain (faithnet, 34348): the universal validator of its CURRENT deployment, from the pinned contracts manifest.
+const USV = deploymentFor(34348).universalSignatureValidator as Address;
 const checks: { name: string; ok: boolean; detail: string }[] = [];
 const check = (name: string, ok: boolean, detail = '') => { checks.push({ name, ok, detail }); console.log(`${ok ? '✓' : '✗'} ${name}${detail ? ` — ${detail}` : ''}`); };
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 200) }; } };

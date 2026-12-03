@@ -37,7 +37,9 @@ import type { PrivatePresentationV1 } from '@agenticprimitives/privacy-credentia
 import { readAnchoredRoots, type AuthorityPresentationV1 } from '@agenticprimitives/estate-projection';
 import { acceptBearerV1From, presentationVerifier, VALIDATOR_ABI } from './presentation';
 import { createPublicClient, formatUnits, hashMessage, http, keccak256, parseUnits, toHex, type Address, type Hex } from 'viem';
+import { proofKeyId, accountAddressOfKeyId } from './proof-key';
 import { issueChallenge, verifyChallengeHeader } from './challenge';
+
 import { parse as parseYaml } from 'yaml';
 import { fullRecordUntil, retentionDays } from './receipt-retention.js';
 import federationYaml from '../../../federation.yaml';
@@ -233,8 +235,8 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
     expectedAudience: env.PUBLIC_ORIGIN,
     // The principal's own key signed the proof digest (EIP-191 over the digest string); the universal validator
     // answers for an EOA, a deployed Smart Agent (ERC-1271) or a counterfactual one (ERC-6492) alike.
-    verifySignature: async ({ keyId, digest, signature }) => (await signerSide.pub.readContract({ address: signerSide.validator, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [keyId as Address, hashMessage(digest), signature as Hex] })) as boolean,
-    keyId: signer,
+    verifySignature: async ({ keyId, digest, signature }) => (await signerSide.pub.readContract({ address: signerSide.validator, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [(accountAddressOfKeyId(keyId) ?? keyId) as Address, hashMessage(digest), signature as Hex] })) as boolean,
+    keyId: proofKeyId(proof.claims),
     replayStore: L.replayStore, replayNamespace: env.BOUNDARY_ID,
   });
   if (!verified.ok) {
@@ -345,7 +347,7 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
     targetAgentId: env.TARGET_AGENT_ID, targetRuntimeId: env.TARGET_RUNTIME_ID,
     actor: { principalAgentId: proof.claims.principalAgentId, actingAgentId: proof.claims.actingAgentId, runtimeId: proof.claims.runtimeId, authenticationMethods: ['AGENTIC_REQUEST_PROOF'], resolvedAt: at, cacheUntil: at, evidenceRefs: [verified.proofDigest] },
     transport: { protocol: 'HTTPS', mtls: false, assurance: 'HTTPS' },
-    authentication: { requestProof: { keyId: signer, proofDigest: verified.proofDigest, replayId: proof.claims.replayId, issuedAt: new Date(proof.claims.issuedAt * 1000).toISOString(), expiresAt: new Date(proof.claims.expiresAt * 1000).toISOString(), claims: proof.claims } },
+    authentication: { requestProof: { keyId: proofKeyId(proof.claims), proofDigest: verified.proofDigest, replayId: proof.claims.replayId, issuedAt: new Date(proof.claims.issuedAt * 1000).toISOString(), expiresAt: new Date(proof.claims.expiresAt * 1000).toISOString(), claims: proof.claims } },
     a2a: { protocolVersion: proof.claims.a2a.protocolVersion, protocolBinding: proof.claims.a2a.protocolBinding, operation: proof.claims.a2a.operation, ...(proof.claims.a2a.requestedCapabilityId ? { requestedCapabilityId: proof.claims.a2a.requestedCapabilityId } : {}) },
     // A credential reference rides in entitlementRefs (Ring 0 Z3's carrier). A credential presented at a door with no
     // policy, or no verifier, is cited and then refused as MISSING/UNAVAILABLE by the stages — never silently dropped.

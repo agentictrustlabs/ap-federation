@@ -19,6 +19,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { buildCaveat, encodeAllowedMethodsTerms, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { skillSelector } from '@agenticprimitives/a2a';
 import { parse } from 'yaml';
+import { deploymentFor } from './lib/estate-deployment.mts';
 
 const args = process.argv.slice(2);
 const flag = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
@@ -34,10 +35,11 @@ const chainId = estate.homeChainId ?? estate.chainId;
 const depFile = flag('deployment-file');
 const DEP = depFile ? (JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string | number>) : null;
 if (DEP && Number(DEP.chainId) !== chainId) throw new Error(`${depFile} is chain ${DEP.chainId}, the estate's home chain is ${chainId}`);
-// Ring 0 deployments-faithchain.json — the enforcers a narrow wire names (the pinned contracts release carries them).
-const CONTRACTS = { delegationManager: '0x710cb1bF08C234Df397e0910331e0A29710EF4F7', timestampEnforcer: '0x73A7B878168b7DE48677617179A8bE894f0Dfe96', allowedMethodsEnforcer: '0xdBb2E47793393C499efB0f3fcbf6Ca8669791a41', universalSignatureValidator: '0xeDd56f500325D4701B9985A34e5Fa6EED6716137' } as const;
+// The enforcers a narrow wire names: `--deployment-file` when given, else the CURRENT deployment on this chain from the pinned
+// contracts release's manifest. No address is typed here.
+const CONTRACTS = deploymentFor(chainId);
 const C = DEP ? { delegationManager: String(DEP.delegationManager), timestampEnforcer: String(DEP.timestampEnforcer), allowedMethodsEnforcer: String(DEP.allowedMethodsEnforcer) } : CONTRACTS;
-if (estate.delegationManager && estate.delegationManager.toLowerCase() !== C.delegationManager.toLowerCase()) throw new Error('federation.yaml names another DelegationManager than this script knows');
+if (estate.delegationManager && estate.delegationManager.toLowerCase() !== C.delegationManager.toLowerCase()) throw new Error('federation.yaml names another DelegationManager than the deployment manifest of this chain');
 
 // 1. the test account
 mkdirSync('.secrets', { recursive: true });

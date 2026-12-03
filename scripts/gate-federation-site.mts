@@ -42,13 +42,17 @@ check('a retired town is never queried for names (twin)', names.body.towns.every
 
 const one = await get('/api/names/alice.me');
 check('one name across the towns names its home', one.status === 200 && typeof one.body?.home === 'string', `home=${one.body?.home}`);
-// The identity twin (2026-10-15): a name whose agent lives on ANOTHER chain is answered with the home as canonical and the
-// root-chain account as a satellite — the root chain's address is never promoted to canonical.
-const moved = await get('/api/names/maya-fernandes.me');
+// The identity twin (2026-10-15, restated 2026-12-02): the answer for a name says WHICH agent is behind it and never promotes
+// the root chain's account to "canonical" unless the agent declared it its home. The name is one REGISTERED on the root chain
+// (read from the live naming, never assumed): the generation-4 reset un-registered `maya-fernandes.me`, and a gate that names an
+// unregistered label fails for a reason that has nothing to do with the site. Override with FEDERATION_GATE_NAME.
+const GATE_NAME = (process.env.FEDERATION_GATE_NAME ?? 'alice.me').toLowerCase();
+const moved = await get(`/api/names/${encodeURIComponent(GATE_NAME)}`);
 const rootRow = moved.body?.towns?.find((t: any) => t.chainId === rootChain);
 const idn = rootRow?.detail?.identity;
-check('the agent behind a name is answered: canonical id, this chain\'s account and its role, accounts by chain', !!idn && typeof idn.canonical === 'string' && !!idn.here && Array.isArray(idn.accounts) && idn.accounts.length >= 1, idn ? `canonical=${idn.canonical} here=${idn.here?.role}` : 'no identity');
-check('the root-chain account of an agent whose home is elsewhere is a satellite, never canonical (twin)', !!idn && idn.canonicalChainId !== rootChain && idn.here?.role === 'satellite' && idn.here?.account !== idn.canonical, idn ? `home chain ${idn.canonicalChainId}, here ${idn.here?.role}` : '');
+check(`${GATE_NAME} is registered on the root chain`, /^eip155:\d+:0x[0-9a-f]{40}$/.test(idn?.here?.account ?? ''), `account=${idn?.here?.account ?? 'none'}`);
+check('the agent behind a name is answered: its account on this chain and its role, accounts by chain', !!idn && !!idn.here && ['home', 'satellite', 'undeclared'].includes(idn.here.role) && Array.isArray(idn.accounts) && idn.accounts.length >= 1, idn ? `canonical=${idn.canonical} here=${idn.here?.role}` : 'no identity block');
+check('the root-chain account is never promoted to canonical unless the agent declared it its home (twin)', !!idn && (idn.here?.role === 'home' ? idn.canonical === idn.here.account : idn.here?.role === 'satellite' ? idn.canonicalChainId !== rootChain && idn.here.account !== idn.canonical : idn.canonical == null), idn ? `role ${idn.here?.role}, canonical ${idn.canonical ?? 'none'}` : '');
 const chainInName = await get('/api/names/alice.me%40faithchain');
 check('a chain in the name is refused (twin)', chainInName.status === 400, `HTTP ${chainInName.status}`);
 
