@@ -182,11 +182,15 @@ async function freshnessRows(env: Env, f: Register): Promise<RowJudgement[]> {
     const r = await registry.roots(id, (e.signer ?? `0x${'00'.repeat(20)}`) as `0x${string}`);
     rows.push({ kind: 'estate', id: e.id, sequence: r.sequence, anchoredAt: r.never ? null : r.anchoredAt, refreshedBy: estateWires[e.id] && e.anchorKey ? 'the scheduled projector' : 'an operator (no vault credentials or anchoring wire on this deployment)' });
   }
+  // Judged: an issuer some door ACCEPTS, or one this job is set up to keep fresh. An issuer nobody accepts and nothing
+  // schedules (the retired gate reference issuer) is not a row anyone is refused over, and a permanent red would teach people to ignore the alarm.
+  const accepted = new Set(((f as unknown as { doors?: Array<{ credentialProofs?: { issuers?: string[] } }> }).doors ?? []).flatMap((d) => d.credentialProofs?.issuers ?? []));
   for (const i of f.credentials?.issuers ?? []) {
     const id = await registry.estateIdOf(i.chainId, i.sa);
     const r = await registry.roots(id, (i.rowSigner ?? i.sa) as `0x${string}`);
     const vaultSecret = env[`VAULT_CREDENTIALS_ISSUER_${i.id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}` as `VAULT_CREDENTIALS_${string}`];
     const scheduled = i.ledger === 'vault' && !!vaultSecret && !!issuerWires[i.id] && !!i.anchorKey;
+    if (!scheduled && !accepted.has(i.id)) continue;
     rows.push({ kind: 'issuer', id: i.id, sequence: r.sequence, anchoredAt: r.never ? null : r.anchoredAt, refreshedBy: scheduled ? 'the scheduled projector' : i.ledger === 'vault' ? 'an operator (no vault credentials or anchoring wire on this deployment)' : 'an operator (file ledger — nothing schedules it)' });
   }
   return judgeFreshness(rows, { now: Math.floor(Date.now() / 1000), windowSeconds: Number(env.VERIFIER_WINDOW_SECONDS ?? 86_400), marginSeconds: Number(env.FRESHNESS_MARGIN_SECONDS ?? 3 * 3600) });
