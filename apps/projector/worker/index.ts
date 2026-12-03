@@ -28,6 +28,7 @@ import { loadSubmissions, vaultCredentialsFrom, writeSubmission, type VaultCrede
 import { anchorAccount } from '../src/config.js';
 import { projectIssuer } from '../src/issuer.js';
 import type { IssuerRow } from '../src/config.js';
+import { judgeFreshness, type RowAge, type RowJudgement } from '../src/freshness.js';
 import federationYaml from '../../../federation.yaml';
 export { SubmissionStoreDO } from './store-do.js';
 
@@ -45,6 +46,9 @@ interface Env {
   /** Guards the ops routes (submit / retire / project-now). A read of `/status` needs none. */
   OPS_TOKEN?: string;
   REFRESH_AFTER_SECONDS?: string;
+  /** The shortest verifier window this deployment serves (the doors' `MAX_AGE_SECONDS`) and how long before it lapses `/health` goes red. */
+  VERIFIER_WINDOW_SECONDS?: string;
+  FRESHNESS_MARGIN_SECONDS?: string;
   /** ONE SECRET PER ESTATE — `VAULT_CREDENTIALS_<ESTATE>`, as `issue-self-host-vault-credentials.mts` wrote it: the
    *  registry agent, its Home's vault, THAT estate's interactions service, the scoped grant, the DEL-001 leaf and the
    *  key-service key that leaf binds (`signer: {tenant, keyId}`). Per estate and not one map because a Cloudflare secret caps near 5 kB and one pair is 3.3 kB.
@@ -165,6 +169,29 @@ async function projectIssuerOne(env: Env, issuer: IssuerRow, f: Register): Promi
   };
 }
 
+/** EVERY row a verifier reads — each estate's and each issuer's — with its anchor and who is supposed to refresh it. An
+ *  issuer whose ledger is a file (or whose vault credentials or wire are not held here) is NOT refreshed by the tick; the
+ *  status says so instead of letting it look maintained (2026-12-03: imbnet-membership-issuer aged out unnoticed). */
+async function freshnessRows(env: Env, f: Register): Promise<RowJudgement[]> {
+  const registry = registryClient({ rpcUrl: env.FEDERATION_RPC_URL!, chainId: f.registry.chainId, address: f.registry.address as `0x${string}` });
+  const wires = (raw?: string) => { try { return JSON.parse(raw ?? '{}') as Record<string, unknown>; } catch { return {}; } };
+  const estateWires = wires(env.ANCHORING_WIRES); const issuerWires = wires(env.ISSUER_ANCHORING_WIRES);
+  const rows: RowAge[] = [];
+  for (const e of projectable(f)) {
+    const id = await registry.estateIdOf(e.chainId, e.governance as `0x${string}`);
+    const r = await registry.roots(id, (e.signer ?? `0x${'00'.repeat(20)}`) as `0x${string}`);
+    rows.push({ kind: 'estate', id: e.id, sequence: r.sequence, anchoredAt: r.never ? null : r.anchoredAt, refreshedBy: estateWires[e.id] && e.anchorKey ? 'the scheduled projector' : 'an operator (no vault credentials or anchoring wire on this deployment)' });
+  }
+  for (const i of f.credentials?.issuers ?? []) {
+    const id = await registry.estateIdOf(i.chainId, i.sa);
+    const r = await registry.roots(id, (i.rowSigner ?? i.sa) as `0x${string}`);
+    const vaultSecret = env[`VAULT_CREDENTIALS_ISSUER_${i.id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}` as `VAULT_CREDENTIALS_${string}`];
+    const scheduled = i.ledger === 'vault' && !!vaultSecret && !!issuerWires[i.id] && !!i.anchorKey;
+    rows.push({ kind: 'issuer', id: i.id, sequence: r.sequence, anchoredAt: r.never ? null : r.anchoredAt, refreshedBy: scheduled ? 'the scheduled projector' : i.ledger === 'vault' ? 'an operator (no vault credentials or anchoring wire on this deployment)' : 'an operator (file ledger — nothing schedules it)' });
+  }
+  return judgeFreshness(rows, { now: Math.floor(Date.now() / 1000), windowSeconds: Number(env.VERIFIER_WINDOW_SECONDS ?? 86_400), marginSeconds: Number(env.FRESHNESS_MARGIN_SECONDS ?? 3 * 3600) });
+}
+
 async function runAll(env: Env): Promise<Record<string, unknown>[]> {
   const f = register();
   const out: Record<string, unknown>[] = [];
@@ -213,7 +240,17 @@ export default {
           staleInSeconds: r.never ? null : 86_400 - (now - r.anchoredAt),
         };
       }));
-      return json({ ok: true, service: 'ap-federation-projector', refreshAfterSeconds: Number(env.REFRESH_AFTER_SECONDS ?? 21_600), estates, says: 'what is anchored and how old it is. A leaf enters only by a submission someone made; the estate\'s copy of it lives in its registry agent\'s vault and the durable object is the projection.' });
+      const fresh = await freshnessRows(env, f);
+      return json({ ok: true, service: 'ap-federation-projector', healthy: fresh.every((x) => x.healthy), issuers: fresh.filter((x) => x.kind === 'issuer'), unhealthy: fresh.filter((x) => !x.healthy).map((x) => x.why), refreshAfterSeconds: Number(env.REFRESH_AFTER_SECONDS ?? 21_600), estates, says: 'what is anchored and how old it is. A leaf enters only by a submission someone made; the estate\'s copy of it lives in its registry agent\'s vault and the durable object is the projection.' });
+    }
+
+    // THE ALARM: 200 while every estate row AND every issuer row has more than the margin left before a verifier's window
+    // lapses, 503 naming the rows that do not. An uptime monitor or `gate:freshness` reads this; it needs no token.
+    if (req.method === 'GET' && p === '/health') {
+      if (!env.FEDERATION_RPC_URL) return json({ ok: false, error: 'this deployment has no RPC' }, 503, 0);
+      const rows = await freshnessRows(env, f);
+      const bad = rows.filter((x) => !x.healthy);
+      return json({ ok: bad.length === 0, rows, unhealthy: bad.map((x) => x.why) }, bad.length ? 503 : 200, 0);
     }
 
     // ONE-WAY MIGRATION, run once per estate before anything rebuilds from the vault. The rows were minted in the

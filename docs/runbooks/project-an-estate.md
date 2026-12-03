@@ -128,3 +128,13 @@ Retiring is not revoking: the grant may still be live on the estate's chain. It 
 *statement* about it. Rows are never deleted — a projection that stopped including something is exactly what
 an auditor comes looking for. (To actually revoke, the issuer revokes on chain; the next projection drops it
 without anyone telling the projector.)
+
+## A file-ledger issuer is not refreshed by the tick (2026-12-03)
+
+The scheduled projector re-anchors each estate and each issuer with `ledger: vault`. An issuer without it
+(`imbnet-membership-issuer`, the cross-estate stand-in) is the operator's: its rows live in `.submissions/issuer-<id>.json`
+and nothing schedules it, so its anchor ages out at the doors' 24h window (`CREDENTIAL_STATUS_NOT_LIVE`). The projector's
+`/health` (503 when any estate or issuer row has under 3h left) and the hourly `projector-freshness` workflow now say so
+before a door does. Re-anchor by hand with `set -a; . .secrets/ops.env; . .secrets/projector-akcs.env; set +a;
+pnpm projector project --issuer imbnet-membership-issuer`, or end the manual step by giving the issuer a vault
+(`backfill-vault`, then `ledger: vault`, plus `VAULT_CREDENTIALS_ISSUER_<ID>` and its `ISSUER_ANCHORING_WIRES` entry).
