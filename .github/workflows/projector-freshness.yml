@@ -1,0 +1,24 @@
+name: projector-freshness
+
+# The alarm that was missing on 2026-12-03: an ISSUER's anchored row aged past the doors' 24h window and the first anyone
+# knew was a refused admission. This reads the projector's PUBLIC /status (no token, no secret) every hour and goes red
+# 3h before any estate's or issuer's row would stop being accepted. A red run mails the people who watch this repository.
+# Re-anchor an operator-held issuer with `pnpm projector project --issuer <id>` (docs/runbooks/project-an-estate.md).
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsx scripts/gate-projector-freshness.mts
