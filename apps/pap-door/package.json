@@ -8,12 +8,13 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev": "wrangler dev",
+    "deploy": "node ../../scripts/wrangler-deploy.mjs",
     "deploy:ligonier": "wrangler deploy --env ligonier"
   },
   "dependencies": {
-    "@agenticprimitives/a2a": "0.0.0-alpha.50",
-    "@agenticprimitives/admission": "0.0.0-alpha.22",
-    "@agenticprimitives/registry-kit": "0.0.0-alpha.29",
+    "@agenticprimitives/a2a": "0.0.0-alpha.51",
+    "@agenticprimitives/admission": "0.0.0-alpha.23",
+    "@agenticprimitives/registry-kit": "0.0.0-alpha.30",
     "@ap-federation/key-service-account": "workspace:*",
     "viem": "2.52.2"
   },

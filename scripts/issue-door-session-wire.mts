@@ -13,6 +13,7 @@ import { writeFileSync } from 'node:fs';
 import { buildCaveat, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { checkSessionWireShape, delegationToWire, skillSelector } from '@agenticprimitives/a2a';
 import { STANDARD_SURFACE_SKILL } from '@agenticprimitives/a2a/standard';
+import { deploymentFor } from './lib/estate-deployment.mts';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
@@ -22,8 +23,9 @@ const home = arg('home'); const by = arg('by'); const out = arg('out'); const da
 if (!door || !delegate || !target || !home || !by || !out) { console.error('usage: issue-door-session-wire.mts --door 0x… --delegate 0x… --target 0x… --home <url> --by <steward> --out <file> [--days 90]'); process.exit(2); }
 const RPC = process.env.RPC_URL ?? (() => { console.error('RPC_URL is required'); process.exit(1); })();
 const CHAIN_ID = Number(process.env.CHAIN_ID ?? 34348);
-// faithchain (Ring 0 deployments-faithchain.json) — the door agent's chain.
-const C = { delegationManager: '0x710cb1bF08C234Df397e0910331e0A29710EF4F7', timestampEnforcer: '0x73A7B878168b7DE48677617179A8bE894f0Dfe96', allowedTargetsEnforcer: '0x2156311097A936de1916a878bF53Bfd43c7b5715', allowedMethodsEnforcer: '0xdBb2E47793393C499efB0f3fcbf6Ca8669791a41', universalSignatureValidator: '0xeDd56f500325D4701B9985A34e5Fa6EED6716137' } as const;
+// The door agent's chain, read from the pinned contracts release's manifest for CHAIN_ID — no address is typed here.
+const DEP = deploymentFor(CHAIN_ID);
+const C = { delegationManager: DEP.delegationManager, timestampEnforcer: DEP.timestampEnforcer, allowedTargetsEnforcer: DEP.allowedTargetsEnforcer, allowedMethodsEnforcer: DEP.allowedMethodsEnforcer, universalSignatureValidator: DEP.universalSignatureValidator } as const;
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 200) }; } };
 const signin = await j(await fetch(`${home}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: by, client_id: 'demo-jp' }) }));

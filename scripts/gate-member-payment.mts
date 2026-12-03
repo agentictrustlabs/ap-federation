@@ -10,10 +10,14 @@
 // child mandate derived from that wire for THIS intent and signed by her agent (`deriveFromStanding` + persona-sign, ERC-1271),
 // and her harness verifies every link before the money moves. Membership previously established; dues under a standing decision.
 // Twins: no ticket without a predicate ADMIT; a ticket settles once; a forged ticket is refused; the identical payment repeated
-// moves nothing (one intent, one payment).
+// moves nothing (one intent, one payment); and (audit H-23) ONE TRANSFER CANNOT SETTLE TWO OBLIGATIONS — the previous run's settled
+// transaction, presented against THIS run's different open ticket, is refused (and this run's transaction against the previous
+// run's ticket). A ticket is one per admission and an admission is one visit per hour per device key, so the second ticket of the
+// twin is the next run's: the gate records its settlement in .submissions/member-payment-last.json (or MEMBER_PAYMENT_PRIOR_TX /
+// MEMBER_PAYMENT_PRIOR_TICKET_FILE) and spends no payment beyond its normal one.
 //
 //   set -a; . .secrets/ops.env; set +a; A2A_ALLOW_LOCAL_DEVICE_KEY=true OPENAC_KEYS_DIR=~/.cache/openac-5.0.0 npx tsx scripts/gate-member-payment.mts
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createPublicClient, http, formatUnits, parseAbi, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -98,6 +102,17 @@ check('the organization issued a payment ticket to the member: its treasury, its
 // No ticket, no payment: the member pays only what the organization asked her for.
 if (!ticket.ticket || !ticket.reference) { console.log('\nMEMBER-PAYMENT GATE RED · no ticket, so nothing is paid'); process.exit(1); }
 
+// ── 2b. TWIN (audit H-23): one transfer cannot settle two obligations — the PREVIOUS settlement's transaction against THIS open ticket ──
+const LAST_FILE = process.env.MEMBER_PAYMENT_PRIOR_TICKET_FILE ?? '.submissions/member-payment-last.json';
+type Settlement = { txHash: string; reference?: string; ticket?: string; admissionReceipt?: string; expiresAt?: number; payer?: string; amountUnits?: string; at?: string };
+const prior: Settlement | null = process.env.MEMBER_PAYMENT_PRIOR_TX ? { txHash: process.env.MEMBER_PAYMENT_PRIOR_TX } : existsSync(LAST_FILE) ? (JSON.parse(readFileSync(LAST_FILE, 'utf8')) as Settlement) : null;
+const settleAt = async (body: unknown) => j(await fetch(`${DOOR}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+const REFUSED = new Set(['transfer_mismatch', 'transfer_already_settled', 'transfer_before_ticket', 'ticket_expired', 'ticket_already_settled']);
+if (prior && /^0x[0-9a-fA-F]{64}$/.test(prior.txHash)) {
+  const cross = await settleAt({ reference: ticket.reference, ticket: ticket.ticket, txHash: prior.txHash, payer: payerTreasury, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
+  check('TWIN (H-23): the previous settlement\'s transaction cannot settle this second, different open ticket (a transfer that binds another ticket)', cross.accepted !== true && REFUSED.has(String(cross.error)), `${String(prior.txHash).slice(0, 14)}… → ${String(cross.error ?? 'ACCEPTED')}`);
+} else console.log('· no previous settlement recorded (.submissions/member-payment-last.json or MEMBER_PAYMENT_PRIOR_TX): the cross-ticket twin runs from the next run on');
+
 // ── 3. the member pays from HER treasury under HER mandate, at her own Home ──
 const csrfRes = await fetch(`${PAYER_HOME}/a2a/auth/csrf`, { headers: { origin: PAYER_HOME } });
 const csrf = (await j(csrfRes)) as { token?: string };
@@ -139,6 +154,15 @@ if (txHash) {
   const settle = async (body: unknown) => j(await fetch(`${DOOR}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
   const s1 = await settle({ reference: ticket.reference, ticket: ticket.ticket, txHash, payer: payerTreasury, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
   check('the organization ACCEPTED the payment: the transfer read from the chain, recorded beside the predicate admission — the door\'s records name no payer (the transfer itself is public on chain and names her treasury)', s1.accepted === true, `${s1.reference ?? s1.error} · receipt ${String((s1.receipt as { receiptRef?: string } | null)?.receiptRef ?? '').slice(0, 24)}`);
+  if (s1.accepted === true) {
+    // The converse (H-23): THIS payment's transaction against the PREVIOUS run's ticket (expired by now, a different obligation).
+    if (prior?.reference && prior.ticket && prior.admissionReceipt && prior.expiresAt && prior.payer) {
+      const conv = await settle({ reference: prior.reference, ticket: prior.ticket, txHash, payer: prior.payer, admissionReceipt: prior.admissionReceipt, expiresAt: prior.expiresAt });
+      check('TWIN (H-23): this payment\'s transaction cannot settle the previous run\'s ticket (one transfer, one obligation)', conv.accepted !== true && REFUSED.has(String(conv.error)), String(conv.error ?? 'ACCEPTED'));
+    }
+    mkdirSync('.submissions', { recursive: true });
+    writeFileSync(LAST_FILE, `${JSON.stringify({ txHash, reference: ticket.reference, ticket: ticket.ticket, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt, payer: payerTreasury, amountUnits: String(owedUnits), at: new Date().toISOString() } satisfies Settlement, null, 2)}\n`, { mode: 0o600 });
+  }
   const s2 = await settle({ reference: ticket.reference, ticket: ticket.ticket, txHash, payer: payerTreasury, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
   check('TWIN: one ticket settles once', s2.error === 'transfer_already_settled' || s2.error === 'ticket_already_settled');
   const s3 = await settle({ reference: `${ticket.reference}-x`, ticket: ticket.ticket, txHash, payer: payerTreasury, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });

@@ -8,14 +8,15 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev": "wrangler dev",
+    "deploy": "node ../../scripts/wrangler-deploy.mjs",
     "deploy:faithnet": "wrangler deploy --env faithnet",
     "deploy:impact-agent": "wrangler deploy --env impact-agent"
   },
   "dependencies": {
-    "@agenticprimitives/admission": "0.0.0-alpha.22",
-    "@agenticprimitives/delegation": "1.0.0-alpha.48",
-    "@agenticprimitives/estate-projection": "0.0.0-alpha.23",
-    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.22",
+    "@agenticprimitives/admission": "0.0.0-alpha.23",
+    "@agenticprimitives/delegation": "1.0.0-alpha.49",
+    "@agenticprimitives/estate-projection": "0.0.0-alpha.24",
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.23",
     "@cloudflare/containers": "0.3.7",
     "viem": "2.52.2",
     "yaml": "2.8.1"

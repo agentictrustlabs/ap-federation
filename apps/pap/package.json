@@ -8,10 +8,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev": "wrangler dev",
+    "deploy": "node ../../scripts/wrangler-deploy.mjs",
     "deploy:faithnet": "wrangler deploy --env faithnet"
   },
   "dependencies": {
-    "@agenticprimitives/registry-kit": "0.0.0-alpha.29"
+    "@agenticprimitives/registry-kit": "0.0.0-alpha.30"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260605.1",

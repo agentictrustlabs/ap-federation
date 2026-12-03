@@ -12,6 +12,7 @@
 // read from the env file and never printed; it must be the delegation's delegate (or its delegator) or nothing is sent.
 import { readFileSync } from 'node:fs';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
+import { deploymentFor } from './lib/estate-deployment.mts';
 import { createPublicClient, createWalletClient, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
@@ -20,7 +21,9 @@ const file = arg('file'); const path = arg('path') ?? 'wire'; const keyFile = ar
 const chainId = Number(arg('chain-id') ?? 34348);
 if (!file || !keyFile || !keyVar) { console.error('usage: revoke-delegation.mts --file <json> [--path wire|sessionLeaf|grant] --key-file <env> --key-var <VAR> [--chain-id 34348]'); process.exit(2); }
 const RPC = process.env.RPC_URL ?? (() => { console.error('RPC_URL is required'); process.exit(1); })();
-const DELEGATION_MANAGER = '0x710cb1bF08C234Df397e0910331e0A29710EF4F7' as Address; // faithchain and hopechain (same deployer, same hex)
+// The DelegationManager of THIS chain's current deployment (the pinned contracts release's manifest) — a wire is hashed under the
+// manager it was signed for, so the generation-1 address a script once carried would compute a digest nothing on chain knows.
+const DELEGATION_MANAGER = deploymentFor(chainId).delegationManager;
 
 const raw = (JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>)[path] as { delegator: Address; delegate: Address; authority: Hex; caveats: Array<{ enforcer: Address; terms: Hex; args?: Hex }>; salt: string | number; signature: Hex } | undefined;
 if (!raw?.delegator) { console.error(`${file} has no delegation at .${path}`); process.exit(1); }

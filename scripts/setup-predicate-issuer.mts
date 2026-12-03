@@ -39,6 +39,7 @@ import { sendAsAccount } from './lib/send-as-account.mts';
 import { buildStandingWire, signedStandingWire, PRESENTATION_CAPABILITY, type EnforcerAddresses } from '@agenticprimitives/delegation';
 import { generateDummyCredential } from 'openac-sdk/testing';
 import { predicateDigestOf, type DoorCredentialPolicy } from './lib/predicate-holder.mts';
+import { deploymentFor } from './lib/estate-deployment.mts';
 
 const args = process.argv.slice(2);
 const flag = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
@@ -85,8 +86,10 @@ const ATTESTATION_ABI = [
     { name: 'subject', type: 'address' }, { name: 'issuer', type: 'address' }, { name: 'issuerSignature', type: 'bytes' }, { name: 'salt', type: 'uint256' }] }], outputs: [{ type: 'bytes32' }] },
   { type: 'function', name: 'isValid', stateMutability: 'view', inputs: [{ name: 'uid', type: 'bytes32' }], outputs: [{ type: 'bool' }] },
 ] as const;
-// Ring 0 deployments-faithchain.json — the enforcers a standing wire names (the pinned contracts release carries them).
-const ENFORCERS: EnforcerAddresses = { delegationManager: '0x710cb1bF08C234Df397e0910331e0A29710EF4F7', timestamp: '0x73A7B878168b7DE48677617179A8bE894f0Dfe96', value: '0x8759c1a6cEBF1D5069e9434EF46327Bf2ef69975', allowedTargets: '0x2156311097A936de1916a878bF53Bfd43c7b5715', allowedMethods: '0xdBb2E47793393C499efB0f3fcbf6Ca8669791a41', digestBinding: '0xA3bb9BCC9b2F6F2419E1aBe5ED6Fd5399b9E68e1', payment: '0x07fA0aE59FdE4B7ce8962d6fE7a1d648ec3DD5CE' };
+// The enforcers a standing wire names: the CURRENT deployment on the issuer's chain, read from the pinned contracts release's
+// manifest (the setup asserts the holder's home chain is this one). No address is typed here.
+const DEP = deploymentFor(issuer.chainId);
+const ENFORCERS: EnforcerAddresses = { delegationManager: DEP.delegationManager, timestamp: DEP.timestampEnforcer, value: DEP.valueEnforcer, allowedTargets: DEP.allowedTargetsEnforcer, allowedMethods: DEP.allowedMethodsEnforcer, digestBinding: DEP.digestBindingEnforcer, payment: DEP.paymentEnforcer };
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200) }; } };
 const isValidSig = (signer: Address, hash: Hex, sig: Hex) => pub.readContract({ address: issuer.universalSignatureValidator, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [signer, hash, sig] }).catch(() => false);
 /** persona-sign: EIP-191 over a 32-byte digest by the persona's custodian key; the SA's ERC-1271 answers for it. */
@@ -218,11 +221,12 @@ if (!existsSync(wireFile)) {
   const estate = (fed.estates as Array<{ id: string; chainId: number; homeChainId?: number; home?: string; delegationManager?: Address }>).find((e) => (e.home ?? '').replace(/\/$/, '') === HOLDER_HOME) ?? fed.estates.find((e) => e.id === issuer.estate)!;
   const chainId = estate.homeChainId ?? estate.chainId;
   if (chainId !== issuer.chainId) throw new Error(`the holder's home chain (${chainId}) is not the issuer's (${issuer.chainId}) — this setup assumes one chain for the wire's enforcers`);
+  if (estate.delegationManager && estate.delegationManager.toLowerCase() !== ENFORCERS.delegationManager.toLowerCase()) throw new Error(`federation.yaml names DelegationManager ${estate.delegationManager} for ${estate.id}; the pinned contracts release's manifest for chain ${chainId} (generation ${DEP.generation}) names ${ENFORCERS.delegationManager} — one of them is stale, nothing written`);
   const predicateDigest = predicateDigestOf(policy.predicates);
   const signin = await j(await fetch(`${HOLDER_HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: HOLDER, client_id: 'demo-jp' }) }));
   const holderAgent = String(signin.agent ?? '').toLowerCase() as Address;
   if (!/^0x[0-9a-f]{40}$/.test(holderAgent)) throw new Error(`demo-signin did not name ${HOLDER}'s agent at ${HOLDER_HOME}`);
-  const { standing } = buildStandingWire({ template: 'present-as-me', delegator: holderAgent, delegate: runtime.address, capability: PRESENTATION_CAPABILITY, presentation: { audiences: [DOOR], predicateDigests: [predicateDigest], issuerKeyIds: [keyId] }, validForSeconds: 180 * 86_400, enforcers: ENFORCERS, chainId, delegationManager: (estate.delegationManager ?? ENFORCERS.delegationManager) as Address });
+  const { standing } = buildStandingWire({ template: 'present-as-me', delegator: holderAgent, delegate: runtime.address, capability: PRESENTATION_CAPABILITY, presentation: { audiences: [DOOR], predicateDigests: [predicateDigest], issuerKeyIds: [keyId] }, validForSeconds: 180 * 86_400, enforcers: ENFORCERS, chainId, delegationManager: ENFORCERS.delegationManager });
   const { signature } = await personaSign(HOLDER_HOME, HOLDER, standing.ref);
   const ok = await isValidSig(holderAgent, hashMessage({ raw: standing.ref }), signature);
   if (!ok) throw new Error(`the standing wire's signature does not validate for ${HOLDER} (${holderAgent}) — nothing written`);
