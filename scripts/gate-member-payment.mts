@@ -24,6 +24,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { parse } from 'yaml';
 import { requestProofDigest, sha256Of, type AgenticRequestProofClaims } from '@agenticprimitives/admission';
 import { deriveFromStanding, parkedNeedOf, type StandingWireV1, type MandateRequirementV1 } from '@agenticprimitives/delegation';
+import { standingApprovalDigest, standingApprovalFor } from './lib/standing-approval.mts';
 import { holderBackend, mandateChecks, pairwiseAccountFor, presentUnderWire, proofRequestFor, type DoorCredentialPolicy } from './lib/predicate-holder.mts';
 import { holderVaultCredentials, readHolderFromVault } from './lib/predicate-holder-vault.mts';
 
@@ -138,7 +139,14 @@ if (needPay) {
   const derived = await deriveFromStanding(dues, needPay, sign);
   check('the child mandate for THIS payment derives from her standing dues wire and her agent signs it', derived.ok === true, derived.ok ? `child ${derived.childRef.slice(0, 12)}…` : derived.reason.slice(0, 140));
   if (derived.ok) {
-    r = await post('/harness/ask', { session, addressee: payerAgent, runRef, message: payMessage, surface: 'ask', presented: derived.presented });
+    // THE SECOND VOICE. The wire is her TREASURY's signature (the chain's root), and a root is never its own second party: what
+    // discharges a payment's second-party approval is HER signed standing approval of this wire (names its digest, restates its
+    // payee, asset and cap, carries its expiry), made once by her person and kept by her runtime. The gate plays alice, a demo
+    // persona, so it signs as her through the same persona-sign as the mandate above; the runtime verifies it on chain.
+    const approvalBody = standingApprovalFor(dues, payerAgent);
+    const approval = { ...approvalBody, signature: await sign(standingApprovalDigest(approvalBody)) };
+    check('her person signs her standing approval of THIS dues wire (its payee, asset, cap and expiry restated exactly; a treasury\'s signature is never its own second party)', approvalBody.wireRef === dues.ref.toLowerCase() && approvalBody.payee === mp.payee.toLowerCase(), `wire ${dues.ref.slice(0, 12)}… approver ${payerAgent.slice(0, 10)}…`);
+    r = await post('/harness/ask', { session, addressee: payerAgent, runRef, message: payMessage, surface: 'ask', presented: derived.presented, standingApprovals: [approval] });
     rep = (r.reply ?? r) as typeof rep;
     // a done reply's `result` IS the payment invoker's result: `{txHash, asset, payee, amount, payer, outcome: 'committed'}`
     txHash = String((rep.result as { txHash?: string } | undefined)?.txHash ?? '') || null;
