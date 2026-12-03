@@ -196,7 +196,7 @@ doors:
       # recorded, orphaned by the 2026-11-11 reset) and the generation-1 test USDC (0xdae09066…). A faithnet Home pays in its
       # MOCK_USDC and the runtime forces that asset, so the door must ask for it. The payee is imbnet-dues.treasury, chartered
       # under imbreg (imbnet's registry persona at www.faithnet.me), typed, named, ap:charteredUnder ACTIVE, on faithchain.
-      payee: "0x41c3CB2584aACD3b692a90c628080F5CD6EF6Bad"
+      payee: "0x41c3Cb2584aAcd3b692a90c628080F5cd6eF6BAd"
       asset: "0xAe86bE64FAeC447e58DE215787e400DaDDD0FC89"   # faithchain deployments-faithchain.json#mockUsdc (generation 4)
       symbol: USDC
       decimals: 6
