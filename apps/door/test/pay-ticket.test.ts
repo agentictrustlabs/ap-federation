@@ -8,7 +8,7 @@ import worker from '../src/index';
 import { DoorLedgerDO } from '../src/ledger-do';
 import { namespaceOf, sqliteState } from './sqlite-do';
 const ORIGIN = 'https://door.ap-federation.faithnet.io';
-const PAYEE = '0x41c3CB2584aACD3b692a90c628080F5CD6EF6Bad'.toLowerCase();   // federation.yaml doors[impact-agent].membershipPayments.payee
+const PAYEE = '0x41c3Cb2584aAcd3b692a90c628080F5cd6eF6BAd'.toLowerCase();   // federation.yaml doors[impact-agent].membershipPayments.payee
 const ASSET = '0xae86be64faec447e58de215787e400daddd0fc89';                   // …asset
 const LIST_PRICE = 5_000_000n;                                                // …amount "5", decimals 6
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
