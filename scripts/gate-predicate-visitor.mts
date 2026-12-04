@@ -40,6 +40,7 @@ import { mintVerificationReceipt } from '@agenticprimitives/verification-receipt
 import { holderBackend, mandateChecks, pairwiseAccountFor, presentUnderWire, proofRequestFor, type DoorCredentialPolicy } from './lib/predicate-holder.mts';
 import { holderVaultCredentials, readHolderFromVault } from './lib/predicate-holder-vault.mts';
 import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+import { doorFetch } from './lib/door-signing.mts';
 skipIfOperatorFilesAbsent('predicate-visitor', ['.secrets/predicate-visitor.env', process.env.PREDICATE_HOLDER_VAULT_CREDS ?? '.secrets/vault-creds-alice.json']);
 
 const DOOR = (process.env.FEDERATION_DOOR_URL ?? 'https://door.ap-federation.faithnet.io').replace(/\/$/, '');
@@ -120,12 +121,12 @@ async function knock(opts: { presentation?: unknown; challengeHeader?: string; p
   // The presentation goes AHEAD of the knock (an OpenAC bundle is tens of KB, more than the edge lets a header carry):
   // POST /federation/present holds it under the door's reference for ten minutes, and the knock cites the reference.
   if (opts.presentation) {
-    const held = await (await fetch(`${DOOR}/federation/present`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ presentation: opts.presentation }) })).json() as { ref?: string; error?: string };
+    const held = await (await doorFetch(me, presenterChain, `${DOOR}/federation/present`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ presentation: opts.presentation }) })).json() as { ref?: string; error?: string };
     if (!held.ref) throw new Error(`the door did not hold the presentation: ${JSON.stringify(held).slice(0, 200)}`);
     headers['x-ap-credential-presentation'] = held.ref;
   }
   if (opts.challengeHeader) headers['x-ap-challenge'] = opts.challengeHeader;
-  const r = await fetch(`${DOOR}${path}`, { method: 'POST', headers, body });
+  const r = await doorFetch(me, presenterChain, `${DOOR}${path}`, { method: 'POST', headers, body });
   const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* origin may answer non-JSON */ }
   return { status: r.status, json, receipt: r.headers.get('x-ap-admission-receipt'), effect: r.headers.get('x-ap-admission-effect'), text };
 }
@@ -146,7 +147,7 @@ check('the receipt names the day its parties leave it (retention is a promise on
 {
   // TWIN: the same proof bundle re-labelled under a facet outside the trust set is refused at /present — nothing held, nothing verified.
   const relabelled = { ...p1.presentation, payload: JSON.stringify({ ...(JSON.parse((p1.presentation as unknown as { payload: string }).payload) as Record<string, unknown>), issuerKeyId: 'issuer-key:sd-jwt:faithnet-gate-issuer-1' }) };
-  const r = await fetch(`${DOOR}/federation/present`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ presentation: relabelled }) });
+  const r = await doorFetch(me, presenterChain, `${DOOR}/federation/present`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ presentation: relabelled }) });
   const b = await r.json().catch(() => ({})) as { error?: string; accepts?: string[] };
   check('TWIN: a presentation under an issuer facet the door does not accept is refused before any proof is read — the door names what it accepts', r.status === 403 && b.error === 'credential_issuer_not_accepted' && Array.isArray(b.accepts) && b.accepts.length > 0, `${r.status} ${b.error} accepts ${JSON.stringify(b.accepts)}`);
 }

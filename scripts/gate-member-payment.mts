@@ -34,6 +34,7 @@ import { standingApprovalDigest, standingApprovalFor } from './lib/standing-appr
 import { holderBackend, mandateChecks, pairwiseAccountFor, presentUnderWire, proofRequestFor, type DoorCredentialPolicy } from './lib/predicate-holder.mts';
 import { holderVaultCredentials, readHolderFromVault } from './lib/predicate-holder-vault.mts';
 import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+import { doorFetch } from './lib/door-signing.mts';
 skipIfOperatorFilesAbsent('member-payment', ['.secrets/predicate-visitor.env', '.secrets/ops.env']);
 
 const DOOR = (process.env.FEDERATION_DOOR_URL ?? 'https://door.ap-federation.faithnet.io').replace(/\/$/, '');
@@ -89,11 +90,11 @@ const presenterChain = fed.registry.chainId;
 async function knock(presentation: unknown, header: string) {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts: [{ text: 'A member, over 18, with no name, asks to pay the membership dues.' }] } } });
   const now = Math.floor(Date.now() / 1000);
-  const held = await (await fetch(`${DOOR}/federation/present`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ presentation }) })).json() as { ref?: string };
+  const held = await (await doorFetch(me, presenterChain, `${DOOR}/federation/present`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ presentation }) })).json() as { ref?: string };
   if (!held.ref) throw new Error('the door did not hold the presentation');
   const claims: AgenticRequestProofClaims = { schemaVersion: '1', principalAgentId: `eip155:${presenterChain}:${me.address.toLowerCase()}`, actingAgentId: `eip155:${presenterChain}:${me.address.toLowerCase()}`, runtimeId: 'urn:ap:runtime:ap-federation:member-payment', sessionKeyId: me.address.toLowerCase(), delegationRefs: [], entitlementRefs: [held.ref], audience: DOOR, issuedAt: now, expiresAt: now + 120, replayId: crypto.randomUUID(), http: { method: 'POST', authority: new URL(DOOR).host, pathAndQuery: '/federation/knock', bodySha256: await sha256Of(body) }, a2a: { protocolVersion: '1.0', protocolBinding: 'HTTP+JSON', operation: 'SendMessage', requestedCapabilityId: 'harness.read' } } as AgenticRequestProofClaims;
   const signature = await me.signMessage({ message: await requestProofDigest(claims) });
-  const r = await fetch(`${DOOR}/federation/knock`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-request-proof': b64url({ claims, signature }), 'x-ap-challenge': header, 'x-ap-credential-presentation': held.ref }, body });
+  const r = await doorFetch(me, presenterChain, `${DOOR}/federation/knock`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-request-proof': b64url({ claims, signature }), 'x-ap-challenge': header, 'x-ap-credential-presentation': held.ref }, body });
   return { status: r.status, json: (await r.json().catch(() => null)) as { effect?: string; reasonCodes?: string[]; receiptRef?: string } | null, receipt: r.headers.get('x-ap-admission-receipt') };
 }
 const k = await knock(p1.presentation, c1.header);
@@ -106,9 +107,9 @@ const dues = JSON.parse(readFileSync(need(DUES_WIRE_FILE), 'utf8')) as StandingW
 const payerTreasury = String(dues.wire.delegator ?? '').toLowerCase();
 if (!/^0x[0-9a-f]{40}$/.test(payerTreasury)) throw new Error(`${DUES_WIRE_FILE}: wire.delegator is not an address`);
 // ── 2. the ticket, on the ADMIT only ──
-const noReceipt = await j(await fetch(`${DOOR}/federation/pay-ticket`, { method: 'POST' }));
+const noReceipt = await j(await doorFetch(me, presenterChain, `${DOOR}/federation/pay-ticket`, { method: 'POST' }));
 check('TWIN: no ticket without an admission receipt', noReceipt.error === 'admission_receipt_required');
-const ticket = await j(await fetch(`${DOOR}/federation/pay-ticket`, { method: 'POST', headers: { 'x-ap-admission-receipt': k.receipt, 'content-type': 'application/json' }, body: JSON.stringify({ payer: payerTreasury }) })) as { reference?: string; payee?: string; amount?: string; amountUnits?: string; listPrice?: string; ticket?: string; expiresAt?: number; admissionReceipt?: string; error?: string };
+const ticket = await j(await doorFetch(me, presenterChain, `${DOOR}/federation/pay-ticket`, { method: 'POST', headers: { 'x-ap-admission-receipt': k.receipt, 'content-type': 'application/json' }, body: JSON.stringify({ payer: payerTreasury }) })) as { reference?: string; payee?: string; amount?: string; amountUnits?: string; listPrice?: string; ticket?: string; expiresAt?: number; admissionReceipt?: string; error?: string };
 // The ticket's amount is its reference on the chain: the list price less under a hundredth, unique among open tickets (audit H-23).
 const owedUnits = BigInt(ticket.amountUnits ?? '0'); const listUnits = BigInt(Math.round(Number(mp.amount) * 1e6));
 check('the organization issued a payment ticket to the member: its treasury, its own exact amount (the list price less under a hundredth), a reference bound to the predicate admission', !!ticket.reference && ticket.payee?.toLowerCase() === mp.payee.toLowerCase() && ticket.listPrice === mp.amount && owedUnits < listUnits && listUnits - owedUnits < 10_000n && !!ticket.ticket, `${ticket.reference ?? ticket.error} · ${ticket.amount} ${symbol} → ${ticket.payee}`);
@@ -119,7 +120,7 @@ if (!ticket.ticket || !ticket.reference) { console.log('\nMEMBER-PAYMENT GATE RE
 const LAST_FILE = process.env.MEMBER_PAYMENT_PRIOR_TICKET_FILE ?? '.submissions/member-payment-last.json';
 type Settlement = { txHash: string; reference?: string; ticket?: string; admissionReceipt?: string; expiresAt?: number; payer?: string; amountUnits?: string; at?: string };
 const prior: Settlement | null = process.env.MEMBER_PAYMENT_PRIOR_TX ? { txHash: process.env.MEMBER_PAYMENT_PRIOR_TX } : existsSync(LAST_FILE) ? (JSON.parse(readFileSync(LAST_FILE, 'utf8')) as Settlement) : null;
-const settleAt = async (body: unknown) => j(await fetch(`${DOOR}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+const settleAt = async (body: unknown) => j(await doorFetch(me, presenterChain, `${DOOR}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
 const REFUSED = new Set(['transfer_mismatch', 'transfer_already_settled', 'transfer_before_ticket', 'ticket_expired', 'ticket_already_settled']);
 if (prior && /^0x[0-9a-fA-F]{64}$/.test(prior.txHash)) {
   const cross = await settleAt({ reference: ticket.reference, ticket: ticket.ticket, txHash: prior.txHash, payer: payerTreasury, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
@@ -174,7 +175,7 @@ check(`exactly the ticket's ${ticket.amount} ${symbol} arrived in the organizati
 
 // ── 4. settled: the organization reads the transfer and records the acceptance beside the predicate ──
 if (txHash) {
-  const settle = async (body: unknown) => j(await fetch(`${DOOR}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+  const settle = async (body: unknown) => j(await doorFetch(me, presenterChain, `${DOOR}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
   const s1 = await settle({ reference: ticket.reference, ticket: ticket.ticket, txHash, payer: payerTreasury, admissionReceipt: ticket.admissionReceipt, expiresAt: ticket.expiresAt });
   check('the organization ACCEPTED the payment: the transfer read from the chain, recorded beside the predicate admission — the door\'s records name no payer (the transfer itself is public on chain and names her treasury)', s1.accepted === true, `${s1.reference ?? s1.error} · receipt ${String((s1.receipt as { receiptRef?: string } | null)?.receiptRef ?? '').slice(0, 24)}`);
   if (s1.accepted === true) {

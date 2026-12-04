@@ -28,6 +28,7 @@ import { deriveFromStanding, parkedNeedOf, type StandingWireV1 } from '@agenticp
 import { authorityPresentationTypedData, type AuthorityPresentationV1 } from '@agenticprimitives/estate-projection';
 import { parse } from 'yaml';
 import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+import { doorFetch } from './lib/door-signing.mts';
 skipIfOperatorFilesAbsent('f2-door', ['.secrets/f2-test-agent.env', `.secrets/f2-test-wire${(process.env.FEDERATION_ESTATE ?? 'impact-agent') === 'impact-agent' ? '' : `-${process.env.FEDERATION_ESTATE}`}.json`]);
 
 const DOOR = (process.env.FEDERATION_DOOR_URL ?? 'https://door.ap-federation.faithnet.io').replace(/\/$/, '');
@@ -102,7 +103,8 @@ async function knock(opts: { as?: Signer; pres?: unknown; challengeHeader?: stri
   if (opts.sign !== false) headers['x-ap-request-proof'] = opts.proofOverride ?? b64url({ claims, signature });
   if (opts.pres) headers['x-ap-authority-presentation'] = b64url(opts.pres);
   if (opts.challengeHeader) headers['x-ap-challenge'] = opts.challengeHeader;
-  const r = await fetch(`${DOOR}${path}`, { method: 'POST', headers, body });
+  // Strict RFC 9421 (2026-12-04): signed by a client key the presenter bound, covering the request and every x-ap- header.
+  const r = await doorFetch(who, presenterChain, `${DOOR}${path}`, { headers, body });
   const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* origin may answer non-JSON */ }
   return { status: r.status, json, receipt: r.headers.get('x-ap-admission-receipt'), effect: r.headers.get('x-ap-admission-effect'), text };
 }
