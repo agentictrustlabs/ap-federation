@@ -17,8 +17,6 @@ jobs:
   gates:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      HOME_URL: ${{ github.event.inputs.home }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -27,8 +25,14 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # `ap test --live-gates` (devkit through alpha.38) passes the runner { root, home } where the runner reads
+      # { cwd, homeUrl }, so it died with E_UNEXPECTED (startsWith of undefined) before any gate ran, every night
+      # since the runner was hardened. The evaluation package's own `ap-live-gates` bin passes the right names. An
+      # empty HOME_URL would also override the ledger's home with '', so --home is given only when an input is.
       - name: live gates
-        run: pnpm exec ap test --live-gates live-gates.json --json > live-gates-report.json || (cat live-gates-report.json; exit 1)
+        env:
+          HOME_INPUT: ${{ github.event.inputs.home }}
+        run: pnpm exec ap-live-gates --ledger live-gates.json --report live-gates-report.json ${HOME_INPUT:+--home "$HOME_INPUT"}
       - name: A2A conformance of the deployment
         if: env.A2A_URL != ''
         env:
