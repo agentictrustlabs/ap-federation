@@ -16,7 +16,7 @@
     "build": "pnpm -r build",
     "check": "pnpm typecheck && pnpm test && pnpm check:federation && ap doctor && pnpm check:public-links",
     "projector": "tsx apps/projector/bin/projector.mts",
-    "live-gates": "ap test --live-gates live-gates.json",
+    "live-gates": "ap-live-gates --ledger live-gates.json",
     "conform:a2a": "ap conform a2a",
     "conform:mcp": "ap conform mcp",
     "upgrade:canary": "ap upgrade --canary",
