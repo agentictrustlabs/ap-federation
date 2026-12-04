@@ -125,8 +125,8 @@ export async function verifyDoorSignature(i: DoorSignatureInput): Promise<DoorSi
   // On an ordinary route the door client still authenticates under its usual purpose. A WIT also
   // needs the account's workload-scoped binding for this same holder key, inside the signed envelope.
   let workloadBinding: SignedClientKeyBindingV1 | undefined;
-  if (hasToken) {
-    if (!v.evidence.coveredComponents.includes('workload-identity-token')) return { ok: false, code: 'HTTP_SIGNATURE_HEADER_UNCOVERED' };
+  if (hasToken || proofOnly) {
+    if (hasToken && !v.evidence.coveredComponents.includes('workload-identity-token')) return { ok: false, code: 'HTTP_SIGNATURE_HEADER_UNCOVERED' };
     workloadBinding = proofOnly ? env.binding : env.workloadBinding;
     const workload = workloadBinding?.binding;
     if (!workloadBinding || !workload || workload.scope !== 'workload' || workload.jwkThumbprint !== b.jwkThumbprint ||

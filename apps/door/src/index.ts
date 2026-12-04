@@ -58,6 +58,7 @@ export { VerifierContainer } from './verifier-container';
 interface Env {
   /** Days a receipt keeps its parties before the ledger collapses it (receipt-retention.ts); default 30. */
   RECEIPT_FULL_RECORD_DAYS?: string;
+  WORKLOAD_DIRECTORY?: Fetcher;
   WORKLOAD_ISSUER_URI?: string; WORKLOAD_ISSUER_JWK?: string;
   PUBLIC_ORIGIN: string; BOUNDARY_ID: string; RECEIVING_ESTATE: string; ORIGIN_A2A: string; TARGET_AGENT_ID: string; TARGET_RUNTIME_ID: string;
   CHAIN_ID: string; REGISTRY_ADDRESS: string; UNIVERSAL_SIGNATURE_VALIDATOR: string; MAX_AGE_SECONDS: string; PROFILE_RESOLVER: string;
@@ -473,6 +474,26 @@ export default {
     const wit = req.headers.get('workload-identity-token');
     const verifyOnly = req.method === 'POST' && p === '/federation/workload/verify';
     if (verifyOnly || (wit !== null && sig)) {
+      if (verifyOnly && wit === null) {
+        if (!sig?.workloadBinding || !estate?.wimseTrustDomain || !env.WORKLOAD_DIRECTORY)
+          return json({ error: 'workload_directory_unconfigured' }, 503);
+        const binding = sig.workloadBinding;
+        if (binding.chainId !== (estate.homeChainId ?? estate.chainId)) return signatureRefused();
+        const subject = workloadIdentifierFor(sig.subject, estate.wimseTrustDomain).value;
+        // Chain ID alone cannot distinguish estates sharing a chain. Read only the public roster,
+        // without sending the presenter's identifier to the directory.
+        try {
+          const r = await env.WORKLOAD_DIRECTORY.fetch('https://runtime/workload-identities/published', { redirect: 'error', signal: AbortSignal.timeout(12000) });
+          if (!r.ok) throw new Error('directory unavailable');
+          const roster = await r.json<{ trustDomain: string; estate: string; identities: { agentId: string; identifier: string }[] }>();
+          if (roster.estate !== estate.id || roster.trustDomain !== estate.wimseTrustDomain || !Array.isArray(roster.identities))
+            throw new Error('directory scope mismatch');
+          if (!roster.identities.some(row => row.agentId === sig.subject.toLowerCase() && row.identifier === subject)) return signatureRefused();
+        } catch { return json({ error: 'workload_directory_unavailable' }, 503); }
+        return json({ transport: { subject, mechanism: 'erc1271-client-key-rfc9421', holderKeyThumbprint: binding.binding.jwkThumbprint,
+          custodyEpoch: binding.binding.custodyEpoch, requestExpiresAt: sig.evidence.expires, bindingExpiresAt: binding.binding.notAfter } },
+          200, { 'cache-control': 'private, no-store' });
+      }
       if (!estate?.wimseTrustDomain || !env.WORKLOAD_ISSUER_URI || !env.WORKLOAD_ISSUER_JWK)
         return json({ error: 'workload_issuer_unconfigured' }, 503);
       if (!sig) return signatureRefused();

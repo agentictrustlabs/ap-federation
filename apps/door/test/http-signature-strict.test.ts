@@ -137,6 +137,17 @@ describe('strict RFC 9421 at the door — a real client\'s signed request', () =
       .setIssuedAt().setExpirationTime('2m').setProtectedHeader({ typ: 'wit+jwt', alg: 'ES256', kid: 'issuer-1' }).sign(pair.privateKey);
     const env = { ...(mkEnv(l) as object), RECEIVING_ESTATE: 'faithnet', WORKLOAD_ISSUER_URI: issuer,
       WORKLOAD_ISSUER_JWK: JSON.stringify({ ...await exportJWK(pair.publicKey), kid: 'issuer-1' }) } as Parameters<typeof worker.fetch>[1];
+    const directory = (identities: unknown[]) => ({ fetch: async () => Response.json({ estate: 'faithnet', trustDomain: 'faithnet.io', identities }) }) as unknown as Fetcher;
+    const nativeEnv = { ...env, WORKLOAD_ISSUER_URI: undefined, WORKLOAD_ISSUER_JWK: undefined,
+      WORKLOAD_DIRECTORY: directory([{ agentId: v.agent, identifier: subject }]) };
+    const native = () => knockReq(v, { path, binding: workload.header });
+    const verified = await worker.fetch(await native(), nativeEnv);
+    expect(verified.status).toBe(200);
+    expect(verified.headers.get('cache-control')).toContain('no-store');
+    expect(await verified.json()).toMatchObject({ transport: { subject, holderKeyThumbprint: workload.signed.binding.jwkThumbprint,
+      mechanism: 'erc1271-client-key-rfc9421', custodyEpoch: 1, bindingExpiresAt: workload.signed.binding.notAfter } });
+    expect((await worker.fetch(await native(), { ...nativeEnv, WORKLOAD_DIRECTORY: directory([]) })).status).toBe(401);
+    expect((await worker.fetch(await native(), { ...nativeEnv, WORKLOAD_DIRECTORY: undefined })).status).toBe(503);
     const extra = { 'workload-identity-token': token };
     const signed = () => knockReq(v, { path, binding: workload.header, extra });
     const allowed = await worker.fetch(await signed(), env);
