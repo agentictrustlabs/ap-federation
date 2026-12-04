@@ -137,7 +137,7 @@ describe('strict RFC 9421 at the door — a real client\'s signed request', () =
       .setIssuedAt().setExpirationTime('2m').setProtectedHeader({ typ: 'wit+jwt', alg: 'ES256', kid: 'issuer-1' }).sign(pair.privateKey);
     const env = { ...(mkEnv(l) as object), RECEIVING_ESTATE: 'faithnet', WORKLOAD_ISSUER_URI: issuer,
       WORKLOAD_ISSUER_JWK: JSON.stringify({ ...await exportJWK(pair.publicKey), kid: 'issuer-1' }) } as Parameters<typeof worker.fetch>[1];
-    const directory = (identities: unknown[]) => ({ fetch: async () => Response.json({ estate: 'faithnet', trustDomain: 'faithnet.io', identities }) }) as unknown as Fetcher;
+    const directory = (identities: unknown[]) => ({ fetch: async (_url: string, init: RequestInit) => { expect(init.redirect).toBe('manual'); return Response.json({ estate: 'faithnet', trustDomain: 'faithnet.io', identities }); } }) as unknown as Fetcher;
     const nativeEnv = { ...env, WORKLOAD_ISSUER_URI: undefined, WORKLOAD_ISSUER_JWK: undefined,
       WORKLOAD_DIRECTORY: directory([{ agentId: v.agent, identifier: subject }]) };
     const native = () => knockReq(v, { path, binding: workload.header });

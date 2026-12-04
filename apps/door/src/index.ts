@@ -483,7 +483,7 @@ export default {
         // Chain ID alone cannot distinguish estates sharing a chain. Read only the public roster,
         // without sending the presenter's identifier to the directory.
         try {
-          const r = await env.WORKLOAD_DIRECTORY.fetch('https://runtime/workload-identities/published', { redirect: 'error', signal: AbortSignal.timeout(12000) });
+          const r = await env.WORKLOAD_DIRECTORY.fetch('https://runtime/workload-identities/published', { redirect: 'manual', signal: AbortSignal.timeout(12000) });
           if (!r.ok) throw new Error('directory unavailable');
           const roster = await r.json<{ trustDomain: string; estate: string; identities: { agentId: string; identifier: string }[] }>();
           if (roster.estate !== estate.id || roster.trustDomain !== estate.wimseTrustDomain || !Array.isArray(roster.identities))
