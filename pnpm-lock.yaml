@@ -107,6 +107,9 @@ importers:
       '@cloudflare/containers':
         specifier: 0.3.7
         version: 0.3.7
+      jose:
+        specifier: 6.2.17
+        version: 6.2.17
       viem:
         specifier: 2.52.2
         version: 2.52.2(typescript@5.9.3)
@@ -1291,6 +1294,9 @@ packages:
     peerDependencies:
       ws: '*'
 
+  jose@6.2.17:
+    resolution: {integrity: sha512-wOuK9V1yujQFH5S0ZWmLcDZN7+IKh9bUCC2ZPCf2HDlol3WWHy+PPyNjEI75FXRLMp3vDKQcupP59xhVU95hcg==}
+
   kleur@4.1.5:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
@@ -2379,6 +2385,8 @@ snapshots:
   isows@1.0.7(ws@8.20.1):
     dependencies:
       ws: 8.20.1
+
+  jose@6.2.17: {}
 
   kleur@4.1.5: {}
 

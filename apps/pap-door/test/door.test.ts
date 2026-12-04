@@ -113,6 +113,15 @@ describe('pap-door — their personal agent at our company\'s door (spec 443 W2)
     expect((await post({ user_code: dj.user_code, signature })).status).toBe(200);
     const signedIn = await w.token({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: dj.device_code, session_id: String(s.json.session_id) });
     expect(signedIn.json.signed_in).toBe(true);
+    const receiptRef = String(signedIn.json['ap:receipt']);
+    expect(receiptRef).toMatch(/^rcpt-/);
+    const own = await (await w.call('/federation/receipts/' + receiptRef)).json() as { record: Record<string, unknown> };
+    expect(own.record).toEqual({ kind: 'door.sign-in', effect: 'ADMIT', signInKind: 'device',
+      boundaryId: 'pap-door:' + new URL(ORIGIN).host, subjectDigest: expect.stringMatching(/^[0-9a-f]{32}$/) });
+    const feed = await (await w.call('/federation/receipts')).text();
+    expect(feed).not.toContain(receiptRef);
+    expect(feed).not.toContain(pairwise.address.toLowerCase());
+    expect(w.parked).toHaveLength(0);
     // nothing the door stores or logs names the Smart Agent; the account it keeps is the pairwise key's
     const stored = JSON.stringify([...w.ledger.kv.values()]) + JSON.stringify(w.ledger.receipts);
     expect(stored.toLowerCase()).not.toContain(SMART_AGENT.slice(2));

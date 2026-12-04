@@ -1,3 +1,5 @@
+import { verifyWorkloadToken } from './workload-token';
+import { workloadIdentifierFor } from '@agenticprimitives/admission';
 // THE RECEIVING DOOR — spec 439 F2 (Ring 0 spec 410 §4.2 step 3, made live).
 //
 // An agent chartered in estate A arrives in front of estate B. This door is B's reference door in the federation
@@ -36,7 +38,7 @@
 //        trusts (from the register), the verifier's health. POST /federation/present { presentation } → a reference the
 //        door holds for ten minutes; the knock then carries `x-ap-credential-presentation: <reference>`.
 import { createAdmissionEngine, credentialPresentationEvaluator, foreignEstateEvaluator, verifyRequestProof, sha256Of, type AdmissionRequest, type AdmissionDecision, type AgenticRequestProofClaims, type AtomicReplayStore } from '@agenticprimitives/admission';
-import { credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierClient, type DoorCredentialPolicy, type RegisterIssuer, acceptedIssuers, issuerOfKey } from './credential';
+import { credentialReceiptFacts, originPredicateHeader, type CredentialReceiptFacts, credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierClient, type DoorCredentialPolicy, type RegisterIssuer, acceptedIssuers, issuerOfKey } from './credential';
 import type { PrivatePresentationV1 } from '@agenticprimitives/privacy-credentials';
 import { readAnchoredRoots, type AuthorityPresentationV1 } from '@agenticprimitives/estate-projection';
 import { acceptBearerV1From, presentationVerifier } from './presentation';
@@ -56,6 +58,8 @@ export { VerifierContainer } from './verifier-container';
 interface Env {
   /** Days a receipt keeps its parties before the ledger collapses it (receipt-retention.ts); default 30. */
   RECEIPT_FULL_RECORD_DAYS?: string;
+  WORKLOAD_DIRECTORY?: Fetcher;
+  WORKLOAD_ISSUER_URI?: string; WORKLOAD_ISSUER_JWK?: string;
   PUBLIC_ORIGIN: string; BOUNDARY_ID: string; RECEIVING_ESTATE: string; ORIGIN_A2A: string; TARGET_AGENT_ID: string; TARGET_RUNTIME_ID: string;
   CHAIN_ID: string; REGISTRY_ADDRESS: string; UNIVERSAL_SIGNATURE_VALIDATOR: string; MAX_AGE_SECONDS: string; PROFILE_RESOLVER: string;
   FEDERATION_RPC_URL?: string; DOOR_SECRET?: string;
@@ -81,7 +85,7 @@ const ISSUER_ROW_TAG = keccak256(toHex('ap.issuer-projection.v1'));
  *  that agent declares its signer), and, per TOWN, how to reach that chain and which validator answers for a signature
  *  there — because a presenter signs on the chain its account lives on, which since 2026-10-15 is not always the
  *  registry's (W4: impact-agent's people live on 34349 while its projection anchors on 34348). */
-interface RegisterEstate { id: string; chainId: number; homeChainId?: number; governance: string | null; profileResolver?: string }
+interface RegisterEstate { wimseTrustDomain?: string; id: string; chainId: number; homeChainId?: number; governance: string | null; profileResolver?: string }
 interface RegisterTown { id: string; chainId: number; rpcEnv?: string; universalSignatureValidator?: string; attestationRegistry?: string; profileResolver?: string }
 interface PaymentTerms { payee: string; asset: string; amount: string; decimals?: number; symbol?: string; purpose?: string; chainId?: number }
 /** `byIssuer` (spec 444): an issuer whose credential earned the admission may name ITS organization's terms — a treasury and an
@@ -141,7 +145,7 @@ const sameAgent = (a: string, b: string): boolean => { const x = chainOf(a); con
 const registerEstateOf = (estateId: string): RegisterEstate | undefined =>
   registerEstates().find((e) => e.governance && estateIdOf(e.chainId, e.governance as Address) === estateId.toLowerCase());
 
-const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, content-digest, signature, signature-input, x-ap-client-key-binding, x-ap-request-proof, x-ap-authority-presentation, x-ap-credential-presentation, x-ap-challenge, x-ap-admission-receipt', 'access-control-expose-headers': 'x-ap-admission-receipt, x-ap-admission-effect' };
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, content-digest, signature, signature-input, workload-identity-token, x-ap-client-key-binding, x-ap-request-proof, x-ap-authority-presentation, x-ap-credential-presentation, x-ap-challenge, x-ap-admission-receipt', 'access-control-expose-headers': 'x-ap-admission-receipt, x-ap-admission-effect' };
 /** This door's credential policy (`doors[].credentialProofs` in the register), keyed by the receiving estate. Absent ⇒ the door has no `predicate` grade. */
 const credentialPolicyOf = (env: Env): DoorCredentialPolicy | null => register().doors.find((d) => d.estate === env.RECEIVING_ESTATE)?.credentialProofs ?? null;
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}): Response =>
@@ -229,7 +233,7 @@ interface Knock {
   actingAgentId: string;
   presentationRef: string | null;
   /** The `predicate` grade's evidence when a credential was presented and held: never a claim value, never the person. */
-  credential: { ref: string; issuerKeyId: string; predicateDigest: string; nullifierGrade: string | null; statusSequence: number | null; verifierPlacement: string | null } | null;
+  credential: CredentialReceiptFacts | null;
 }
 
 /** The whole pipeline for one request. Returns a Response only when the request never reached admission. */
@@ -401,13 +405,7 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array, sig: Extract<D
   const credContribution = decision.contributions.find((c) => c.contributorId === 'binding-credential-presentation');
   const credEvidence = credContribution?.evidenceRefs ?? [];
   const credential: Knock['credential'] = credRef && credContribution?.effect === 'ALLOW' && credContribution.reasonCodes.includes('CREDENTIAL_PREDICATE_HELD')
-    ? {
-      ref: credRef, issuerKeyId: credHeader!.issuerKeyId,
-      predicateDigest: credEvidence.find((r) => /:predicate:/.test(r))?.split(':predicate:')[1] ?? '',
-      nullifierGrade: credEvidence.find((r) => /:nullifier:/.test(r))?.split(':nullifier:')[1]?.split(':')[0] ?? null,
-      statusSequence: Number(credEvidence.find((r) => /:status-sequence:/.test(r))?.split(':status-sequence:')[1] ?? NaN) || null,
-      verifierPlacement: verifier && !('error' in verifier) ? `node:${verifier.placement}` : null,
-    }
+    ? credentialReceiptFacts(credRef, credHeader!.issuerKeyId, credEvidence, verifier && !('error' in verifier) ? `node:${verifier.placement}` : null)
     : null;
   const live = decision.contributions.find((c) => c.contributorId === 'foreign-estate-presentation');
   const standing = pres && (decision.effect === 'ADMIT' || decision.effect === 'ADMIT_CONSTRAINED') && live?.reasonCodes.some((c) => c === 'FOREIGN_ESTATE_LIVE_GRANT' || c === 'FOREIGN_ESTATE_MEMBER')
@@ -472,7 +470,44 @@ export default {
       req = new Request(req.url, { method: req.method, headers: req.headers, body: body.length ? body : null });
     }
 
-    if (req.method === 'GET' && (p === '/' || p === '/health')) return json({ ok: true, service: 'ap-federation-door', boundaryId: env.BOUNDARY_ID, receivingEstate: env.RECEIVING_ESTATE, origin: env.ORIGIN_A2A, registry: env.REGISTRY_ADDRESS, chainId: Number(env.CHAIN_ID), configured: !!(env.FEDERATION_RPC_URL && env.DOOR_SECRET), presentations: { suite: 'merkle-membership-v2', subjectSignature: 'required', acceptsBearerV1: acceptBearerV1From(env.ACCEPT_BEARER_V1) }, says: 'it admits on evidence read from neutral ground; it never decides what the agent may do' });
+    const estate = registerEstates().find(row => row.id === env.RECEIVING_ESTATE);
+    const wit = req.headers.get('workload-identity-token');
+    const verifyOnly = req.method === 'POST' && p === '/federation/workload/verify';
+    if (verifyOnly || (wit !== null && sig)) {
+      if (verifyOnly && wit === null) {
+        if (!sig?.workloadBinding || !estate?.wimseTrustDomain || !env.WORKLOAD_DIRECTORY)
+          return json({ error: 'workload_directory_unconfigured' }, 503);
+        const binding = sig.workloadBinding;
+        if (binding.chainId !== (estate.homeChainId ?? estate.chainId)) return signatureRefused();
+        const subject = workloadIdentifierFor(sig.subject, estate.wimseTrustDomain).value;
+        // Chain ID alone cannot distinguish estates sharing a chain. Read only the public roster,
+        // without sending the presenter's identifier to the directory.
+        try {
+          const r = await env.WORKLOAD_DIRECTORY.fetch('https://runtime/workload-identities/published', { redirect: 'manual', signal: AbortSignal.timeout(12000) });
+          if (!r.ok) throw new Error('directory unavailable');
+          const roster = await r.json<{ trustDomain: string; estate: string; identities: { agentId: string; identifier: string }[] }>();
+          if (roster.estate !== estate.id || roster.trustDomain !== estate.wimseTrustDomain || !Array.isArray(roster.identities))
+            throw new Error('directory scope mismatch');
+          if (!roster.identities.some(row => row.agentId === sig.subject.toLowerCase() && row.identifier === subject)) return signatureRefused();
+        } catch { return json({ error: 'workload_directory_unavailable' }, 503); }
+        return json({ transport: { subject, mechanism: 'erc1271-client-key-rfc9421', holderKeyThumbprint: binding.binding.jwkThumbprint,
+          custodyEpoch: binding.binding.custodyEpoch, requestExpiresAt: sig.evidence.expires, bindingExpiresAt: binding.binding.notAfter } },
+          200, { 'cache-control': 'private, no-store' });
+      }
+      if (!estate?.wimseTrustDomain || !env.WORKLOAD_ISSUER_URI || !env.WORKLOAD_ISSUER_JWK)
+        return json({ error: 'workload_issuer_unconfigured' }, 503);
+      if (!sig) return signatureRefused();
+      const evidence = await verifyWorkloadToken(wit, { issuer: env.WORKLOAD_ISSUER_URI, audience: env.PUBLIC_ORIGIN, publicKey: env.WORKLOAD_ISSUER_JWK,
+        trustDomain: estate.wimseTrustDomain, chainId: estate.homeChainId ?? estate.chainId }, sig);
+      if (!evidence) return json({ error: 'workload_identity_unverified' }, 401);
+      if (verifyOnly) return json({ transport: evidence });
+    }
+    if (req.method === 'GET' && (p === '/' || p === '/health')) {
+      const account = estate?.governance && `eip155:${estate.chainId}:${estate.governance.toLowerCase()}`;
+      const identity = account && estate?.wimseTrustDomain ? { agentId: account,
+        identifier: workloadIdentifierFor(account, estate.wimseTrustDomain).value } : null;
+      return json({ ok: true, service: 'ap-federation-door', ...(identity ? { estateIdentity: identity } : {}), boundaryId: env.BOUNDARY_ID, receivingEstate: env.RECEIVING_ESTATE, origin: env.ORIGIN_A2A, registry: env.REGISTRY_ADDRESS, chainId: Number(env.CHAIN_ID), configured: !!(env.FEDERATION_RPC_URL && env.DOOR_SECRET), presentations: { suite: 'merkle-membership-v2', subjectSignature: 'required', acceptsBearerV1: acceptBearerV1From(env.ACCEPT_BEARER_V1) }, says: 'it admits on evidence read from neutral ground; it never decides what the agent may do' });
+    }
     if (p === '/federation/challenge') {
       // THE SUBJECT NEVER RIDES IN A URL (spec 442 §7.6, finding P4): a query string lands in logs, referers and caches —
       // the placement ban of spec 338 §4. The subject comes in the body; a GET is refused with the reason, never served.
@@ -655,14 +690,14 @@ export default {
       // ── 4. Forward the exact bytes; the evidence rides in headers the origin may read and may ignore ──
       const fwd = new Headers();
       // The RFC 9421 signature was over THIS door's authority and was spent here (its nonce is consumed): it is not forwarded.
-      req.headers.forEach((v, h) => { if (!h.startsWith('x-ap-') && h !== 'host' && h !== 'content-length' && h !== 'signature' && h !== 'signature-input') fwd.set(h, v); });
+      req.headers.forEach((v, h) => { if (!h.startsWith('x-ap-') && h !== 'host' && h !== 'content-length' && h !== 'workload-identity-token' && h !== 'signature' && h !== 'signature-input') fwd.set(h, v); });
       fwd.set('x-ap-admission-receipt', k.decision.receiptRef);
       fwd.set('x-ap-admission-boundary', env.BOUNDARY_ID);
       // A bearer-grade admission (ACCEPT_BEARER_V1) is NOT the subject's standing: the estate's door is told nothing
       // about standing for it. The grade is on the receipt (`FOREIGN_ESTATE_BEARER_GRADE`) and in the knock's summary.
       if (k.standing && k.standing.grade === 'standing') fwd.set('x-ap-foreign-standing', `${k.standing.estateId}:${k.standing.set}@${k.standing.sequence}`);
       // The predicate held, as evidence the origin may read: which facet, which program, at which status sequence. No claim.
-      if (k.credential) fwd.set('x-ap-credential-predicate', `${k.credential.issuerKeyId}:${k.credential.predicateDigest}@${k.credential.statusSequence ?? '-'}`);
+      if (k.credential) fwd.set('x-ap-credential-predicate', originPredicateHeader(k.credential));
       let origin: Response;
       // ORIGIN_A2A is the receiving agent's A2A JSON-RPC door itself (the edge-addressed form `<edge>/api/a2a/<handle>`
       // when the estate mints no per-agent hosts, spec 346 §5); the path the presenter used is this door's, not the origin's.
