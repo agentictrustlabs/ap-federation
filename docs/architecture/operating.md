@@ -80,6 +80,8 @@ against the shortest verifier window it serves.**
 
 ```
 pnpm door:deploy                            # both; then wrangler secret put FEDERATION_RPC_URL / DOOR_SECRET per env
+# PUBLIC (unsigned): GET /, /health, /federation/credentials, /federation/receipts, /federation/receipts/<id>; POST /federation/challenge.
+# EVERYTHING ELSE is signed — RFC 9421 strict under the caller's ClientKeyBindingV1 (x-ap-client-key-binding); see apps/door/src/http-signature.ts.
 GET  <door>/health · /federation/receipts (counts · codes · subject digests) · /federation/receipts/<id> (full; the id is the capability)
 POST <door>/federation/challenge { "subject": "0x…" }   # the subject never rides in a URL (spec 442 §7.6)
 POST <door>/federation/knock                # decide, do not forward

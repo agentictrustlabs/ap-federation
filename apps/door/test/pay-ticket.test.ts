@@ -3,7 +3,11 @@
 // payer treasury, TO the organization's treasury, in its asset, made AFTER the ticket was issued, whose transaction has
 // settled no other ticket; the transaction claim, the ticket claim and the receipt commit together or not at all.
 // The REAL Worker handler and the REAL ledger Durable Object (over node:sqlite) are driven; the chain is faked (JSON-RPC).
-import { describe, expect, it, vi, afterEach } from 'vitest';
+import { describe, expect, it, vi, afterEach, beforeAll, beforeEach } from 'vitest';
+import { decodeFunctionData, encodeAbiParameters, recoverAddress, type Hex } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { bindClientKey, ephemeralEs256Key, signHttpRequest, CLIENT_KEY_BINDING_HEADER } from '@ap-federation/personal-agent-client';
+import { VALIDATOR_ABI } from '../src/account-signature';
 import worker from '../src/index';
 import { DoorLedgerDO } from '../src/ledger-do';
 import { namespaceOf, sqliteState } from './sqlite-do';
@@ -25,14 +29,26 @@ type Ledger = ReturnType<typeof realLedger>;
 const PAYER = '0x2222222222222222222222222222222222222222';
 const STRANGER = '0x9999999999999999999999999999999999999999';
 const BOUNDARY = 'ap-federation-door:impact-agent';
-const mkEnv = (L: Ledger) => ({ PUBLIC_ORIGIN: ORIGIN, BOUNDARY_ID: BOUNDARY, RECEIVING_ESTATE: 'impact-agent', CHAIN_ID: '34348', DOOR_SECRET: 'test-secret', FEDERATION_RPC_URL: 'https://rpc.test.invalid', LEDGER: L.ns, RECEIPT_FULL_RECORD_DAYS: '30' }) as never;
+const VALIDATOR = '0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E';
+const mkEnv = (L: Ledger) => ({ UNIVERSAL_SIGNATURE_VALIDATOR: VALIDATOR, PUBLIC_ORIGIN: ORIGIN, BOUNDARY_ID: BOUNDARY, RECEIVING_ESTATE: 'impact-agent', CHAIN_ID: '34348', DOOR_SECRET: 'test-secret', FEDERATION_RPC_URL: 'https://rpc.test.invalid', LEDGER: L.ns, RECEIPT_FULL_RECORD_DAYS: '30' }) as never;
 
 /** A chain with named transactions: each is one ERC-20 Transfer log mined at `time`. */
-function chain(txs: Record<string, { from: string; to?: string; value: bigint; time: number; asset?: string }>) {
+type Txs = Record<string, { from: string; to?: string; value: bigint; time: number; asset?: string }>;
+let txs: Txs = {};
+function chain(t: Txs) { txs = t; }
+// The chain answers the transfers a test declares AND what the door's strict RFC 9421 check reads: the visitor's account is an
+// EOA (no code) and the validator answers by ECDSA recovery.
+beforeEach(() => {
+  txs = {};
   vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
     const q = JSON.parse(String(init?.body)) as { id: number; method: string; params: unknown[] };
     let result: unknown = null;
-    if (q.method === 'eth_getTransactionReceipt') {
+    if (q.method === 'eth_getCode') result = '0x';
+    else if (q.method === 'eth_call' && String((q.params[0] as { to: string }).to).toLowerCase() === VALIDATOR.toLowerCase()) {
+      const [signer, hash, sig] = decodeFunctionData({ abi: VALIDATOR_ABI, data: (q.params[0] as { data: Hex }).data }).args as [string, Hex, Hex];
+      let ok = false; try { ok = (await recoverAddress({ hash, signature: sig })).toLowerCase() === signer.toLowerCase(); } catch { ok = false; }
+      result = encodeAbiParameters([{ type: 'bool' }], [ok]);
+    } else if (q.method === 'eth_getTransactionReceipt') {
       const tx = txs[String(q.params[0])];
       if (tx) result = { transactionHash: String(q.params[0]), transactionIndex: '0x0', blockHash: `0x${'cd'.repeat(32)}`, blockNumber: '0x1', from: tx.from, to: tx.asset ?? ASSET, cumulativeGasUsed: '0x1', gasUsed: '0x1', effectiveGasPrice: '0x1', contractAddress: null, logsBloom: `0x${'00'.repeat(256)}`, status: '0x1', type: '0x2',
         logs: [{ address: tx.asset ?? ASSET, topics: [TRANSFER, pad(tx.from), pad(tx.to ?? PAYEE)], data: `0x${tx.value.toString(16).padStart(64, '0')}`, blockNumber: '0x1', blockHash: `0x${'cd'.repeat(32)}`, transactionHash: String(q.params[0]), transactionIndex: '0x0', logIndex: '0x0', removed: false }] };
@@ -42,25 +58,39 @@ function chain(txs: Record<string, { from: string; to?: string; value: bigint; t
     }
     return new Response(JSON.stringify({ jsonrpc: '2.0', id: q.id, result }), { status: 200, headers: { 'content-type': 'application/json' } });
   });
+});
+
+/** THE ADMITTED VISITOR, signing every call the way the real client does (strict RFC 9421 under its client-key binding). */
+let visitor: { agent: string; key: Awaited<ReturnType<typeof ephemeralEs256Key>>; header: string };
+beforeAll(async () => {
+  const account = privateKeyToAccount(generatePrivateKey()); const key = await ephemeralEs256Key();
+  const bound = await bindClientKey({ chainId: 34348, account: account.address, key, signDigest: (hash) => account.sign({ hash }), clientId: ORIGIN });
+  visitor = { agent: `eip155:34348:${account.address.toLowerCase()}`, key, header: bound.header };
+});
+async function signedFetch(req: Request, env: never): Promise<Response> {
+  const body = await req.text();
+  const headers: Record<string, string> = { [CLIENT_KEY_BINDING_HEADER]: visitor.header };
+  req.headers.forEach((v, k) => { headers[k] = v; });
+  return worker.fetch(new Request(req.url, { method: req.method, headers: { ...headers, ...(await signHttpRequest({ method: req.method, url: req.url, headers, body }, visitor.key)) }, body: body || null }), env);
 }
 const now = () => Math.floor(Date.now() / 1000);
 const TX1 = `0x${'ab'.repeat(32)}`; const TX2 = `0x${'cd'.repeat(32)}`;
 
 async function admit(L: Ledger, n = 1) {
   const append = (record: unknown) => L.obj.fetch(new Request('https://ledger/append', { method: 'POST', body: JSON.stringify(record) })).then((r) => r.json() as Promise<{ receiptRef: string }>);
-  const adm = await append({ kind: 'admission.decision', effect: 'ADMIT', reasonCodes: ['CREDENTIAL_PREDICATE_HELD'], boundaryId: BOUNDARY, decisionId: `dec-${n}`, actingAgentId: 'eip155:34348:0x1111111111111111111111111111111111111111' });
+  const adm = await append({ kind: 'admission.decision', effect: 'ADMIT', reasonCodes: ['CREDENTIAL_PREDICATE_HELD'], boundaryId: BOUNDARY, decisionId: `dec-${n}`, actingAgentId: visitor.agent });
   await append({ kind: 'door.credential', decisionId: `dec-${n}`, issuerKeyId: 'issuer-key:sd-jwt:imbnet-membership-issuer-1' });
   return adm.receiptRef;
 }
 type Ticket = { reference: string; ticket: string; expiresAt: number; admissionReceipt: string; amount: string; amountUnits?: string; payer?: string; error?: string };
 const ticketOf = async (env: never, receipt: string, payer: string | null = PAYER) => {
-  const r = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket`, { method: 'POST', headers: { 'x-ap-admission-receipt': receipt, 'content-type': 'application/json' }, body: JSON.stringify(payer ? { payer } : {}) }), env);
+  const r = await signedFetch(new Request(`${ORIGIN}/federation/pay-ticket`, { method: 'POST', headers: { 'x-ap-admission-receipt': receipt, 'content-type': 'application/json' }, body: JSON.stringify(payer ? { payer } : {}) }), env);
   return { status: r.status, body: (await r.json()) as Ticket };
 };
 /** What the ticket asks to be paid, in the asset's lowest units (the list price where a door names no per-ticket amount). */
 const owed = (t: Ticket) => BigInt(t.amountUnits ?? LIST_PRICE);
 const settle = async (env: never, t: Ticket, txHash: string, payer: string | undefined = PAYER) => {
-  const r = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reference: t.reference, ticket: t.ticket, txHash, admissionReceipt: t.admissionReceipt, expiresAt: t.expiresAt, payer }) }), env);
+  const r = await signedFetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reference: t.reference, ticket: t.ticket, txHash, admissionReceipt: t.admissionReceipt, expiresAt: t.expiresAt, payer }) }), env);
   return { status: r.status, body: (await r.json()) as { accepted?: boolean; error?: string; payerTreasury?: string; receipt?: { receiptRef?: string } | null } };
 };
 
@@ -209,19 +239,19 @@ describe('pay-ticket settlement is bound to the payment (audit H-23 / P10-federa
     const v1 = async (reference: string, expiresAt: number) => ({ reference, expiresAt, admissionReceipt: adm, amount: '5', ticket: await mac(`pay-ticket|${reference}|34348|${PAYEE}|${ASSET}|5|${adm}|${expiresAt}`) });
     const live = await v1('member-aaaaaaaaaaaa-12345678', now() + 840);       // issued 60 s ago, 900 s life
     chain({ [TX1]: { from: STRANGER, value: LIST_PRICE, time: now() - 30 } });
-    const r = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...live, txHash: TX1 }) }), env);
+    const r = await signedFetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...live, txHash: TX1 }) }), env);
     expect([r.status, ((await r.json()) as { accepted?: boolean }).accepted]).toEqual([200, true]);
     // the same transaction settles no second ticket, of either form
     const other = await v1('member-aaaaaaaaaaaa-87654321', now() + 840);
-    const again = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...other, txHash: TX1 }) }), env);
+    const again = await signedFetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...other, txHash: TX1 }) }), env);
     expect(again.status).toBe(409);
     // past its lifetime a ticket of the old form settles nothing, and a payment made before it was issued never did
     chain({ [TX2]: { from: STRANGER, value: LIST_PRICE, time: now() - 3000 } });
     const old = await v1('member-aaaaaaaaaaaa-11112222', now() - 10);
-    const late = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...old, txHash: TX2 }) }), env);
+    const late = await signedFetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...old, txHash: TX2 }) }), env);
     expect(late.status).toBe(403);
     const early = await v1('member-aaaaaaaaaaaa-33334444', now() + 840);
-    const pre = await worker.fetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...early, txHash: TX2 }) }), env);
+    const pre = await signedFetch(new Request(`${ORIGIN}/federation/pay-ticket/settled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...early, txHash: TX2 }) }), env);
     expect(((await pre.json()) as { error?: string }).error).toBe('transfer_before_ticket');
   });
 });

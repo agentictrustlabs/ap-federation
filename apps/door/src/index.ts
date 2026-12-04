@@ -4,6 +4,10 @@
 // (DEPLOYER.md: a production door is the estate's own edge; this one stands in front of ONE estate's A2A door and
 // is honest about it). What it does, in order, every time, and the stage order of spec 339 is not changed:
 //
+//   0. transport evidence — an RFC 9421 HTTP MESSAGE SIGNATURE under the strict profile, on every route but the public ones
+//      (`./http-signature.ts`, since 2026-12-04): by a client key the calling agent bound to itself (`ClientKeyBindingV1`,
+//      verified on the agent's own chain in `./client-key.ts`), covering the request, its body and every `x-ap-*` header, single
+//      use. Evidence of which key made the request, never authority; a request that fails it is refused, never served unsigned.
 //   1. application authentication — a principal-signed REQUEST PROOF (spec 339 §13): the presenter's own key
 //      signed THIS request (method, authority, path, body digest, audience, replay id, expiry). Verified through
 //      UniversalSignatureValidator on the presenter's chain (ERC-1271 / ERC-6492 / ECDSA), replay consumed
@@ -40,6 +44,8 @@ import { createPublicClient, formatUnits, hashMessage, http, keccak256, parseUni
 import { proofKeyId, accountAddressOfKeyId, configuredValidator } from './proof-key';
 import { verifyAccountSignature } from './account-signature';
 import { issueChallenge, verifyChallengeHeader } from './challenge';
+import { verifyDoorSignature, isPublicRoute, nonceStoreOf, CLIENT_KEY_BINDING_HEADER, type DoorSignatureVerdict } from './http-signature';
+import { bindingVerifier } from './client-key';
 
 import { parse as parseYaml } from 'yaml';
 import { fullRecordUntil, retentionDays } from './receipt-retention.js';
@@ -76,7 +82,7 @@ const ISSUER_ROW_TAG = keccak256(toHex('ap.issuer-projection.v1'));
  *  there — because a presenter signs on the chain its account lives on, which since 2026-10-15 is not always the
  *  registry's (W4: impact-agent's people live on 34349 while its projection anchors on 34348). */
 interface RegisterEstate { id: string; chainId: number; homeChainId?: number; governance: string | null; profileResolver?: string }
-interface RegisterTown { id: string; chainId: number; rpcEnv?: string; universalSignatureValidator?: string; attestationRegistry?: string }
+interface RegisterTown { id: string; chainId: number; rpcEnv?: string; universalSignatureValidator?: string; attestationRegistry?: string; profileResolver?: string }
 interface PaymentTerms { payee: string; asset: string; amount: string; decimals?: number; symbol?: string; purpose?: string; chainId?: number }
 /** `byIssuer` (spec 444): an issuer whose credential earned the admission may name ITS organization's terms — a treasury and an
  *  asset on its own chain. A payment is treasury to treasury on one chain, so an organization on another chain is paid there. */
@@ -118,10 +124,24 @@ function clientFor(env: Env, chainId: number): { pub: ReturnType<typeof createPu
 }
 
 /** The register row an estate id belongs to (its governance derives the id), or undefined when the register has none. */
+/** The chain a client-key binding is judged on: its read client, its validator, and the profile resolver holding `atl:clientKeys`
+ *  there (this door's own for its chain; the town row's for another). Unknown chain ⇒ null ⇒ refused. */
+function chainSideFor(env: Env) {
+  return (chainId: number) => {
+    const c = clientFor(env, chainId);
+    if (!c) return null;
+    const resolver = chainId === Number(env.CHAIN_ID) ? env.PROFILE_RESOLVER : register().towns.find((t) => t.chainId === chainId)?.profileResolver;
+    return { pub: c.pub as never, profileResolver: resolver && /^0x[0-9a-fA-F]{40}$/.test(resolver) ? (resolver as Address) : null };
+  };
+}
+
+/** The same agent: one chain, one address (case-insensitive), both CAIP-10. */
+const sameAgent = (a: string, b: string): boolean => { const x = chainOf(a); const y = chainOf(b); return x !== null && x === y && addressOf(a) === addressOf(b); };
+
 const registerEstateOf = (estateId: string): RegisterEstate | undefined =>
   registerEstates().find((e) => e.governance && estateIdOf(e.chainId, e.governance as Address) === estateId.toLowerCase());
 
-const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, x-ap-request-proof, x-ap-authority-presentation, x-ap-credential-presentation, x-ap-challenge', 'access-control-expose-headers': 'x-ap-admission-receipt, x-ap-admission-effect' };
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, content-digest, signature, signature-input, x-ap-client-key-binding, x-ap-request-proof, x-ap-authority-presentation, x-ap-credential-presentation, x-ap-challenge, x-ap-admission-receipt', 'access-control-expose-headers': 'x-ap-admission-receipt, x-ap-admission-effect' };
 /** This door's credential policy (`doors[].credentialProofs` in the register), keyed by the receiving estate. Absent ⇒ the door has no `predicate` grade. */
 const credentialPolicyOf = (env: Env): DoorCredentialPolicy | null => register().doors.find((d) => d.estate === env.RECEIVING_ESTATE)?.credentialProofs ?? null;
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}): Response =>
@@ -162,6 +182,10 @@ function ledger(env: Env) {
     presentation: async (ref: string): Promise<PrivatePresentationV1 | null> => { const r = await call(`/presentation/${encodeURIComponent(ref)}`); return r.status === 200 ? (JSON.parse(String(r.body.body)) as PrivatePresentationV1) : null; },
   };
 }
+
+/** A signature that did not verify: logged with its precise code by the caller, answered with the stage and nothing more — the
+ *  codes are a map of how to forge one (spec 339 §26.2). */
+const signatureRefused = (): Response => json({ error: 'authentication_failed', stage: 'http-signature', says: 'this door requires an RFC 9421 HTTP message signature under the strict profile, by a client key the calling agent bound (x-ap-client-key-binding)' }, 401);
 
 /** Constant-time equality of two hex MACs. */
 function sameMac(a: string, b: string): boolean {
@@ -209,7 +233,7 @@ interface Knock {
 }
 
 /** The whole pipeline for one request. Returns a Response only when the request never reached admission. */
-async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock | Response> {
+async function admit(req: Request, env: Env, rawBody: Uint8Array, sig: Extract<DoorSignatureVerdict, { ok: true }>): Promise<Knock | Response> {
   if (!env.FEDERATION_RPC_URL || !env.DOOR_SECRET) return json({ error: 'door_unconfigured', detail: 'FEDERATION_RPC_URL and DOOR_SECRET are secrets this deployment lacks' }, 503);
   const url = new URL(req.url);
   const chain = { id: Number(env.CHAIN_ID), name: `chain-${env.CHAIN_ID}`, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [env.FEDERATION_RPC_URL] } } } as const;
@@ -222,6 +246,12 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
   if (!proof?.claims || typeof proof.signature !== 'string') return json({ error: 'authentication_required', hint: 'x-ap-request-proof: base64url({ claims: AgenticRequestProofClaims, signature })' }, 401);
   const signer = addressOf(proof.claims.actingAgentId ?? '');
   if (!signer || addressOf(proof.claims.principalAgentId ?? '') === null) return json({ error: 'authentication_failed' }, 401);
+  // THE KEY THAT SIGNED THE REQUEST IS THE ACTING AGENT'S (RFC 9421 strict, `./http-signature.ts`): the client-key binding the
+  // signature verified under must name the agent the request proof says is acting — one caller, two signatures that agree.
+  if (!sameAgent(sig.subject, proof.claims.actingAgentId)) {
+    await L.audit.append({ kind: 'door.authentication', effect: 'DENY', code: 'CLIENT_KEY_SUBJECT_MISMATCH', actingAgentId: proof.claims.actingAgentId, at: new Date().toISOString() }).catch(() => undefined);
+    return signatureRefused();
+  }
   // THE SIGNATURE IS VERIFIED ON THE SIGNER'S CHAIN — the one its CAIP-10 names, where its account lives — never on the
   // registry's because that is the chain at hand. A chain this door cannot reach is refused and logged as such.
   const signerChain = chainOf(proof.claims.actingAgentId ?? '');
@@ -348,8 +378,9 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array): Promise<Knock
     schemaVersion: '1', requestId: crypto.randomUUID(), receivedAt: at, boundaryId: env.BOUNDARY_ID,
     targetAgentId: env.TARGET_AGENT_ID, targetRuntimeId: env.TARGET_RUNTIME_ID,
     actor: { principalAgentId: proof.claims.principalAgentId, actingAgentId: proof.claims.actingAgentId, runtimeId: proof.claims.runtimeId, authenticationMethods: ['AGENTIC_REQUEST_PROOF'], resolvedAt: at, cacheUntil: at, evidenceRefs: [verified.proofDigest] },
+    // The verified RFC 9421 signature, as TRANSPORT EVIDENCE only (Ring 0 spec 442 §6): read by no authentication or authority stage.
     transport: { protocol: 'HTTPS', mtls: false, assurance: 'HTTPS' },
-    authentication: { requestProof: { keyId: proofKeyId(proof.claims), proofDigest: verified.proofDigest, replayId: proof.claims.replayId, issuedAt: new Date(proof.claims.issuedAt * 1000).toISOString(), expiresAt: new Date(proof.claims.expiresAt * 1000).toISOString(), claims: proof.claims } },
+    authentication: { optionalTransportEvidence: { transportAssurance: 'HTTPS', mtls: false, httpSignature: sig.evidence, validation: { httpSignatureValid: true } }, requestProof: { keyId: proofKeyId(proof.claims), proofDigest: verified.proofDigest, replayId: proof.claims.replayId, issuedAt: new Date(proof.claims.issuedAt * 1000).toISOString(), expiresAt: new Date(proof.claims.expiresAt * 1000).toISOString(), claims: proof.claims } },
     a2a: { protocolVersion: proof.claims.a2a.protocolVersion, protocolBinding: proof.claims.a2a.protocolBinding, operation: proof.claims.a2a.operation, ...(proof.claims.a2a.requestedCapabilityId ? { requestedCapabilityId: proof.claims.a2a.requestedCapabilityId } : {}) },
     // A credential reference rides in entitlementRefs (Ring 0 Z3's carrier). A credential presented at a door with no
     // policy, or no verifier, is cited and then refused as MISSING/UNAVAILABLE by the stages — never silently dropped.
@@ -421,6 +452,26 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     const p = url.pathname.replace(/\/+$/, '') || '/';
 
+    // ── RFC 9421, STRICT, ON EVERY ROUTE BUT THE PUBLIC ONES (`./http-signature.ts` lists them and why). One mechanism: a
+    // request that is unsigned or fails is refused here, in words, and never reaches a route by another path (ADR-0013). The
+    // verified signature is evidence of which client key made the request — the routes below still decide everything.
+    let sig: Extract<DoorSignatureVerdict, { ok: true }> | null = null;
+    if (!isPublicRoute(req.method, p)) {
+      if (!env.FEDERATION_RPC_URL || !env.DOOR_SECRET) return json({ error: 'door_unconfigured', detail: 'FEDERATION_RPC_URL and DOOR_SECRET are secrets this deployment lacks' }, 503);
+      const body = new Uint8Array(await req.arrayBuffer());
+      const L = ledger(env);
+      const v = await verifyDoorSignature({ req, rawBody: body, expectSubject: null, verifyBinding: bindingVerifier(chainSideFor(env)), nonces: nonceStoreOf((i) => L.replayStore.consume(i)), now: Math.floor(Date.now() / 1000) });
+      if (!v.ok) {
+        await L.audit.append({ kind: 'door.authentication', effect: 'DENY', code: v.code, ...(v.detail ? { detail: v.detail } : {}), stage: 'http-signature', at: new Date().toISOString() }).catch(() => undefined);
+        if (v.code === 'HTTP_SIGNATURE_ABSENT' || v.code === 'CLIENT_KEY_BINDING_ABSENT') {
+          return json({ error: 'authentication_required', stage: 'http-signature', hint: `sign the request with RFC 9421 (Signature-Input + Signature: @method @authority @path [@query] content-digest and every x-ap-* header; created, expires ≤ 60 s after, nonce, keyid = the key's RFC 7638 thumbprint) under a ClientKeyBindingV1 your agent signed, sent as ${CLIENT_KEY_BINDING_HEADER}: base64url({ binding, jwk })` }, 401);
+        }
+        return signatureRefused();
+      }
+      sig = v;
+      req = new Request(req.url, { method: req.method, headers: req.headers, body: body.length ? body : null });
+    }
+
     if (req.method === 'GET' && (p === '/' || p === '/health')) return json({ ok: true, service: 'ap-federation-door', boundaryId: env.BOUNDARY_ID, receivingEstate: env.RECEIVING_ESTATE, origin: env.ORIGIN_A2A, registry: env.REGISTRY_ADDRESS, chainId: Number(env.CHAIN_ID), configured: !!(env.FEDERATION_RPC_URL && env.DOOR_SECRET), presentations: { suite: 'merkle-membership-v2', subjectSignature: 'required', acceptsBearerV1: acceptBearerV1From(env.ACCEPT_BEARER_V1) }, says: 'it admits on evidence read from neutral ground; it never decides what the agent may do' });
     if (p === '/federation/challenge') {
       // THE SUBJECT NEVER RIDES IN A URL (spec 442 §7.6, finding P4): a query string lands in logs, referers and caches —
@@ -489,6 +540,11 @@ export default {
       const r = await ledger(env).receipt(receiptId);
       const rec = (r.body as { record?: { kind?: string; effect?: string; reasonCodes?: string[]; actingAgentId?: string; boundaryId?: string; at?: string }; at?: string } | null)?.record;
       if (r.status !== 200 || !rec || rec.kind !== 'admission.decision') return json({ error: 'admission_receipt_unknown' }, 403);
+      // The ticket goes to the agent that was admitted, and to no one else holding its receipt id: the signing key's binding names it.
+      if (!sameAgent(sig!.subject, String(rec.actingAgentId ?? ''))) {
+        await ledger(env).audit.append({ kind: 'door.authentication', effect: 'DENY', code: 'CLIENT_KEY_SUBJECT_MISMATCH', stage: 'pay-ticket', at: new Date().toISOString() }).catch(() => undefined);
+        return signatureRefused();
+      }
       if (rec.boundaryId !== env.BOUNDARY_ID || !/^ADMIT/.test(rec.effect ?? '') || !(rec.reasonCodes ?? []).includes('CREDENTIAL_PREDICATE_HELD')) return json({ error: 'predicate_not_held', says: 'a ticket is issued only on an ADMIT where the predicates this door asks were held in zero knowledge' }, 403);
       const admittedAt = Date.parse(String((r.body as { at?: string }).at ?? rec.at ?? '')) / 1000;
       const window = mp.predicateWindowSeconds ?? 900;
@@ -525,6 +581,11 @@ export default {
       if (!b.reference || !b.ticket || !/^0x[0-9a-fA-F]{64}$/.test(b.txHash ?? '') || !b.admissionReceipt || !b.expiresAt || (b.payer !== undefined && !/^0x[0-9a-fA-F]{40}$/.test(b.payer))) return json({ error: 'invalid_request', hint: '{ reference, ticket, txHash, payer, admissionReceipt, expiresAt }' }, 400);
       const adm = await ledger(env).receipt(b.admissionReceipt);
       if (adm.status !== 200) return json({ error: 'admission_receipt_unknown' }, 403);
+      // Settled by the agent the admission named (the signing key's binding), never by whoever learnt the reference.
+      if (!sameAgent(sig!.subject, String((adm.body as { record?: { actingAgentId?: string } }).record?.actingAgentId ?? ''))) {
+        await ledger(env).audit.append({ kind: 'door.authentication', effect: 'DENY', code: 'CLIENT_KEY_SUBJECT_MISMATCH', stage: 'pay-ticket/settled', at: new Date().toISOString() }).catch(() => undefined);
+        return signatureRefused();
+      }
       const terms = paymentTermsFor(env, mp, adm.body);
       const decimals = terms.decimals ?? 6;
       let units: bigint | null = b.payer ? await ticketAmountUnits(env.DOOR_SECRET, b.reference, terms.amount, decimals) : null;
@@ -584,7 +645,7 @@ export default {
     }
     if (req.method === 'POST' && (p === '/federation/knock' || p === '/a2a' || p === '/api/a2a')) {
       const rawBody = new Uint8Array(await req.arrayBuffer());
-      const k = await admit(req, env, rawBody);
+      const k = await admit(req, env, rawBody, sig!);
       if (k instanceof Response) return k;
       const admitted = k.decision.effect === 'ADMIT' || k.decision.effect === 'ADMIT_CONSTRAINED';
       const headers = { 'x-ap-admission-receipt': k.decision.receiptRef, 'x-ap-admission-effect': k.decision.effect };
@@ -593,7 +654,8 @@ export default {
       if (!admitted) return json({ error: 'admission denied', ...summary }, 403, headers);
       // ── 4. Forward the exact bytes; the evidence rides in headers the origin may read and may ignore ──
       const fwd = new Headers();
-      req.headers.forEach((v, h) => { if (!h.startsWith('x-ap-') && h !== 'host' && h !== 'content-length') fwd.set(h, v); });
+      // The RFC 9421 signature was over THIS door's authority and was spent here (its nonce is consumed): it is not forwarded.
+      req.headers.forEach((v, h) => { if (!h.startsWith('x-ap-') && h !== 'host' && h !== 'content-length' && h !== 'signature' && h !== 'signature-input') fwd.set(h, v); });
       fwd.set('x-ap-admission-receipt', k.decision.receiptRef);
       fwd.set('x-ap-admission-boundary', env.BOUNDARY_ID);
       // A bearer-grade admission (ACCEPT_BEARER_V1) is NOT the subject's standing: the estate's door is told nothing

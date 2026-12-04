@@ -6,3 +6,4 @@ export { directSignInStart, directSignInComplete, deviceSignInStart, deviceSignI
 export { refOf, parkedOf, readOperation, confirmOperation, cancelOperation, type PapOperation, type PapOperationState, type ConfirmOutcome, type OperationCallResult, type OperationDeps } from './operations.js';
 export { clientAssertion, sessionAssertion, dpopProof, signCompactJws, b64url, b64urlDecode, sha256b64url } from './jws.js';
 export type { ClientKeyPort, DpopKeyPort, VaultPort, ApprovalPort, ProofPorts, OperatorPolicy, ParkedExternalOperation, PersonalAgentClientConfig } from './ports.js';
+export { signHttpRequest, bindClientKey, clientKeyBindingHeader, contentDigest, ephemeralEs256Key, CLIENT_KEY_BINDING_HEADER, MAX_SIGNATURE_LIFETIME_SECONDS, type SignHttpRequestInput, type SignHttpRequestOptions } from './http-signature.js';
