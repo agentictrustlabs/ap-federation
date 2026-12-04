@@ -17,6 +17,8 @@ import { externalOperationIntentDigest, type ExternalOperationAuthorityFacts } f
 import type { ClientKeyBindingV1 } from '@agenticprimitives/agent-profile';
 import { pairwiseAccountFor } from './lib/predicate-holder.mts';
 import { createPersonalAgentClient, type ParkedExternalOperation } from '../packages/personal-agent-client/src/index.js';
+import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+skipIfOperatorFilesAbsent('pap-twin', ['.secrets/pap-faithnet-client-key.env']);
 
 process.env.A2A_ALLOW_LOCAL_DEVICE_KEY = 'true';
 const DOOR = (process.env.PAP_DOOR_DOMAIN ?? 'ligonier-door.ap-federation.faithnet.io').replace(/^https?:\/\//, '');

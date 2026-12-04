@@ -33,6 +33,8 @@ const FOREIGN_WIRE_FILE = arg('foreign-wire') ?? '.secrets/f3-standing-wire-fait
 // expectation flips: value does not cross chains (spec 243 reserves the bridge), so the payer's own harness must REFUSE
 // to pay a counterparty that is not an account on its chain — and that refusal is this gate's proof, not a failure of it.
 import { parse as parseYaml } from 'yaml';
+import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+skipIfOperatorFilesAbsent('pay-outward', [process.argv.includes('--wire') ? process.argv[process.argv.indexOf('--wire') + 1]! : '.secrets/outward-wire-impact-agent.json']);
 type Reg = { registry: { chainId: number }; towns: { id: string; chainId: number; rpcEnv?: string }[]; estates: { id: string; home?: string; chainId: number; homeChainId?: number }[] };
 const reg = parseYaml(readFileSync('federation.yaml', 'utf8')) as Reg;
 const payerEstate = reg.estates.find((e) => (e.home ?? '').replace(/\/$/, '') === PAYER_HOME);

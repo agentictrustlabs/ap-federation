@@ -9,6 +9,8 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
+import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+skipIfOperatorFilesAbsent('f3-twin', ['.secrets/f2-test-agent.env', '.secrets/f2-test-wire.json', '.secrets/f2-test-wire-faithnet.json']);
 
 const fed = parse(readFileSync('federation.yaml', 'utf8')) as { registry?: { chainId: number }; doors: { estate: string; url: string }[]; estates: { id: string; governance: string | null; chainId?: number; homeChainId?: number }[] };
 const projecting = fed.estates.filter((e) => e.governance).map((e) => e.id);

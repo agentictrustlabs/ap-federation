@@ -11,6 +11,8 @@
 import { readFileSync } from 'node:fs';
 import { loadSubmissions, submissionRecordType, vaultCredentialsFrom, writeSubmission } from '../apps/projector/src/vault-ledger.js';
 import type { SubmissionV1 } from '../apps/projector/src/ledger.js';
+import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+skipIfOperatorFilesAbsent('vault-record', (process.argv.slice(2).filter((a) => !a.startsWith('--')).length ? process.argv.slice(2).filter((a) => !a.startsWith('--')) : ['faithnet', 'impact-agent']).map((e) => `${process.env.FEDERATION_VAULT_SECRET_DIR ?? '.secrets'}/vault-secret-${e}.json`));
 
 const dir = process.env.FEDERATION_VAULT_SECRET_DIR ?? '.secrets';
 const estates = process.argv.slice(2).filter((a) => !a.startsWith('--'));

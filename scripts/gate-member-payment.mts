@@ -33,6 +33,8 @@ import { deriveFromStanding, parkedNeedOf, type StandingWireV1, type MandateRequ
 import { standingApprovalDigest, standingApprovalFor } from './lib/standing-approval.mts';
 import { holderBackend, mandateChecks, pairwiseAccountFor, presentUnderWire, proofRequestFor, type DoorCredentialPolicy } from './lib/predicate-holder.mts';
 import { holderVaultCredentials, readHolderFromVault } from './lib/predicate-holder-vault.mts';
+import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+skipIfOperatorFilesAbsent('member-payment', ['.secrets/predicate-visitor.env', '.secrets/ops.env']);
 
 const DOOR = (process.env.FEDERATION_DOOR_URL ?? 'https://door.ap-federation.faithnet.io').replace(/\/$/, '');
 const ESTATE = process.env.FEDERATION_ESTATE ?? 'impact-agent';
