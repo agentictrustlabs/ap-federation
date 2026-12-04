@@ -25,10 +25,9 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # `ap test --live-gates` (devkit through alpha.38) passes the runner { root, home } where the runner reads
-      # { cwd, homeUrl }, so it died with E_UNEXPECTED (startsWith of undefined) before any gate ran, every night
-      # since the runner was hardened. The evaluation package's own `ap-live-gates` bin passes the right names. An
-      # empty HOME_URL would also override the ledger's home with '', so --home is given only when an input is.
+      # `ap test --live-gates` (devkit alpha.39) maps the runner's options correctly again; its JSON output is
+      # { ok, failed[], result }, and the report the summary reads is `result`. --home only when a dispatch input is
+      # given (an empty HOME_URL would override the ledger's home with '').
       # --inherit-env: GitHub's runner image exports HCA_CLOUD_PROVIDER=azure (the host cloud, not a model provider), which
       # the runner's Gemini-only provider rule (spec 445 decision 8) reads as a selected provider and refuses the whole run.
       # Gates are handed only the names listed; none of these gates calls a model.
@@ -41,7 +40,7 @@ jobs:
           # The impact-agent estate's home chain (towns[].rpcEnv in federation.yaml), read by f1 and pay-outward. Same
           # kind of value as the one above: an RPC address. Keys, key-service tokens and vault credentials stay out of CI.
           HOPECHAIN_RPC_URL: ${{ secrets.HOPECHAIN_RPC_URL }}
-        run: pnpm exec ap-live-gates --ledger live-gates.json --report live-gates-report.json --inherit-env FEDERATION_RPC_URL,HOPECHAIN_RPC_URL ${HOME_INPUT:+--home "$HOME_INPUT"}
+        run: pnpm exec ap test --live-gates live-gates.json --json --inherit-env FEDERATION_RPC_URL,HOPECHAIN_RPC_URL ${HOME_INPUT:+--home "$HOME_INPUT"} | tee live-gates-report.json
       # Gates that need an operator's keys or credentials print `⊘ skipped:` and exit 0 when those files are absent
       # (scripts/lib/skip-if-absent.mts). SKIPPED is its own status in the report, never a pass; this lists them by
       # name so the green run still shows what it did not run. A gate whose files ARE present and fails stays red.
@@ -49,7 +48,7 @@ jobs:
         if: always()
         run: |
           node -e '
-            const r = JSON.parse(require("fs").readFileSync("live-gates-report.json","utf8")).results ?? [];
+            const r = JSON.parse(require("fs").readFileSync("live-gates-report.json","utf8")).result.results ?? [];
             const by = (s) => r.filter((x) => (x.status ?? (x.ok ? "passed" : "failed")) === s).map((x) => x.id);
             const out = ["## live gates", "", "passed: " + (by("passed").join(", ") || "none"), "", "failed: " + (by("failed").concat(by("timed out")).join(", ") || "none"), "", "SKIPPED-operator-only (not run, not passed): " + (by("skipped").join(", ") || "none"), "", "partly SKIPPED-operator-only (public checks ran): " + (r.filter((x) => x.status === "passed" && (x.tail ?? []).some((l) => /^SKIPPED-operator-only/.test(l))).map((x) => x.id + " (" + x.tail.find((l) => /^SKIPPED-operator-only/.test(l)).replace(/^SKIPPED-operator-only[^:]*: /, "") + ")").join("; ") || "none")].join("\n");
             require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, out + "\n"); console.log(out);
