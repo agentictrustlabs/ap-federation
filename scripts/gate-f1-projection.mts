@@ -73,14 +73,22 @@ anchored.never ? bad('nothing is anchored under the declared signer (sequence 0)
 // 4 — the estate's own record agrees with neutral ground: the roots rebuilt from the ledger, at the
 //     anchored sequence, are the roots on chain. A projector that anchored something it cannot rebuild has
 //     published a number nobody can prove anything against.
-const ledger = fileLedger(arg('ledger', `.submissions/${ESTATE}.json`)!);
-const built = await buildForSequence(estate, { ledger, liveness: { isRevoked: await isRevokedReader(row) }, sequence: anchored.sequence });
+// The submissions ledger is an OPERATOR-ONLY file (the estate's openings; no vault credential goes into CI). Absent, the
+// two checks that need it (this rebuild and section 6, the presentation + its twin) are reported SKIPPED-operator-only by
+// name and everything public still runs and must pass; present, they run and can fail red.
+const ledgerFile = arg('ledger', `.submissions/${ESTATE}.json`)!;
+const haveLedger = existsSync(ledgerFile);
+const skippedOperatorOnly: string[] = [];
+const built = haveLedger ? await buildForSequence(estate, { ledger: fileLedger(ledgerFile), liveness: { isRevoked: await isRevokedReader(row) }, sequence: anchored.sequence }) : null;
+if (!haveLedger) skippedOperatorOnly.push(`the roots rebuild from the estate's own record (${ledgerFile} absent)`);
+if (built) {
 built.projection.liveGrantRoot.toLowerCase() === anchored.liveGrantRoot.toLowerCase()
   ? ok(`the live-grant root rebuilds from the estate's own record (${built.kept.liveGrant.length} leaf/leaves)`)
   : bad(`the live-grant root does not rebuild: on chain ${anchored.liveGrantRoot}, rebuilt ${built.projection.liveGrantRoot}${built.kept.liveGrant.length ? ' — if this anchor predates Ring 0 spec 445 §3.8 (subject-committing leaves), the estate must re-anchor: `pnpm projector project --estate ' + ESTATE + '`' : ''}`);
 built.projection.membershipRoot.toLowerCase() === anchored.membershipRoot.toLowerCase()
   ? ok(`the membership root rebuilds (${built.kept.membership.length} leaf/leaves)`)
   : bad(`the membership root does not rebuild: on chain ${anchored.membershipRoot}, rebuilt ${built.projection.membershipRoot}`);
+}
 
 // 5 — MONOTONIC. The registry refuses the sequence it already holds, checked by simulation so the gate
 //     spends nothing. A refusal that is only documented is not a refusal.
@@ -109,11 +117,12 @@ if (signer) {
 const testKeyFile = arg('subject-key-file', '.secrets/f2-test-agent.env')!;
 const testKey = existsSync(testKeyFile) ? (/F2_TEST_AGENT_KEY=(0x[0-9a-fA-F]{64})/.exec(readFileSync(testKeyFile, 'utf8'))?.[1] as Hex | undefined) : undefined;
 const me = testKey ? privateKeyToAccount(testKey) : null;
-const live = [...built.kept.liveGrant, ...built.kept.membership];
+const live = built ? [...built.kept.liveGrant, ...built.kept.membership] : [];
 // The leaf the gate can SIGN for is the one about its own test account; any other leaf still serves the refusals.
 const mine = me ? live.find((r) => r.subject.toLowerCase() === me.address.toLowerCase()) : undefined;
 const leaf = mine ?? live[0];
-if (!leaf) bad('the estate vouches for nothing, so no presentation can be checked');
+if (!built) skippedOperatorOnly.push(`a presentation against the anchored root verifies, and its refusal twin (needs the leaves in ${ledgerFile})`);
+else if (!leaf) bad('the estate vouches for nothing, so no presentation can be checked');
 else {
   const set = leaf.set as 'live-grant' | 'membership';
   const challenge = { nonce: `0x${randomBytes(32).toString('hex')}` as Hex, audience: 'https://gate.ap-federation.invalid' };
@@ -165,5 +174,8 @@ else {
   }
 }
 
-console.log(problems.length ? `\nF1 GATE RED · ${problems.length} problem(s)` : '\nF1 GATE GREEN · roots anchored, sequence monotonic, presentation verifies signed by its subject, refusals refused (incl. re-aimed and unsigned)');
+console.log(problems.length ? `\nF1 GATE RED · ${problems.length} problem(s)` : skippedOperatorOnly.length ? '\nF1 GATE GREEN (public checks) · roots anchored, sequence monotonic; ledger checks SKIPPED-operator-only' : '\nF1 GATE GREEN · roots anchored, sequence monotonic, presentation verifies signed by its subject, refusals refused (incl. re-aimed and unsigned)');
+// Not the runner's `⊘ skipped:` line (that would mark the whole gate skipped and hide the public checks that passed):
+// this one is last in the output so the nightly's summary lists it by name beside the gate's real status.
+if (skippedOperatorOnly.length) console.log(`SKIPPED-operator-only (not run, not passed): ${skippedOperatorOnly.join('; ')}`);
 process.exit(problems.length ? 1 : 0);

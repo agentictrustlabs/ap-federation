@@ -51,7 +51,7 @@ jobs:
           node -e '
             const r = JSON.parse(require("fs").readFileSync("live-gates-report.json","utf8")).results ?? [];
             const by = (s) => r.filter((x) => (x.status ?? (x.ok ? "passed" : "failed")) === s).map((x) => x.id);
-            const out = ["## live gates", "", "passed: " + (by("passed").join(", ") || "none"), "", "failed: " + (by("failed").concat(by("timed out")).join(", ") || "none"), "", "SKIPPED-operator-only (not run, not passed): " + (by("skipped").join(", ") || "none")].join("\n");
+            const out = ["## live gates", "", "passed: " + (by("passed").join(", ") || "none"), "", "failed: " + (by("failed").concat(by("timed out")).join(", ") || "none"), "", "SKIPPED-operator-only (not run, not passed): " + (by("skipped").join(", ") || "none"), "", "partly SKIPPED-operator-only (public checks ran): " + (r.filter((x) => x.status === "passed" && (x.tail ?? []).some((l) => /^SKIPPED-operator-only/.test(l))).map((x) => x.id + " (" + x.tail.find((l) => /^SKIPPED-operator-only/.test(l)).replace(/^SKIPPED-operator-only[^:]*: /, "") + ")").join("; ") || "none")].join("\n");
             require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, out + "\n"); console.log(out);
           '
       - name: A2A conformance of the deployment
