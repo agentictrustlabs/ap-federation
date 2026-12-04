@@ -39,6 +39,8 @@ import { credentialDigestOf } from '@agenticprimitives/estate-projection';
 import { mintVerificationReceipt } from '@agenticprimitives/verification-receipts';
 import { holderBackend, mandateChecks, pairwiseAccountFor, presentUnderWire, proofRequestFor, type DoorCredentialPolicy } from './lib/predicate-holder.mts';
 import { holderVaultCredentials, readHolderFromVault } from './lib/predicate-holder-vault.mts';
+import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+skipIfOperatorFilesAbsent('predicate-visitor', ['.secrets/predicate-visitor.env', process.env.PREDICATE_HOLDER_VAULT_CREDS ?? '.secrets/vault-creds-alice.json']);
 
 const DOOR = (process.env.FEDERATION_DOOR_URL ?? 'https://door.ap-federation.faithnet.io').replace(/\/$/, '');
 const checks: { name: string; ok: boolean; detail: string }[] = [];

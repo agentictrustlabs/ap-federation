@@ -27,6 +27,8 @@ import { callerAssertionDigest, requestBodyHash, sessionAuthorizationHeader } fr
 import { deriveFromStanding, parkedNeedOf, type StandingWireV1 } from '@agenticprimitives/delegation';
 import { authorityPresentationTypedData, type AuthorityPresentationV1 } from '@agenticprimitives/estate-projection';
 import { parse } from 'yaml';
+import { skipIfOperatorFilesAbsent } from './lib/skip-if-absent.mts';
+skipIfOperatorFilesAbsent('f2-door', ['.secrets/f2-test-agent.env', `.secrets/f2-test-wire${(process.env.FEDERATION_ESTATE ?? 'impact-agent') === 'impact-agent' ? '' : `-${process.env.FEDERATION_ESTATE}`}.json`]);
 
 const DOOR = (process.env.FEDERATION_DOOR_URL ?? 'https://door.ap-federation.faithnet.io').replace(/\/$/, '');
 const estateId = process.env.FEDERATION_ESTATE ?? 'impact-agent';

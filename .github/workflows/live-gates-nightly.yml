@@ -38,7 +38,22 @@ jobs:
           # The one secret the gates are given: a chain RPC URL. Triggers are schedule + workflow_dispatch only (never
           # pull_request, so a fork cannot reach it); no step echoes env or traces the shell.
           FEDERATION_RPC_URL: ${{ secrets.FEDERATION_RPC_URL }}
+          # The impact-agent estate's home chain (towns[].rpcEnv in federation.yaml), read by f1 and pay-outward. Same
+          # kind of value as the one above: an RPC address. Keys, key-service tokens and vault credentials stay out of CI.
+          HOPECHAIN_RPC_URL: ${{ secrets.HOPECHAIN_RPC_URL }}
         run: pnpm exec ap-live-gates --ledger live-gates.json --report live-gates-report.json --inherit-env FEDERATION_RPC_URL,HOPECHAIN_RPC_URL ${HOME_INPUT:+--home "$HOME_INPUT"}
+      # Gates that need an operator's keys or credentials print `⊘ skipped:` and exit 0 when those files are absent
+      # (scripts/lib/skip-if-absent.mts). SKIPPED is its own status in the report, never a pass; this lists them by
+      # name so the green run still shows what it did not run. A gate whose files ARE present and fails stays red.
+      - name: summary (passed, failed, skipped by name)
+        if: always()
+        run: |
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("live-gates-report.json","utf8")).results ?? [];
+            const by = (s) => r.filter((x) => (x.status ?? (x.ok ? "passed" : "failed")) === s).map((x) => x.id);
+            const out = ["## live gates", "", "passed: " + (by("passed").join(", ") || "none"), "", "failed: " + (by("failed").concat(by("timed out")).join(", ") || "none"), "", "SKIPPED-operator-only (not run, not passed): " + (by("skipped").join(", ") || "none")].join("\n");
+            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, out + "\n"); console.log(out);
+          '
       - name: A2A conformance of the deployment
         if: env.A2A_URL != ''
         env:
