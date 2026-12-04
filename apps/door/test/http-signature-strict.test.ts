@@ -11,7 +11,7 @@ import { decodeAbiParameters, decodeFunctionData, encodeAbiParameters, recoverAd
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
 import { requestProofDigest, sha256Of, type AgenticRequestProofClaims } from '@agenticprimitives/admission';
 import { agentProfileResolverAbi, clientKeyRecordRow, CLIENT_KEYS } from '@agenticprimitives/agent-profile';
-import { bindClientKey, ephemeralEs256Key, signHttpRequest, CLIENT_KEY_BINDING_HEADER } from '@ap-federation/personal-agent-client';
+import { bindClientKey, clientKeyBindingHeader, ephemeralEs256Key, signHttpRequest, CLIENT_KEY_BINDING_HEADER } from '@ap-federation/personal-agent-client';
 import worker from '../src/index';
 import { DoorLedgerDO } from '../src/ledger-do';
 import { VALIDATOR_ABI } from '../src/account-signature';
@@ -120,7 +120,15 @@ describe('strict RFC 9421 at the door — a real client\'s signed request', () =
     expect([r.status, r.body.error]).toEqual([400, 'credential_presentation_malformed']);
   });
   it('accepts workload evidence only with a trusted issuer and a request signed by its holder', async () => {
-    const l = realLedger(), v = await visitor();
+    const l = realLedger(), custodian = privateKeyToAccount(generatePrivateKey()), key = await ephemeralEs256Key();
+    const sa = `0x${'ad'.repeat(20)}` as Hex;
+    const issued = now();
+    const bind = (scope: 'service' | 'workload') => bindClientKey({ chainId: CHAIN, account: sa, key,
+      signDigest: hash => custodian.sign({ hash }), clientId: ORIGIN, custodyEpoch: 1, now: issued, scope });
+    const workload = await bind('workload'), bound = await bind('service');
+    const rows = [clientKeyRecordRow(workload.signed.binding), clientKeyRecordRow(bound.signed.binding)];
+    contracts[sa] = { custodian: custodian.address, epoch: 1, clientKeys: JSON.stringify({ v: 1, keys: [rows[0]] }) };
+    const v = { account: { ...custodian, address: sa }, key, bound, agent: `eip155:${CHAIN}:${sa}` } as Visitor;
     const pair = await generateKeyPair('ES256');
     const issuer = 'https://issuer.example.org', path = '/federation/workload/verify';
     const subject = workloadIdentifierFor('eip155:' + CHAIN + ':' + v.account.address, 'faithnet.io').value;
@@ -129,13 +137,27 @@ describe('strict RFC 9421 at the door — a real client\'s signed request', () =
       .setIssuedAt().setExpirationTime('2m').setProtectedHeader({ typ: 'wit+jwt', alg: 'ES256', kid: 'issuer-1' }).sign(pair.privateKey);
     const env = { ...(mkEnv(l) as object), RECEIVING_ESTATE: 'faithnet', WORKLOAD_ISSUER_URI: issuer,
       WORKLOAD_ISSUER_JWK: JSON.stringify({ ...await exportJWK(pair.publicKey), kid: 'issuer-1' }) } as Parameters<typeof worker.fetch>[1];
-    const signed = () => knockReq(v, { path, extra: { 'workload-identity-token': token } });
+    const extra = { 'workload-identity-token': token };
+    const signed = () => knockReq(v, { path, binding: workload.header, extra });
     const allowed = await worker.fetch(await signed(), env);
-    expect(allowed.status).toBe(200);
+    expect(allowed.status, JSON.stringify({ response: await allowed.clone().json(), code: lastAuthCode(l) })).toBe(200);
     expect(await allowed.json()).toMatchObject({ transport: { subject, issuer } });
     expect((await worker.fetch(await signed(), { ...env, WORKLOAD_ISSUER_JWK: undefined })).status).toBe(503);
     const changed = await knockReq(v, { path, tamper: r => { r.headers['workload-identity-token'] = token; } });
     expect((await worker.fetch(changed, env)).status).toBe(401);
+    expect((await worker.fetch(await knockReq(v, { path, binding: bound.header, extra }), env)).status).toBe(401);
+    const both = clientKeyBindingHeader(bound.signed, key.publicJwk(), workload.signed);
+    const ordinary = () => knockReq(v, { path: '/federation/present', body: JSON.stringify({ presentation: { junk: true } }), binding: both, extra });
+    contracts[sa]!.clientKeys = JSON.stringify({ v: 1, keys: [rows[1]] });
+    expect((await worker.fetch(await knockReq(v, { binding: bound.header, extra }), env)).status).toBe(401);
+    const reached = await worker.fetch(await ordinary(), env);
+    expect((await reached.json() as { error: string }).error).toBe('credential_presentation_malformed');
+    expect((await worker.fetch(await knockReq(v, { binding: workload.header, extra }), env)).status).toBe(401);
+    expect((await worker.fetch(await signed(), env)).status).toBe(401);
+    contracts[sa]!.clientKeys = JSON.stringify({ v: 1, keys: [] });
+    expect((await worker.fetch(await ordinary(), env)).status).toBe(401);
+    delete contracts[sa];
+    expect((await worker.fetch(await signed(), env)).status).toBe(401);
     const health = await worker.fetch(new Request(ORIGIN + '/health'), env);
     expect(await health.json()).toMatchObject({ estateIdentity: { identifier: expect.stringMatching(/^wimse:\/\/faithnet\.io\/agent\/eip155\/34348\//) } });
   });

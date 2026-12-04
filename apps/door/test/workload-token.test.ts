@@ -13,16 +13,21 @@ describe('workload transport evidence (WIMSE workload-creds-03)', () => {
       publicKey: JSON.stringify({ ...await exportJWK(issuer.publicKey), kid: 'issuer-1' }) };
     const now = Math.floor(Date.now() / 1000), subject = workloadIdentifierFor(agent, trustDomain).value;
     const verified = { subject: agent, evidence: { coveredComponents: ['workload-identity-token'] },
-      binding: { binding: { alg: 'ES256', jwkThumbprint: await rfc7638Thumbprint(holderKey) } } } as unknown as Extract<DoorSignatureVerdict, { ok: true }>;
+      workloadBinding: { binding: { scope: 'workload', notBefore: now - 30, notAfter: now + 1800, alg: 'ES256', jwkThumbprint: await rfc7638Thumbprint(holderKey) } } } as unknown as Extract<DoorSignatureVerdict, { ok: true }>;
     const issue = (over = {}, key = issuer.privateKey, typ = 'wit+jwt') => new SignJWT({
       iss: cfg.issuer, sub: subject, iat: now, exp: now + 60, cnf: { jwk: holderKey }, ...over,
     }).setProtectedHeader({ typ, alg: 'ES256', kid: 'issuer-1' }).sign(key);
     const token = await issue();
     expect(await verifyWorkloadToken(token, cfg, verified)).toMatchObject({ subject, issuer: cfg.issuer, expiresAt: now + 60 });
     for (const bad of [await issue({ sub: subject.replace('34348','1') }), await issue({ iss: 'https://other.example.org' }),
-      await issue({ exp: now }), await issue({ exp: now + 7200 }), await issue({ aud: 'other-door' }),
+      await issue({ exp: now }), await issue({ exp: now + 601 }), await issue({ aud: 'other-door' }),
       await issue({ cnf: { jwk: await exportJWK(issuer.publicKey) } }), await issue({}, holder.privateKey), await issue({}, issuer.privateKey, 'JWT')])
       expect(await verifyWorkloadToken(bad, cfg, verified)).toBeNull();
+    expect(await verifyWorkloadToken(await issue({ exp: now + 600 }), cfg, verified)).toMatchObject({ expiresAt: now + 600 });
+    for (const changed of [{ scope: 'service' as const }, { notBefore: now + 1 }, { notAfter: now + 59 }]) {
+      const other = { ...verified, workloadBinding: { ...verified.workloadBinding!, binding: { ...verified.workloadBinding!.binding, ...changed } } };
+      expect(await verifyWorkloadToken(token, cfg, other)).toBeNull();
+    }
     expect(await verifyWorkloadToken(token, cfg, { ...verified, evidence: { ...verified.evidence, coveredComponents: [] } })).toBeNull();
   });
 });

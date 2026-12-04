@@ -33,9 +33,9 @@ export async function contentDigest(body: Uint8Array | string): Promise<string> 
 }
 
 /** The binding header's value for a signed binding and the public JWK it names. */
-export function clientKeyBindingHeader(signed: SignedClientKeyBindingV1, jwk: JsonWebKey): string {
+export function clientKeyBindingHeader(signed: SignedClientKeyBindingV1, jwk: JsonWebKey, workloadBinding?: SignedClientKeyBindingV1): string {
   const pub = { kty: jwk.kty, crv: jwk.crv, x: jwk.x, ...(jwk.y ? { y: jwk.y } : {}) };
-  return b64url(enc.encode(JSON.stringify({ binding: signed, jwk: pub })));
+  return b64url(enc.encode(JSON.stringify({ binding: signed, jwk: pub, ...(workloadBinding ? { workloadBinding } : {}) })));
 }
 
 export interface SignHttpRequestInput {
@@ -96,7 +96,7 @@ export async function signHttpRequest(input: SignHttpRequestInput, key: JwsSigne
  */
 export async function bindClientKey(input: {
   chainId: number; account: `0x${string}`; key: JwsSignerPort; signDigest: (digest: `0x${string}`) => Promise<`0x${string}`>;
-  clientId: string; scope?: 'service' | 'person'; custodyEpoch?: number; ttlSeconds?: number; now?: number;
+  clientId: string; scope?: 'service' | 'person' | 'workload'; custodyEpoch?: number; ttlSeconds?: number; now?: number;
 }): Promise<{ signed: SignedClientKeyBindingV1; header: string }> {
   const now = input.now ?? Math.floor(Date.now() / 1000);
   const jwk = input.key.publicJwk();
