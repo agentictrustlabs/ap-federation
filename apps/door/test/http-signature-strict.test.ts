@@ -1,3 +1,5 @@
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { workloadIdentifierFor } from '@agenticprimitives/admission';
 // STRICT RFC 9421 AT THE DOOR (audit B9 / AIMS W2 F2) — the REAL Worker handler and the REAL ledger Durable Object, driven by
 // requests signed with the REAL client (`@ap-federation/personal-agent-client` `signHttpRequest` + `bindClientKey`); the chain
 // is a fake JSON-RPC that answers getCode, the validator (a real ECDSA recovery), custodyEpoch() and atl:clientKeys.
@@ -116,6 +118,26 @@ describe('strict RFC 9421 at the door — a real client\'s signed request', () =
     const req = new Request(`${ORIGIN}/federation/present`, { method: 'POST', headers: { ...headers, ...(await signHttpRequest({ method: 'POST', url: `${ORIGIN}/federation/present`, headers, body }, v.key)) }, body });
     const r = await send(L, req);
     expect([r.status, r.body.error]).toEqual([400, 'credential_presentation_malformed']);
+  });
+  it('accepts workload evidence only with a trusted issuer and a request signed by its holder', async () => {
+    const l = realLedger(), v = await visitor();
+    const pair = await generateKeyPair('ES256');
+    const issuer = 'https://issuer.example.org', path = '/federation/workload/verify';
+    const subject = workloadIdentifierFor('eip155:' + CHAIN + ':' + v.account.address, 'faithnet.io').value;
+    const holder = v.key.publicJwk();
+    const token = await new SignJWT({ sub: subject, cnf: { jwk: { ...holder, alg: 'ES256' } } }).setIssuer(issuer)
+      .setIssuedAt().setExpirationTime('2m').setProtectedHeader({ typ: 'wit+jwt', alg: 'ES256', kid: 'issuer-1' }).sign(pair.privateKey);
+    const env = { ...(mkEnv(l) as object), RECEIVING_ESTATE: 'faithnet', WORKLOAD_ISSUER_URI: issuer,
+      WORKLOAD_ISSUER_JWK: JSON.stringify({ ...await exportJWK(pair.publicKey), kid: 'issuer-1' }) } as Parameters<typeof worker.fetch>[1];
+    const signed = () => knockReq(v, { path, extra: { 'workload-identity-token': token } });
+    const allowed = await worker.fetch(await signed(), env);
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({ transport: { subject, issuer } });
+    expect((await worker.fetch(await signed(), { ...env, WORKLOAD_ISSUER_JWK: undefined })).status).toBe(503);
+    const changed = await knockReq(v, { path, tamper: r => { r.headers['workload-identity-token'] = token; } });
+    expect((await worker.fetch(changed, env)).status).toBe(401);
+    const health = await worker.fetch(new Request(ORIGIN + '/health'), env);
+    expect(await health.json()).toMatchObject({ estateIdentity: { identifier: expect.stringMatching(/^wimse:\/\/faithnet\.io\/agent\/eip155\/34348\//) } });
   });
   it('public routes need no signature: health, credentials, challenge, receipts — and nothing else is public', async () => {
     const L = realLedger();

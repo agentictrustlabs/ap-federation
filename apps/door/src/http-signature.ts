@@ -100,7 +100,7 @@ export async function verifyDoorSignature(i: DoorSignatureInput): Promise<DoorSi
   const m = /^\s*[a-z*][a-z0-9_\-.*]*=\(([^)]*)\)/i.exec(h.get('signature-input') ?? '');
   if (m) covered = (m[1] ?? '').trim().split(/\s+/).map((c) => c.replace(/^"|"$/g, '').toLowerCase());
   const uncovered: string[] = [];
-  h.forEach((_v, name) => { const n = name.toLowerCase(); if (n.startsWith('x-ap-') && !covered.includes(n)) uncovered.push(n); });
+  h.forEach((_v, name) => { const n = name.toLowerCase(); if ((n.startsWith('x-ap-') || n === 'workload-identity-token') && !covered.includes(n)) uncovered.push(n); });
   if (uncovered.length) return { ok: false, code: 'HTTP_SIGNATURE_HEADER_UNCOVERED', detail: uncovered.sort().join(' ') };
 
   const url = new URL(i.req.url);

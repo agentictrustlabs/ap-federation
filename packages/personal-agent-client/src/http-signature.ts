@@ -75,7 +75,7 @@ export async function signHttpRequest(input: SignHttpRequestInput, key: JwsSigne
   const headers: Record<string, string> = { ...lowerKeys(input.headers), 'content-digest': await contentDigest(input.body) };
   const covered = opts.components ?? [
     '@method', '@authority', '@path', ...(u.search.length > 1 ? ['@query'] : []), 'content-digest',
-    ...Object.keys(headers).filter((h) => h.startsWith('x-ap-')).sort(),
+    ...Object.keys(headers).filter((h) => (h.startsWith('x-ap-') || h === 'workload-identity-token')).sort(),
   ];
   const keyid = key.kid;
   const sigInput = `${label}=(${covered.map((c) => `"${c}"`).join(' ')});created=${created};expires=${created + lifetime};nonce="${nonce}";keyid="${keyid}"`;
