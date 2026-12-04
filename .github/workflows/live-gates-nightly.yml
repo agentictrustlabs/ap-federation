@@ -29,10 +29,13 @@ jobs:
       # { cwd, homeUrl }, so it died with E_UNEXPECTED (startsWith of undefined) before any gate ran, every night
       # since the runner was hardened. The evaluation package's own `ap-live-gates` bin passes the right names. An
       # empty HOME_URL would also override the ledger's home with '', so --home is given only when an input is.
+      # --inherit-env: GitHub's runner image exports HCA_CLOUD_PROVIDER=azure (the host cloud, not a model provider), which
+      # the runner's Gemini-only provider rule (spec 445 decision 8) reads as a selected provider and refuses the whole run.
+      # Gates are handed only the names listed; none of these gates calls a model.
       - name: live gates
         env:
           HOME_INPUT: ${{ github.event.inputs.home }}
-        run: pnpm exec ap-live-gates --ledger live-gates.json --report live-gates-report.json ${HOME_INPUT:+--home "$HOME_INPUT"}
+        run: pnpm exec ap-live-gates --ledger live-gates.json --report live-gates-report.json --inherit-env FEDERATION_RPC_URL,HOPECHAIN_RPC_URL ${HOME_INPUT:+--home "$HOME_INPUT"}
       - name: A2A conformance of the deployment
         if: env.A2A_URL != ''
         env:
