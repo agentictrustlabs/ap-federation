@@ -35,6 +35,9 @@ jobs:
       - name: live gates
         env:
           HOME_INPUT: ${{ github.event.inputs.home }}
+          # The one secret the gates are given: a chain RPC URL. Triggers are schedule + workflow_dispatch only (never
+          # pull_request, so a fork cannot reach it); no step echoes env or traces the shell.
+          FEDERATION_RPC_URL: ${{ secrets.FEDERATION_RPC_URL }}
         run: pnpm exec ap-live-gates --ledger live-gates.json --report live-gates-report.json --inherit-env FEDERATION_RPC_URL,HOPECHAIN_RPC_URL ${HOME_INPUT:+--home "$HOME_INPUT"}
       - name: A2A conformance of the deployment
         if: env.A2A_URL != ''
