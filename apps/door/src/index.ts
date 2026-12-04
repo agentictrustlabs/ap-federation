@@ -38,7 +38,7 @@ import { workloadIdentifierFor } from '@agenticprimitives/admission';
 //        trusts (from the register), the verifier's health. POST /federation/present { presentation } → a reference the
 //        door holds for ten minutes; the knock then carries `x-ap-credential-presentation: <reference>`.
 import { createAdmissionEngine, credentialPresentationEvaluator, foreignEstateEvaluator, verifyRequestProof, sha256Of, type AdmissionRequest, type AdmissionDecision, type AgenticRequestProofClaims, type AtomicReplayStore } from '@agenticprimitives/admission';
-import { credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierClient, type DoorCredentialPolicy, type RegisterIssuer, acceptedIssuers, issuerOfKey } from './credential';
+import { credentialReceiptFacts, originPredicateHeader, type CredentialReceiptFacts, credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierClient, type DoorCredentialPolicy, type RegisterIssuer, acceptedIssuers, issuerOfKey } from './credential';
 import type { PrivatePresentationV1 } from '@agenticprimitives/privacy-credentials';
 import { readAnchoredRoots, type AuthorityPresentationV1 } from '@agenticprimitives/estate-projection';
 import { acceptBearerV1From, presentationVerifier } from './presentation';
@@ -232,7 +232,7 @@ interface Knock {
   actingAgentId: string;
   presentationRef: string | null;
   /** The `predicate` grade's evidence when a credential was presented and held: never a claim value, never the person. */
-  credential: { ref: string; issuerKeyId: string; predicateDigest: string; nullifierGrade: string | null; statusSequence: number | null; verifierPlacement: string | null } | null;
+  credential: CredentialReceiptFacts | null;
 }
 
 /** The whole pipeline for one request. Returns a Response only when the request never reached admission. */
@@ -404,13 +404,7 @@ async function admit(req: Request, env: Env, rawBody: Uint8Array, sig: Extract<D
   const credContribution = decision.contributions.find((c) => c.contributorId === 'binding-credential-presentation');
   const credEvidence = credContribution?.evidenceRefs ?? [];
   const credential: Knock['credential'] = credRef && credContribution?.effect === 'ALLOW' && credContribution.reasonCodes.includes('CREDENTIAL_PREDICATE_HELD')
-    ? {
-      ref: credRef, issuerKeyId: credHeader!.issuerKeyId,
-      predicateDigest: credEvidence.find((r) => /:predicate:/.test(r))?.split(':predicate:')[1] ?? '',
-      nullifierGrade: credEvidence.find((r) => /:nullifier:/.test(r))?.split(':nullifier:')[1]?.split(':')[0] ?? null,
-      statusSequence: Number(credEvidence.find((r) => /:status-sequence:/.test(r))?.split(':status-sequence:')[1] ?? NaN) || null,
-      verifierPlacement: verifier && !('error' in verifier) ? `node:${verifier.placement}` : null,
-    }
+    ? credentialReceiptFacts(credRef, credHeader!.issuerKeyId, credEvidence, verifier && !('error' in verifier) ? `node:${verifier.placement}` : null)
     : null;
   const live = decision.contributions.find((c) => c.contributorId === 'foreign-estate-presentation');
   const standing = pres && (decision.effect === 'ADMIT' || decision.effect === 'ADMIT_CONSTRAINED') && live?.reasonCodes.some((c) => c === 'FOREIGN_ESTATE_LIVE_GRANT' || c === 'FOREIGN_ESTATE_MEMBER')
@@ -682,7 +676,7 @@ export default {
       // about standing for it. The grade is on the receipt (`FOREIGN_ESTATE_BEARER_GRADE`) and in the knock's summary.
       if (k.standing && k.standing.grade === 'standing') fwd.set('x-ap-foreign-standing', `${k.standing.estateId}:${k.standing.set}@${k.standing.sequence}`);
       // The predicate held, as evidence the origin may read: which facet, which program, at which status sequence. No claim.
-      if (k.credential) fwd.set('x-ap-credential-predicate', `${k.credential.issuerKeyId}:${k.credential.predicateDigest}@${k.credential.statusSequence ?? '-'}`);
+      if (k.credential) fwd.set('x-ap-credential-predicate', originPredicateHeader(k.credential));
       let origin: Response;
       // ORIGIN_A2A is the receiving agent's A2A JSON-RPC door itself (the edge-addressed form `<edge>/api/a2a/<handle>`
       // when the estate mints no per-agent hosts, spec 346 §5); the path the presenter used is this door's, not the origin's.
