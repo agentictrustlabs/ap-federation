@@ -5,6 +5,12 @@
 // (signed at her Home — the confirmation IS the mandate signature, spec 350 §3.6); `settled` lets the door read the transfer on
 // the chain and record the acceptance beside the predicate admission. Treasury to treasury, one chain. The door's records name no
 // payer; the transfer itself is public on chain and names her treasury, so the payment is not unlinkable (P10-federation-12).
+// WHO HOLDS THE WIRE. The wire's DELEGATE is the key of the agent that acts for her at the door (a dedicated gate acting key,
+// the act-as-me shape of spec 397 §11 where the delegate is the client's ACT key) and NEVER her person: her person is the
+// SECOND PARTY who approves the payment (her signed standing approval of the wire), and orchestration's approval rule says a
+// party of the mandate, not its principal, never approves its own act. A wire that names her person as delegate would make her
+// both — the gate's last run was refused `approval_not_satisfied` for exactly that, so the gate now also ASSERTS the rule
+// (the old shape is a negative twin: refused, in full).
 // The payment's authority is HER STANDING DUES WIRE — the act-as-me shape (spec 397 §11): she decided once, at her Home, that her
 // treasury may pay this organization's treasury up to a cap for thirty days (`issue-visitor-standing-wire.mts`); each payment is a
 // child mandate derived from that wire for THIS intent and signed by her agent (`deriveFromStanding` + persona-sign, ERC-1271),
@@ -34,6 +40,10 @@ const PAYER_HOME = (process.env.PAP_HOLDER_HOME ?? 'https://www.faithnet.me').re
 const PAYER = process.env.PAP_HOLDER ?? 'alice';
 /** Her standing dues wire: delegator = HER treasury, delegate = HER agent, payee = the organization's treasury (issued at her Home). */
 const DUES_WIRE_FILE = process.env.MEMBER_DUES_WIRE ?? '.secrets/member-dues-wire-faithnet.json';
+/** The acting key the dues wire names as its delegate (untracked gate state). */
+const ACTOR_FILE = process.env.MEMBER_DUES_ACTOR ?? '.submissions/member-dues-actor.json';
+/** The NEGATIVE fixture: the old shape — a wire whose delegate is her person (untracked; issue with --delegate <her person>, one redemption). */
+const OLD_SHAPE_WIRE_FILE = process.env.MEMBER_DUES_WIRE_OLD_SHAPE ?? '.secrets/member-dues-wire-faithnet.negative-person-delegate.json';
 const checks: { name: string; ok: boolean; detail: string }[] = [];
 const check = (name: string, ok: boolean, detail = '') => { checks.push({ name, ok, detail }); console.log(`${ok ? '✓' : '✗'} ${name}${detail ? ` — ${detail}` : ''}`); };
 const b64url = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -121,10 +131,13 @@ const H = { 'content-type': 'application/json', origin: PAYER_HOME, cookie: (csr
 const si = await j(await fetch(`${PAYER_HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: PAYER, client_id: 'demo-web' }) }));
 const session = String(si.homeSession ?? ''); const payerAgent = String(si.agent ?? '').toLowerCase() as Address;
 if (!session) throw new Error(`no session for ${PAYER} at ${PAYER_HOME}`);
+const actor = privateKeyToAccount((JSON.parse(readFileSync(need(ACTOR_FILE), 'utf8')) as { privateKey: Hex }).privateKey);
+const actorSign = (digest: Hex): Promise<Hex> => actor.signMessage({ message: { raw: digest } });
 const sign = async (digest: Hex): Promise<Hex> => { const b = await j(await fetch(`${PAYER_HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${session}` }, body: JSON.stringify({ digest }) })); if (!b.signature) throw new Error(`persona-sign: ${JSON.stringify(b).slice(0, 140)}`); return b.signature as Hex; };
 const post = async (path: string, body: unknown) => j(await fetch(`${PAYER_HOME}/a2a${path}`, { method: 'POST', headers: H, body: JSON.stringify(body) }));
 const duesLimits = (dues.requirement.limits ?? {}) as { payee?: string; asset?: string; maxAmount?: string };
 check('her standing dues wire names the organization\'s treasury as payee and her own treasury as the money (issued once, at her Home, revocable on chain)', String(duesLimits.payee ?? '').toLowerCase() === mp.payee.toLowerCase() && String(duesLimits.asset ?? '').toLowerCase() === mp.asset.toLowerCase(), `wire ${dues.ref.slice(0, 14)}… payee ${duesLimits.payee} cap ${duesLimits.maxAmount}`);
+check('her dues wire\'s delegate is the acting key of the agent that acts for her, NOT her person (her person is the second party, never also a party of the mandate)', String(dues.wire.delegate).toLowerCase() === actor.address.toLowerCase() && String(dues.wire.delegate).toLowerCase() !== payerAgent && String(dues.wire.delegator).toLowerCase() !== actor.address.toLowerCase(), `delegate ${String(dues.wire.delegate).slice(0, 10)}… person ${payerAgent.slice(0, 10)}… treasury ${payerTreasury.slice(0, 10)}…`);
 const payMessage = `Memo ${ticket.reference}: pay exactly ${ticket.amount} ${symbol} from my treasury to ${mp.payee}`;
 const before = { org: await balance(mp.payee) };
 const runRef = `member-payment-${Date.now().toString(36)}`;
@@ -136,8 +149,8 @@ let txHash: string | null = null;
 if (needPay) {
   // THE DUES, UNDER HER STANDING DECISION: the child mandate for THIS intent derives from her wire (a subset on payee, asset,
   // amount and window) and her agent signs it — the per-payment signature; the wire was her one standing signature.
-  const derived = await deriveFromStanding(dues, needPay, sign);
-  check('the child mandate for THIS payment derives from her standing dues wire and her agent signs it', derived.ok === true, derived.ok ? `child ${derived.childRef.slice(0, 12)}…` : derived.reason.slice(0, 140));
+  const derived = await deriveFromStanding(dues, needPay, actorSign);
+  check('the child mandate for THIS payment derives from her standing dues wire and the acting key (the wire\'s delegate) signs it', derived.ok === true, derived.ok ? `child ${derived.childRef.slice(0, 12)}…` : derived.reason.slice(0, 140));
   if (derived.ok) {
     // THE SECOND VOICE. The wire is her TREASURY's signature (the chain's root), and a root is never its own second party: what
     // discharges a payment's second-party approval is HER signed standing approval of this wire (names its digest, restates its
@@ -150,7 +163,7 @@ if (needPay) {
     rep = (r.reply ?? r) as typeof rep;
     // a done reply's `result` IS the payment invoker's result: `{txHash, asset, payee, amount, payer, outcome: 'committed'}`
     txHash = String((rep.result as { txHash?: string } | undefined)?.txHash ?? '') || null;
-    check('the run resumed under the presented chain and the payment executed — treasury to treasury, every link verified by her own harness', rep.kind === 'done' || rep.kind === 'effect', `${rep.kind} ${rep.error ?? ''} · tx ${txHash ?? '?'} · ${String(rep.text ?? rep.summary ?? '').slice(0, 100)}`);
+    check('the run resumed under the presented chain and the payment executed — treasury to treasury, every link verified by her own harness', rep.kind === 'done' || rep.kind === 'effect', `${rep.kind} ${rep.error ?? ''} · tx ${txHash ?? '?'} · ${String(rep.text ?? rep.summary ?? '')}`);
   }
 }
 const after = { org: await balance(mp.payee) };
@@ -182,6 +195,28 @@ if (txHash) {
   if (needAgain) { const d2 = await deriveFromStanding(dues, needAgain, sign); if (d2.ok) repAgain = ((await post('/harness/ask', { session, addressee: payerAgent, runRef: `${runRef}-again`, message: payMessage, surface: 'ask', presented: d2.presented })).reply ?? {}) as typeof rep; }
   const afterAgain = await balance(mp.payee);
   check('TWIN: the identical intent repeated moves nothing — one intent, one payment', afterAgain === after.org, `${repAgain.kind} ${String(repAgain.error ?? repAgain.text ?? '').slice(0, 80)} · org still ${formatUnits(afterAgain, 6)} ${symbol}`);
+  // NEGATIVE TWIN (the rule): the OLD shape — her person as the wire's delegate AND the approver of the payment — is refused, whole.
+  // The same intent, a wire that names her person as its delegate, her person's signed standing approval of THAT wire: the
+  // approval cannot discharge (a party of the mandate, not its principal, never approves its own act). The chain would also
+  // refuse the reused nonce, so nothing can move; the refusal text is printed in full.
+  const oldWire = JSON.parse(readFileSync(need(OLD_SHAPE_WIRE_FILE), 'utf8')) as StandingWireV1;
+  check('the old-shape fixture names her person as delegate and her treasury as delegator', String(oldWire.wire.delegate).toLowerCase() === payerAgent && String(oldWire.wire.delegator).toLowerCase() === payerTreasury, `wire ${oldWire.ref.slice(0, 12)}…`);
+  const negRef = `${runRef}-oldshape`;
+  const neg = await post('/harness/ask', { session, addressee: payerAgent, message: payMessage, runRef: negRef, surface: 'ask' });
+  const negNeed = parkedNeedOf((neg.reply ?? neg) as typeof rep);
+  let negRep = (neg.reply ?? neg) as typeof rep;
+  if (negNeed) {
+    const nd = await deriveFromStanding(oldWire, negNeed, sign);
+    if (nd.ok) {
+      const nb = standingApprovalFor(oldWire, payerAgent);
+      const na = { ...nb, signature: await sign(standingApprovalDigest(nb)) };
+      negRep = ((await post('/harness/ask', { session, addressee: payerAgent, runRef: negRef, message: payMessage, surface: 'ask', presented: nd.presented, standingApprovals: [na] })).reply ?? {}) as typeof rep;
+    } else negRep = { kind: 'derive_refused', error: nd.reason } as typeof rep;
+  }
+  const negText = String(negRep.error ?? negRep.text ?? negRep.summary ?? '');
+  console.log(`  old-shape refusal, in full (reply as received, nothing cut here): ${JSON.stringify(negRep)}`);
+  const afterNeg = await balance(mp.payee);
+  check('NEGATIVE TWIN: the old shape (her person both delegate and approver) is refused approval_not_satisfied (her person is a party of the mandate; a party never approves its own act; the runtime may shorten its own text) — and nothing moved', negRep.kind !== 'done' && negRep.kind !== 'effect' && /approval_not_satisfied/.test(negText + String(negRep.error ?? '')) && /is a party of/.test(negText) && afterNeg === afterAgain, `${negRep.kind} · org still ${formatUnits(afterNeg, 6)} ${symbol}`);
   const face = await j(await fetch(`${DOOR}/federation/receipts`));
   check('the door\'s public ledger face names no member: counts and digests only', !JSON.stringify(face).toLowerCase().includes(me.address.toLowerCase().slice(2)) && !JSON.stringify(face).toLowerCase().includes(payerAgent.slice(2)), JSON.stringify((face as { counts?: unknown }).counts ?? {}).slice(0, 100));
 }
