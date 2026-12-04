@@ -294,6 +294,10 @@ credentials:
       rpcEnv: FEDERATION_RPC_URL
       anchorKey: { tenant: imb, keyId: 01a149cb-06e9-7802-ab64-3cd5fdbe0913 }   # projector-imb-1 → 0x0c31ee18c4c3c885cd3605a6c45a95113874a38a (key service; a delegate under the wire)
       anchoringWire: .secrets/anchoring-wire-impact-agent.json
+      # 2026-12-04: the ledger is this agent's OWN vault (mcp.faithnet.io, vault key bound 2026-12-04, rows backfilled from the
+      # file ledger with the same blinds), so the Worker's six-hour tick re-anchors this row like imbnet-org's and lbsb's. Before
+      # this it was re-anchored only by an operator and aged out of the doors' 24h window on 2026-12-03.
+      ledger: vault
       since: 2026-10-16
       # Written by scripts/setup-predicate-issuer.mts (2026-10-16, custodian maya through www.impact-agent.me): the facet is PUBLIC; the
       # attestation on faithchain's AttestationRegistry is what a verifier checks. GENERATION 4 (2026-11-11): re-signed by the

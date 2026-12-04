@@ -138,3 +138,14 @@ and nothing schedules it, so its anchor ages out at the doors' 24h window (`CRED
 before a door does. Re-anchor by hand with `set -a; . .secrets/ops.env; . .secrets/projector-akcs.env; set +a;
 pnpm projector project --issuer imbnet-membership-issuer`, or end the manual step by giving the issuer a vault
 (`backfill-vault`, then `ledger: vault`, plus `VAULT_CREDENTIALS_ISSUER_<ID>` and its `ISSUER_ANCHORING_WIRES` entry).
+
+**Done for `imbnet-membership-issuer` (2026-12-04).** Its vault credential (`.secrets/vault-secret-issuer-imbnet-membership-issuer.json`, issued
+by maya with `issue-self-host-vault-credentials.mts` to the key-service key `projector-imb-1`, scope
+`vault:federation.projection-submission:*` read+write) and its vault key binding (`bind-vault-key.mts` shape, custodian signing at
+www.impact-agent.me, bound at www.faithnet.me — the agent is on faithchain) were made once; `backfill-vault` moved the four rows;
+the register says `ledger: vault`; the Worker holds `VAULT_CREDENTIALS_ISSUER_IMBNET_MEMBERSHIP_ISSUER` and its entry in
+`ISSUER_ANCHORING_WIRES`. **That secret is one JSON map by issuer id and cannot be read back, so changing one entry means rewriting all
+of them:** `{"imbnet-org": <anchoring-wire-impact-agent.json>, "imbnet-membership-issuer": <the same file>, "lbsb":
+<anchoring-wire-faithnet.json (generation 4)>}` — each issuer's value is the file its register row names in `anchoringWire`. Check
+a rebuilt map against the last tick's transactions (each anchor's calldata carries its wire's signature) before putting it.
+
