@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "ap-federation",
   "version": "0.0.0",
   "private": true,
@@ -9,11 +11,13 @@
     "pnpm": ">=9"
   },
   "scripts": {
+    "check:foundation": "node scripts/check-foundation.mjs",
     "doctor": "ap doctor",
     "doctor:rules": "ap doctor --rules",
-    "test": "pnpm -r test && vitest run scripts",
+    "test": "node --test checks/worker-config.test.mjs && pnpm -r test && vitest run scripts",
     "typecheck": "pnpm -r typecheck",
-    "build": "pnpm -r build",
+    "check:workers": "node scripts/check-worker.mjs",
+    "build": "pnpm check:workers && pnpm -r build",
     "check": "pnpm typecheck && pnpm test && pnpm check:federation && ap doctor && pnpm check:public-links",
     "projector": "tsx apps/projector/bin/projector.mts",
     "live-gates": "ap-live-gates --ledger live-gates.json",
@@ -56,7 +60,7 @@
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
     "@agenticprimitives/devkit": "0.0.0-alpha.39",
     "@agenticprimitives/estate-projection": "0.0.0-alpha.25",
-    "@agenticprimitives/evaluation": "0.0.0-alpha.13",
+    "@agenticprimitives/evaluation": "0.0.0-alpha.13.review.ha7afcca64c169d1a",
     "@agenticprimitives/intent-engagement": "0.0.0-alpha.29",
     "@agenticprimitives/key-custody": "1.0.0-alpha.50",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",

@@ -1,9 +1,17 @@
 # ap-federation
 
+> **Private review build.** The frozen lock requires a private evaluation package. Keep this
+> candidate off public registries and live networks. A public installation requires approved
+> replacement packages and operator-owned configuration.
+
+
+> The **[Agentic Primitives Foundation](GOVERNANCE.md)** stewards this project.
+> Original software is available under the [MIT License](LICENSE).
+> See [third-party notices](THIRD_PARTY_NOTICES.md), [contributing](CONTRIBUTING.md) [security](SECURITY.md) and [corrections](PUBLICATION.md).
+
 **Two AP towns interoperate — on protocols the field already speaks, over proof rather than trust.**
 
-Spec of record: Ring 0 `specs/439-ap-federation-cross-town-interoperation.md` (the substrate repository is private, so it is
-named here and not linked; the architecture notes in `docs/architecture/` carry what a reader needs from it). Generated from the Developer Kit's `product-repo` template (spec 399 §3.6, revision 2026-09-16.1)
+Spec of record: Ring 0 `specs/439-ap-federation-cross-town-interoperation.md` (see the local architecture notes in `docs/architecture/` for context). Generated from the Developer Kit's `product-repo` template (spec 399 §3.6, revision 2026-09-16.1)
 by `@agenticprimitives/create-app` 0.0.0-alpha.22. Ring 0 (`agenticprimitives`) keeps the packages, the
 contracts and the kit; this repository owns its runtime, its ops scripts, its live gates and its adapters
 (ADR-0063 §2).
@@ -111,6 +119,10 @@ Settings relaxed for testing are listed, with their production values, in
 
 ## Commands
 
+The Worker checks run offline with Python 3.11+ (`python3` with standard-library `tomllib`).
+Use `pnpm check:workers` to verify the configuration before a release. See [DEPLOYER.md](DEPLOYER.md)
+for the operator checks required before connecting to a live environment.
+
 ```
 pnpm install
 pnpm doctor                     # ap doctor — the doctrine rules over this tree
@@ -150,3 +162,13 @@ pnpm doctor:rules · pnpm upgrade:canary · pnpm upgrade:pin <v> · pnpm conform
   from the pinned source by digest (`rules-drift`). A product repo may not paraphrase a rule.
 - A shadow environment (`<env>-split`) is where this repo deploys during a parallel run; the live environment
   changes hands only at the announced cut (spec 399 §5.3). Worker names, DO bindings and migration tags never change.
+
+
+## Adapter names and compatibility
+
+The identity registry adapter (`apps/nanda-adapter`), personal agent client service (`apps/pap`)
+and relying service (`apps/pap-door`) are private workspace applications. NANDA and Personal
+Agent Protocol identify the integration targets. These names and paths convey no endorsement,
+certification, ownership of the protocol or rights to a provider’s logo. State the tested revision,
+environment and limitations with each interoperability claim. Keep historical PAP draft behavior
+separate from any assertions about the current specification.

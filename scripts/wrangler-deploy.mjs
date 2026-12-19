@@ -1,38 +1,44 @@
-// `wrangler deploy` for ONE declared environment, never the top-level config (ap-home test-one rehearsal, 2026-12-02: `pnpm run deploy -- --env x` ran
-// `wrangler deploy "--" "--env" "x"`; wrangler ignores every flag after `--`, so the TOP-LEVEL config deployed as a new Worker).
-//
-//   apps/<door|pap-door|pap|projector|site>/package.json  "deploy": "node ../../scripts/wrangler-deploy.mjs"
-//   pnpm --filter @ap-federation/door run deploy -- --env faithnet      (the `--` is dropped here)
-// (ported from ap-home's scripts/wrangler-deploy.mjs; a bare `wrangler deploy` here would publish the top-level config, whose
-// vars are local-dev placeholders, as a Worker of its own.)
-//
-// Refuses — before wrangler runs — when no `--env <id>` is given, when the env is empty, or when `[env.<id>]` is not
-// declared in this app's wrangler.toml. Every other argument is passed through to `wrangler deploy`.
+// A deploy always names ONE environment in the exact file checked here. pnpm can
+// pass a literal "--" through, which otherwise makes Wrangler ignore --env.
 import { existsSync, readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { checkSecrets, checkWorker } from './check-worker.mjs';
 
-/** The deploy plan for argv (without node + script): `{ env, args }`, or `{ error }`. Pure, for tests. */
-export function planDeploy(argv, toml) {
+export function planDeploy(argv, toml, app, readSecrets) {
   const args = argv.filter((a) => a !== '--');
-  let env = null; let envCount = 0;
+  let env, secrets;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--env' || a === '-e') { env = args[i + 1] ?? ''; envCount++; i++; }
-    else if (a.startsWith('--env=')) { env = a.slice(6); envCount++; }
+    if (a === '--env' || a === '-e' || a.startsWith('--env=')) {
+      if (env !== undefined) return { error: '--env given more than once' };
+      env = a.startsWith('--env=') ? a.slice(6) : (args[++i] ?? '');
+    } else if (a === '--secrets-file' && !secrets && args[i + 1] && !args[i + 1].startsWith('-')) {
+      secrets = args[++i];
+    } else if (a === '--outdir' && args[i + 1] && !args[i + 1].startsWith('-')) {
+      i++;
+    } else if (!['--dry-run', '--minify', '--upload-source-maps'].includes(a)) {
+      return { error: 'unsupported deployment argument (configuration overrides are disabled)' };
+    }
   }
-  if (envCount === 0) return { error: 'no --env <id>: a deploy names the estate it is for (a bare `wrangler deploy` here would deploy the top-level config as a separate Worker)' };
-  if (envCount > 1) return { error: '--env given more than once' };
-  if (!env || !/^[A-Za-z0-9_-]+$/.test(env)) return { error: `--env ${JSON.stringify(env)} is not an environment name` };
-  if (!new RegExp(`^\\[env\\.${env}[\\].]`, 'm').test(toml)) return { error: `[env.${env}] is not declared in this app's wrangler.toml` };
+  if (env === undefined) return { error: 'no --env <id> specified' };
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(env)) return { error: 'not an environment name' };
+  try { checkWorker(toml, env, app); }
+  catch (error) { return { error: error.message }; }
+  if (secrets) {
+    try { checkSecrets(readSecrets(secrets)); }
+    catch { return { error: 'unreadable, invalid or unsafe secret file' }; }
+  }
   return { env, args };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (!existsSync('wrangler.toml')) { console.error('wrangler-deploy: run from an app folder (no wrangler.toml here)'); process.exit(2); }
-  const plan = planDeploy(process.argv.slice(2), readFileSync('wrangler.toml', 'utf8'));
-  if (plan.error) { console.error(`refusing to deploy: ${plan.error}`); process.exit(2); }
-  console.log(`wrangler deploy --env ${plan.env}`);
-  const r = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', ...plan.args], { stdio: 'inherit' });
+  const read = (file) => readFileSync(file, 'utf8');
+  const plan = planDeploy(process.argv.slice(2), read('wrangler.toml'), basename(process.cwd()), read);
+  if (plan.error) { console.error('refusing to deploy: ' + plan.error); process.exit(2); }
+  console.log('wrangler deploy --env ' + plan.env);
+  const r = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', 'wrangler.toml', ...plan.args], { stdio: 'inherit' });
   process.exit(r.status ?? 1);
 }

@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-federation/pap-door",
   "version": "0.0.0",
   "private": true,
@@ -9,7 +11,7 @@
     "test": "vitest run",
     "dev": "wrangler dev",
     "deploy": "node ../../scripts/wrangler-deploy.mjs",
-    "deploy:ligonier": "wrangler deploy --env ligonier"
+    "deploy:ligonier": "node ../../scripts/wrangler-deploy.mjs --env ligonier"
   },
   "dependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
