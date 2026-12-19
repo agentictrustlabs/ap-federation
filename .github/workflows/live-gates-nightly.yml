@@ -1,9 +1,8 @@
 name: live-gates-nightly
 
 # Spec 392 / spec 399 §5.4: the product's live gates, nightly, against its SHADOW deployment during the parallel
-# run and against the live environment after the cut. The runner is @agenticprimitives/evaluation's
-# (`ap test --live-gates`); the gates are DATA in live-gates.json. Artifact-only: the report is uploaded, the run
-# is red when a `required` gate fails. Conformance of the same deployment runs beside it.
+# run and against the live environment after the cut. The same local ledger runner powers pnpm live-gates.
+# Required failures fail the run. The report contains gate IDs and outcomes only.
 on:
   schedule:
     - cron: '17 6 * * *'
@@ -32,16 +31,12 @@ jobs:
           cache: pnpm
       - run: node --test checks/workflow-security.test.mjs
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      # `ap test --live-gates` (devkit alpha.39) maps the runner's options correctly again; its JSON output is
-      # { ok, failed[], result }, and the report the summary reads is `result`. --home only when a dispatch input is
-      # given (an empty HOME_URL would override the ledger's home with '').
-      # --inherit-env: GitHub's runner image exports HCA_CLOUD_PROVIDER=azure (the host cloud, not a model provider), which
-      # the runner's Gemini-only provider rule (spec 445 decision 8) reads as a selected provider and refuses the whole run.
-      # Gates are handed only the names listed; none of these gates calls a model.
+      # Use only the checked-in Federation ledger. The runner limits inherited environment
+      # variables and uses the ledger home if the dispatch input is empty.
       - name: live gates
         env:
-          HOME_INPUT: ${{ github.event.inputs.home }}
-          # The one secret the gates are given: a chain RPC URL. Triggers are schedule + workflow_dispatch only (never
+          HOME_URL: ${{ github.event.inputs.home }}
+          # Only RPC addresses are passed. Triggers are schedule + workflow_dispatch only (never
           # pull_request, so a fork cannot reach it); no step echoes env or traces the shell.
           FEDERATION_RPC_URL: ${{ secrets.FEDERATION_RPC_URL }}
           # The impact-agent estate's home chain (towns[].rpcEnv in federation.yaml), read by f1 and pay-outward. Same
@@ -50,7 +45,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          pnpm exec ap test --live-gates live-gates.json --json --inherit-env FEDERATION_RPC_URL,HOPECHAIN_RPC_URL ${HOME_INPUT:+--home "$HOME_INPUT"} | tee live-gates-report.json
+          node scripts/run-live-gates.mjs | tee live-gates-report.json
       # Gates that need an operator's keys or credentials print `⊘ skipped:` and exit 0 when those files are absent
       # (scripts/lib/skip-if-absent.mts). SKIPPED is its own status in the report, never a pass; this lists them by
       # name so the green run still shows what it did not run. A gate whose files ARE present and fails stays red.
