@@ -6,7 +6,7 @@ import { SCENE_CSS } from './scene';
 
 const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 
-export function page(fed: Federation, errors: string[], origin: string): string {
+export function page(fed: Federation, errors: string[], origin: string, listedTowns = 0): string {
   const live = fed.towns.filter((t) => t.status === 'live').length;
   const projecting = fed.estates.filter((e) => e.governance).length;
   return `<!doctype html>
@@ -44,7 +44,7 @@ a{color:var(--acc)}
 #scene{padding:6px}#scene svg{min-height:200px}
 ${SCENE_CSS}
 </style></head><body>
-<header><h1>ap-federation</h1><span class="sub">${esc(fed.federation)} · ${fed.towns.length} town${fed.towns.length === 1 ? '' : 's'} (${live} live) · ${projecting} estate${projecting === 1 ? '' : 's'} on neutral ground · root chain eip155:${fed.naming.rootChain}</span>
+<header><h1>ap-federation</h1><span class="sub">${esc(fed.federation)} · ${fed.towns.length + listedTowns} town${fed.towns.length + listedTowns === 1 ? '' : 's'} (${live} live${listedTowns ? `, ${listedTowns} listed by their own key` : ''}) · ${projecting} estate${projecting === 1 ? '' : 's'} on neutral ground · root chain eip155:${fed.naming.rootChain}</span>
 <span class="sub">public · read-only · it lists, it never grants</span></header>
 <nav><button data-v="towns" class="on">Towns</button><button data-v="ground">Neutral ground</button><button data-v="doors">Doors</button><button data-v="credentials">Credentials</button><button data-v="names">Names</button><button data-v="kms">KMS</button><button data-v="skills">Capabilities</button><button data-v="start">Start a town</button></nav>
 <main>
