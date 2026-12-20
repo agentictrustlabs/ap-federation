@@ -30,7 +30,7 @@ export interface DirectoryTown {
   descriptor: string;
   signer: string;
   services: { agent?: string; naming?: string; registry?: string; estates?: string; createEstate?: string };
-  /** Who may start an estate in this town, as its signed descriptor says: anyone (`open`, the default) or only with an operator's approval. */
+  /** Who may start an estate in this town, as its signed descriptor says: anyone (`open`) or only with an operator's approval (`approval`, when it says nothing). */
   estates?: { admission: 'open' | 'approval'; perDay: number };
   names: { roots: string[]; estateRoot: string };
   keyCustody: unknown;
@@ -80,7 +80,8 @@ export async function townFromListing(env: Env, id: string, body: any, origin: s
   const services = d.services ?? {};
   for (const k of ['agent', 'naming', 'registry', 'estates', 'createEstate']) if (services[k] !== undefined && !HTTPS.test(String(services[k]))) return { error: `services.${k}: an https URL` };
   if (!services.estates) return { error: 'the descriptor names no estate registry (services.estates)' };
-  const admission = d.estates?.admission ?? 'open';
+  // Unsaid (a descriptor from before the rule): its operators decide. AP Studio writes `open` into every new town's descriptor.
+  const admission = d.estates?.admission ?? 'approval';
   if (admission !== 'open' && admission !== 'approval') return { error: 'estates.admission: open or approval' };
   // How many estates the town's build starts in a day; five unless it says.
   const perDay = d.estates?.perDay ?? 5;
