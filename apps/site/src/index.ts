@@ -89,7 +89,8 @@ async function directoryTowns(env: Env, fed: Federation): Promise<{ towns: Array
   if (!r.ok) return { towns: [], error: r.error ?? `HTTP ${r.status}` };
   const rows = (obj(r.body)?.towns as Record<string, any>[] | undefined) ?? [];
   return {
-    towns: rows.filter((t) => t.source === 'directory').map((t) => ({
+    // A town in the register (AP Commons, the federation's own) is shown once, as the register's, even when it also listed itself.
+    towns: rows.filter((t) => t.source === 'directory' && !fed.towns.some((r) => r.id === t.id)).map((t) => ({
       id: String(t.id), chainId: Number(t.chainId), status: 'demo' as const, source: 'directory' as const, name: t.name, signer: t.signer, descriptor: t.descriptor, listedAt: t.listedAt,
       agent: t.services?.agent, portal: t.services?.agent, naming: t.services?.naming,
     })),
@@ -231,7 +232,7 @@ export default {
     if (p === '/api/towns') {
       const listed = await directoryTowns(env, fed);
       const [register, directory] = await Promise.all([Promise.all(fed.towns.map(townView)), Promise.all(listed.towns.map(async (t) => ({ ...(await townView(t)), source: 'directory', name: t.name, signer: t.signer, descriptor: t.descriptor, listedAt: t.listedAt })))]);
-      return json({ towns: [...register.map((t) => ({ ...t, source: 'register' })), ...directory], directory: { url: fed.directory?.url ?? null, error: listed.error ?? null }, at: new Date().toISOString() }, 200, 15);
+      return json({ towns: [...register.map((t) => ({ ...t, source: 'register' })), ...directory.filter((d: { id?: string }) => !register.some((t) => t.id === d.id))], directory: { url: fed.directory?.url ?? null, error: listed.error ?? null }, at: new Date().toISOString() }, 200, 15);
     }
     // THE STANDARD SKILLS CATALOG: its index, and whether the register's catalog key signed it. Checked here, keyless.
     // STUDIO — the overall view: the federation's own services, live, and every town with its rule and its estates,

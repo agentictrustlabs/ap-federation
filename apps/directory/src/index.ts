@@ -184,7 +184,7 @@ export default {
       const pick = (e: any) => ({ id: String(e?.id ?? ''), ...(e?.name ? { name: String(e.name).slice(0, 80) } : {}), ...(originOf(e?.home) ? { home: originOf(e.home) } : {}), status: e?.status === 'stopped' ? 'stopped' : 'running' });
       const towns = [
         ...listed.map((t) => ({ id: t.id, name: t.name, chainId: t.chainId, generation: t.generation, source: 'directory', site: t.services.agent ?? null, descriptor: t.descriptor, rule: t.estates ?? { admission: 'approval', perDay: 5 }, createEstate: t.services.createEstate ?? null, answered: estates.get(t.id)?.ok ?? false, estates: (estates.get(t.id)?.estates ?? []).map(pick).filter((e) => e.id) })),
-        ...register().towns.filter((t) => t.status !== 'retired').map((t) => ({ id: t.id, name: t.id, chainId: t.chainId, generation: null, source: 'register', site: t.portal ?? t.agent ?? null, descriptor: null, rule: null, createEstate: null, answered: estates.get(t.id)?.ok ?? false, estates: (estates.get(t.id)?.estates ?? []).map(pick).filter((e) => e.id) })),
+        ...register().towns.filter((t) => t.status !== 'retired' && !listed.some((l) => l.id === t.id)).map((t) => ({ id: t.id, name: t.id, chainId: t.chainId, generation: null, source: 'register', site: t.portal ?? t.agent ?? null, descriptor: null, rule: null, createEstate: null, answered: estates.get(t.id)?.ok ?? false, estates: (estates.get(t.id)?.estates ?? []).map(pick).filter((e) => e.id) })),
       ];
       const res = json({ towns, at: new Date().toISOString() }, 200, 60);
       if (cache) ctx?.waitUntil(cache.put(key, res.clone()).catch(() => {}));
