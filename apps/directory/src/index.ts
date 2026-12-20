@@ -1,0 +1,167 @@
+// The federation's TOWN DIRECTORY (directory.ap-federation.faithnet.io).
+//
+// A town lists itself with its own key and every federation service finds it from then on, with no redeploy of the
+// site, the catalog, or any town's or estate's code. The directory belongs to no town: it runs no town's software,
+// knows no estate's accounts, and decides nothing about estates. It records what a town signed and what that town's
+// descriptor says, and answers it back.
+//
+// WHO MAY WRITE A ROW: only the key that signs the town's descriptor, in a fresh listing naming this directory. A
+// town id belongs to the first key that lists it; a later listing under another key is refused (a town that moves its
+// key re-signs its descriptor with the old key's say-so elsewhere, then is relisted by an operator — not here). The
+// register's towns (federation.yaml) are the register's and cannot be listed here at all.
+import federationYaml from '../../../federation.yaml';
+import { parseFederation } from '../../site/src/federation';
+import { fresh, signedBy } from './signed';
+
+export interface Env {
+  TOWNS: KVNamespace;
+  PUBLIC_ORIGIN?: string;
+  MIN_GENERATION?: string;
+}
+
+export interface DirectoryTown {
+  id: string;
+  name: string;
+  chainId: number;
+  generation: number;
+  descriptor: string;
+  signer: string;
+  services: { agent?: string; naming?: string; registry?: string; estates?: string };
+  names: { roots: string[]; estateRoot: string };
+  keyCustody: unknown;
+  listedAt: string;
+  updatedAt: string;
+}
+
+const ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
+const HTTPS = /^https:\/\/[^\s]+$/;
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT, OPTIONS', 'access-control-allow-headers': 'content-type' };
+const json = (body: unknown, status = 200, maxAge = 0): Response =>
+  new Response(JSON.stringify(body, null, 2), { status, headers: { ...CORS, 'content-type': 'application/json; charset=utf-8', 'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-store' } });
+const fail = (status: number, error: string) => json({ ok: false, error }, status);
+
+let registerCache: ReturnType<typeof parseFederation> | null = null;
+const register = () => (registerCache ??= parseFederation(federationYaml));
+
+type Fetch = typeof fetch;
+const getJson = async (f: Fetch, url: string, ms = 15_000): Promise<any> => {
+  const r = await f(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(ms) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
+
+/** A listing, checked: the town's own key, fresh, for this directory, and its descriptor fetched and checked too. */
+export async function townFromListing(env: Env, id: string, body: any, origin: string, f: Fetch = fetch, now = Date.now()): Promise<{ town: Omit<DirectoryTown, 'listedAt' | 'updatedAt'> } | { error: string; status?: number }> {
+  const { listing, signature, signer } = body ?? {};
+  if (!ID_RE.test(id)) return { error: 'not a town id' };
+  if (register().towns.some((t) => t.id === id)) return { error: `"${id}" is a town of the federation's register`, status: 409 };
+  if (listing?.type !== 'ap.town-listing.v1' || listing.town !== id) return { error: `not a listing for "${id}"` };
+  if (listing.site !== origin) return { error: `the listing is for ${listing.site}, not this directory (${origin})` };
+  if (!fresh(listing.at, now)) return { error: 'the listing is stale: sign it again' };
+  if (!signedBy(listing, signature, signer)) return { error: `the listing is not signed by ${signer}` };
+  if (!HTTPS.test(String(listing.descriptor))) return { error: 'descriptor: an https URL' };
+  let signed: any;
+  try { signed = await getJson(f, listing.descriptor, 20_000); } catch (e) { return { error: `the descriptor did not answer (${e instanceof Error ? e.message : String(e)})` }; }
+  const d = signed?.descriptor;
+  if (d?.type !== 'ap.town-descriptor.v1') return { error: 'not a town descriptor' };
+  if (!signedBy(d, signed.signature, signed.signer)) return { error: "the descriptor's signature does not verify" };
+  if (String(signed.signer).toLowerCase() !== String(signer).toLowerCase()) return { error: `the descriptor is signed by ${signed.signer}, the listing by ${signer}` };
+  if (d.town !== id) return { error: `the descriptor is for "${d.town}", not "${id}"` };
+  const min = Number(env.MIN_GENERATION ?? 5);
+  if (!(Number(d.chain?.generation) >= min)) return { error: `the town's contracts are generation ${d.chain?.generation ?? 'unknown'}; the federation lists generation ${min} and later` };
+  if (!Number.isInteger(d.chain?.id)) return { error: 'the descriptor names no chain id' };
+  const services = d.services ?? {};
+  for (const k of ['agent', 'naming', 'registry', 'estates']) if (services[k] !== undefined && !HTTPS.test(String(services[k]))) return { error: `services.${k}: an https URL` };
+  if (!services.estates) return { error: 'the descriptor names no estate registry (services.estates)' };
+  return {
+    town: {
+      id, name: String(d.name ?? id).slice(0, 80), chainId: d.chain.id, generation: Number(d.chain.generation), descriptor: listing.descriptor,
+      signer: String(signed.signer).toLowerCase(),
+      services: { agent: services.agent, naming: services.naming, registry: services.registry, estates: services.estates },
+      names: { roots: Array.isArray(d.names?.roots) ? d.names.roots.map(String).slice(0, 50) : [], estateRoot: String(d.names?.estateRoot ?? 'estate') },
+      keyCustody: d.keyCustody ?? null,
+    },
+  };
+}
+
+export async function listTowns(env: Env): Promise<DirectoryTown[]> {
+  const out: DirectoryTown[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await env.TOWNS.list({ prefix: 'town:', cursor });
+    const rows = await Promise.all(page.keys.map((k) => env.TOWNS.get<DirectoryTown>(k.name, 'json')));
+    for (const r of rows) if (r) out.push(r);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+const originOf = (u: unknown): string | null => {
+  try { const x = new URL(String(u)); return x.protocol === 'https:' ? x.origin : null; } catch { return null; }
+};
+
+/** Every estate Home a town names: the directory's towns from their own registries, the register's from their agents. */
+export async function estateHomes(env: Env, f: Fetch = fetch): Promise<{ homes: string[]; towns: Array<{ town: string; ok: boolean; estates: number; error?: string }> }> {
+  const sources: Array<{ town: string; url: string; pick: (b: any) => unknown[] }> = [
+    ...(await listTowns(env)).map((t) => ({ town: t.id, url: t.services.estates!, pick: (b: any) => b?.estates ?? [] })),
+    ...register().towns.filter((t) => t.agent && t.status !== 'retired').map((t) => ({ town: t.id, url: `${t.agent}/api/town`, pick: (b: any) => b?.estates ?? [] })),
+  ];
+  const homes = new Set<string>();
+  const towns = await Promise.all(sources.map(async (s) => {
+    try {
+      const estates = s.pick(await getJson(f, s.url, 10_000));
+      const list = Array.isArray(estates) ? estates : [];
+      for (const e of list.slice(0, 1000)) { const o = originOf((e as any)?.home); if (o) homes.add(o); }
+      return { town: s.town, ok: true, estates: list.length };
+    } catch (e) { return { town: s.town, ok: false, estates: 0, error: e instanceof Error ? e.message : String(e) }; }
+  }));
+  return { homes: [...homes].sort(), towns };
+}
+
+export default {
+  async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    const url = new URL(req.url);
+    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    const p = url.pathname.replace(/\/+$/, '') || '/';
+    const origin = env.PUBLIC_ORIGIN ?? url.origin;
+
+    if (p === '/' && req.method === 'GET') {
+      return json({ service: 'ap-federation town directory', list: 'PUT /api/towns/:id {listing, signature, signer} — ap-studio town join --site ' + origin, towns: 'GET /api/towns', homes: 'GET /api/homes' }, 200, 60);
+    }
+    if (p === '/api/towns' && req.method === 'GET') {
+      const listed = await listTowns(env);
+      const reg = register().towns.map((t) => ({ id: t.id, chainId: t.chainId, status: t.status, agent: t.agent ?? null, naming: t.naming ?? null, source: 'register' as const }));
+      return json({ towns: [...listed.map((t) => ({ ...t, source: 'directory' as const })), ...reg] }, 200, 30);
+    }
+    if (p === '/api/homes' && req.method === 'GET') {
+      const cache = (globalThis as any).caches?.default as Cache | undefined;
+      const key = new Request(origin + '/api/homes');
+      const hit = cache ? await cache.match(key).catch(() => undefined) : undefined;
+      if (hit) return hit;
+      const res = json(await estateHomes(env), 200, 300);
+      if (cache) ctx?.waitUntil(cache.put(key, res.clone()).catch(() => {}));
+      return res;
+    }
+    const m = p.match(/^\/api\/towns\/([^/]+)$/);
+    if (m) {
+      const id = decodeURIComponent(m[1]!);
+      if (req.method === 'GET') {
+        const t = ID_RE.test(id) ? await env.TOWNS.get<DirectoryTown>('town:' + id, 'json') : null;
+        return t ? json({ ...t, source: 'directory' }, 200, 30) : fail(404, `no town "${id}" in the directory`);
+      }
+      if (req.method === 'PUT') {
+        const body = await req.json().catch(() => null);
+        const r = await townFromListing(env, id, body, origin);
+        if ('error' in r) return fail(r.status ?? 400, r.error);
+        const was = await env.TOWNS.get<DirectoryTown>('town:' + id, 'json');
+        if (was && was.signer !== r.town.signer) return fail(409, `"${id}" is listed by ${was.signer}; a listing by ${r.town.signer} cannot replace it`);
+        const now = new Date().toISOString();
+        const row: DirectoryTown = { ...r.town, listedAt: was?.listedAt ?? now, updatedAt: now };
+        await env.TOWNS.put('town:' + id, JSON.stringify(row));
+        return json({ ok: true, town: { ...row, source: 'directory' } }, was ? 200 : 201);
+      }
+      return fail(405, 'GET or PUT');
+    }
+    return fail(404, 'not found');
+  },
+};

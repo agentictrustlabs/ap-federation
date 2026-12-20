@@ -4,6 +4,9 @@
 name = "ap-federation-site"
 main = "src/index.ts"
 compatibility_date = "2026-09-01"
+# The site reads towns' public surfaces, and a listed town's may be a workers.dev host on this same account: read over
+# the public internet rather than refused (CF-1042). The site holds no key and sends nothing but GETs.
+compatibility_flags = ["global_fetch_strictly_public"]
 
 [[rules]]
 type = "Text"
@@ -29,6 +32,11 @@ name = "ap-federation-site"
 routes = [
   { pattern = "ap-federation.faithnet.io", custom_domain = true },
   { pattern = "kms.faithnet.io/.well-known/attestation*", zone_name = "faithnet.io" },
+]
+# The federation's own Workers, through bindings (no public round trip).
+services = [
+  { binding = "DIRECTORY", service = "ap-federation-directory" },
+  { binding = "CATALOG", service = "ap-federation-catalog" },
 ]
 [env.faithnet.vars]
 PUBLIC_ORIGIN = "https://ap-federation.faithnet.io"

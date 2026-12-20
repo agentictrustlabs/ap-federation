@@ -1,0 +1,37 @@
+# The federation's TOWN DIRECTORY: a town lists itself here with its own key, and from then on every federation
+# service (the site, the skills catalog's consumers, any town's estate builder) finds it without a redeploy of
+# anything. No account, no session, no town's or estate's code in the path: a listing is a statement signed by the
+# key that signs the town's descriptor, and the descriptor is fetched and checked here.
+#
+#   PUT  /api/towns/:id   {listing, signature, signer}   a town lists itself (ap.town-listing.v1, AP Studio `town join`)
+#   GET  /api/towns                                      every listed town, with what its descriptor says
+#   GET  /api/towns/:id                                  one
+#   GET  /api/homes                                      every estate Home a town names (register towns too): origins
+#
+# The register's towns (federation.yaml) are listed by the register and cannot be claimed here.
+name = "ap-federation-directory"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+# Town Workers on this same Cloudflare account are read over the public internet, not refused with 1042.
+compatibility_flags = ["global_fetch_strictly_public"]
+
+[[rules]]
+type = "Text"
+globs = ["**/*.yaml"]
+fallthrough = true
+
+[[kv_namespaces]]
+binding = "TOWNS"
+id = "local-towns"
+
+[vars]
+PUBLIC_ORIGIN = "http://localhost:8787"
+MIN_GENERATION = "5"
+
+[env.faithnet]
+name = "ap-federation-directory"
+routes = [{ pattern = "directory.ap-federation.faithnet.io", custom_domain = true }]
+kv_namespaces = [{ binding = "TOWNS", id = "8aaa2bdb3fe84b549eed876eeb8b9f73" }]
+[env.faithnet.vars]
+PUBLIC_ORIGIN = "https://directory.ap-federation.faithnet.io"
+MIN_GENERATION = "5"

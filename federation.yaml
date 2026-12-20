@@ -442,6 +442,21 @@ towns:
 # estate. This is shared infrastructure with an operator of record: NOT neutral ground (someone can pause it), not a
 # root, not required (`key-custody` is a port). Nothing here is a key, a token, a seed or a caller credential; the
 # operator's record on the CVM is authoritative and this file says where it disagrees with itself.
+# THE TOWN DIRECTORY (apps/directory, 2026-12-20). A town lists itself here with the key that signs its descriptor
+# (`ap-studio town join --site <url> --run`); every federation surface reads it live, so a new town needs no edit to
+# this file and no redeploy of anything. The register's own towns (above) cannot be listed there.
+directory:
+  url: https://directory.ap-federation.faithnet.io
+
+# THE STANDARD SKILLS CATALOG (apps/catalog, 2026-12-20): the archetypes every estate is born with, read-only, each
+# stored under its digest; the index is signed by `signer` (the catalog key, held by the federation's operator and used
+# only by scripts/publish-catalog.mts). `standard` is the list published. A consumer checks the signature here and each
+# definition's digest against its own pins.
+catalog:
+  url: https://catalog.ap-federation.faithnet.io
+  signer: "0x252da8e0b4d2ca1c006095607e9eda4f1e392d8b"
+  standard: catalog/standard.json
+
 kms:
   operator: ap-federation
   operatorRole: "the AKCS operator (`akcs operator …` on the CVM via `az vm run-command`) — one holder today, the owner; a second holder is a posture item (spec 407 D10)"

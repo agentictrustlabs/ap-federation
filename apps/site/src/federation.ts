@@ -142,6 +142,10 @@ export interface Federation {
   kms: FederationKms;
   naming: FederationNaming;
   credentials?: FederationCredentials;
+  /** The town directory (apps/directory): towns that listed themselves with their own key, read live. */
+  directory?: { url: string };
+  /** The standard skills catalog (apps/catalog): its origin and the key its index must be signed by. */
+  catalog?: { url: string; signer: string; standard?: string };
 }
 
 export function parseFederation(text: string): Federation {
@@ -156,6 +160,8 @@ export function parseFederation(text: string): Federation {
     kms: raw.kms as FederationKms,
     naming: raw.naming as FederationNaming,
     ...(raw.credentials ? { credentials: raw.credentials as FederationCredentials } : {}),
+    ...(raw.directory ? { directory: raw.directory as Federation['directory'] } : {}),
+    ...(raw.catalog ? { catalog: raw.catalog as Federation['catalog'] } : {}),
     ...((raw as { protocols?: FederationProtocolsEstate[] }).protocols ? { protocols: (raw as { protocols?: FederationProtocolsEstate[] }).protocols } : {}),
   };
 }
@@ -169,6 +175,9 @@ const isWorkersDev = (s: string) => /\.workers\.dev(\/|$)/.test(s);
 export function validateFederation(f: Federation): string[] {
   const errs: string[] = [];
   if (!f.registry || typeof f.registry.chainId !== 'number' || !HEX40.test(f.registry.address ?? '')) errs.push('registry: chainId (number) and address (0x…40) are required');
+
+  if (f.directory && !isUrl(f.directory.url)) errs.push('directory.url: an https URL');
+  if (f.catalog && (!isUrl(f.catalog.url) || !HEX40.test(f.catalog.signer ?? ''))) errs.push('catalog: url (https) and signer (0x…40) are required');
 
   const townIds = new Set<string>();
   // EVERY id up front, because `namesRootedAt` points ACROSS the list and a check that only knows the towns

@@ -20,8 +20,14 @@ import { looksLikeName, mergeTownRows, toNameRow, type NameRow, type TownNameRes
 import { page } from './html';
 import { groundScene, rootTown } from './ground';
 import { sceneSvg } from './scene';
+import { canonical, recoverSigner } from '../../directory/src/signed';
 
-interface Env { PUBLIC_ORIGIN?: string }
+interface Env {
+  PUBLIC_ORIGIN?: string;
+  /** Service bindings to the federation's own Workers (apps/directory, apps/catalog); absent, their URLs are fetched. */
+  DIRECTORY?: { fetch: typeof fetch };
+  CATALOG?: { fetch: typeof fetch };
+}
 
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS' };
 const json = (body: unknown, status = 200, maxAge = 15): Response =>
@@ -63,6 +69,32 @@ export async function probe(url: string, timeoutMs = 8000): Promise<Probe> {
 }
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+
+/** A federation service of our own: through its binding when the site has one, else over the internet. */
+async function own(env: Env, which: 'DIRECTORY' | 'CATALOG', base: string | undefined, path: string): Promise<Probe> {
+  const binding = env[which];
+  if (!binding) return base ? probe(base + path) : { url: path, ok: false, status: null, ms: 0, error: 'not in the register' };
+  const t0 = Date.now();
+  try {
+    const r = await binding.fetch(new Request('https://internal' + path, { headers: { accept: 'application/json' } }));
+    const text = await r.text();
+    let body: unknown = text; try { body = JSON.parse(text); } catch { /* text */ }
+    return { url: (base ?? '') + path, ok: r.ok, status: r.status, ms: Date.now() - t0, body };
+  } catch (e) { return { url: (base ?? '') + path, ok: false, status: null, ms: Date.now() - t0, error: e instanceof Error ? e.message : String(e) }; }
+}
+
+/** The directory's towns, as the register's are shaped: what each town's own signed descriptor said when it listed. */
+async function directoryTowns(env: Env, fed: Federation): Promise<{ towns: Array<FederationTown & { source: 'directory'; name?: string; signer?: string; descriptor?: string; listedAt?: string }>; error?: string }> {
+  const r = await own(env, 'DIRECTORY', fed.directory?.url, '/api/towns');
+  if (!r.ok) return { towns: [], error: r.error ?? `HTTP ${r.status}` };
+  const rows = (obj(r.body)?.towns as Record<string, any>[] | undefined) ?? [];
+  return {
+    towns: rows.filter((t) => t.source === 'directory').map((t) => ({
+      id: String(t.id), chainId: Number(t.chainId), status: 'demo' as const, source: 'directory' as const, name: t.name, signer: t.signer, descriptor: t.descriptor, listedAt: t.listedAt,
+      agent: t.services?.agent, portal: t.services?.agent, naming: t.services?.naming,
+    })),
+  };
+}
 
 async function townView(t: FederationTown) {
   if (t.status === 'retired') return { ...t, probed: false, reason: 'retired: not probed' };
@@ -169,7 +201,23 @@ export default {
     }
 
     if (p === '/api/federation') return json({ ...fed, registerErrors: errors, generatedBy: 'ap-federation apps/site', readOnly: true }, 200, 60);
-    if (p === '/api/towns') return json({ towns: await Promise.all(fed.towns.map(townView)), at: new Date().toISOString() }, 200, 15);
+    if (p === '/api/towns') {
+      const listed = await directoryTowns(env, fed);
+      const [register, directory] = await Promise.all([Promise.all(fed.towns.map(townView)), Promise.all(listed.towns.map(async (t) => ({ ...(await townView(t)), source: 'directory', name: t.name, signer: t.signer, descriptor: t.descriptor, listedAt: t.listedAt })))]);
+      return json({ towns: [...register.map((t) => ({ ...t, source: 'register' })), ...directory], directory: { url: fed.directory?.url ?? null, error: listed.error ?? null }, at: new Date().toISOString() }, 200, 15);
+    }
+    // THE STANDARD SKILLS CATALOG: its index, and whether the register's catalog key signed it. Checked here, keyless.
+    if (p === '/api/catalog') {
+      const r = await own(env, 'CATALOG', fed.catalog?.url, '/index.json');
+      const idx = obj(r.body);
+      const signedBy = idx?.catalog ? recoverSigner(canonical(idx.catalog), idx.signature) : null;
+      const expected = fed.catalog?.signer?.toLowerCase() ?? null;
+      return json({
+        url: fed.catalog?.url ?? null, signer: expected, ok: r.ok, error: r.ok ? null : (r.error ?? `HTTP ${r.status}`),
+        verified: !!signedBy && !!expected && signedBy.toLowerCase() === expected,
+        signedBy, issuedAt: obj(idx?.catalog)?.issuedAt ?? null, entries: (obj(idx?.catalog)?.entries as unknown[]) ?? [],
+      }, 200, 30);
+    }
     if (p === '/api/kms') {
       const k = fed.kms;
       const [health, attestation] = await Promise.all([probe(k.probe), k.attestation ? probe(k.attestation) : null]);
