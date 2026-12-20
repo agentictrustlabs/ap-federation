@@ -12,6 +12,7 @@
 import federationYaml from '../../../federation.yaml';
 import { parseFederation } from '../../site/src/federation';
 import { fresh, signedBy } from './signed';
+import { holdName, mayListTown, nameStatus, takeEstate, takeTown } from './names';
 
 export interface Env {
   TOWNS: KVNamespace;
@@ -28,7 +29,9 @@ export interface DirectoryTown {
   generation: number;
   descriptor: string;
   signer: string;
-  services: { agent?: string; naming?: string; registry?: string; estates?: string };
+  services: { agent?: string; naming?: string; registry?: string; estates?: string; createEstate?: string };
+  /** Who may start an estate in this town, as its signed descriptor says: anyone (`open`) or only with an operator's approval (`approval`, when it says nothing). */
+  estates?: { admission: 'open' | 'approval'; perDay: number };
   names: { roots: string[]; estateRoot: string };
   keyCustody: unknown;
   listedAt: string;
@@ -37,10 +40,12 @@ export interface DirectoryTown {
 
 const ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const HTTPS = /^https:\/\/[^\s]+$/;
-const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT, OPTIONS', 'access-control-allow-headers': 'content-type' };
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT, POST, OPTIONS', 'access-control-allow-headers': 'content-type' };
 const json = (body: unknown, status = 200, maxAge = 0): Response =>
   new Response(JSON.stringify(body, null, 2), { status, headers: { ...CORS, 'content-type': 'application/json; charset=utf-8', 'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-store' } });
 const fail = (status: number, error: string) => json({ ok: false, error }, status);
+
+const mine = (env: Env, origin: string): string[] => [origin, ...String(env.ALSO_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean)];
 
 let registerCache: ReturnType<typeof parseFederation> | null = null;
 const register = () => (registerCache ??= parseFederation(federationYaml));
@@ -58,8 +63,7 @@ export async function townFromListing(env: Env, id: string, body: any, origin: s
   if (!ID_RE.test(id)) return { error: 'not a town id' };
   if (register().towns.some((t) => t.id === id)) return { error: `"${id}" is a town of the federation's register`, status: 409 };
   if (listing?.type !== 'ap.town-listing.v1' || listing.town !== id) return { error: `not a listing for "${id}"` };
-  const mine = [origin, ...String(env.ALSO_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean)];
-  if (!mine.includes(listing.site)) return { error: `the listing is for ${listing.site}, not this directory (${origin})` };
+  if (!mine(env, origin).includes(listing.site)) return { error: `the listing is for ${listing.site}, not this directory (${origin})` };
   if (!fresh(listing.at, now)) return { error: 'the listing is stale: sign it again' };
   if (!signedBy(listing, signature, signer)) return { error: `the listing is not signed by ${signer}` };
   if (!HTTPS.test(String(listing.descriptor))) return { error: 'descriptor: an https URL' };
@@ -74,13 +78,20 @@ export async function townFromListing(env: Env, id: string, body: any, origin: s
   if (!(Number(d.chain?.generation) >= min)) return { error: `the town's contracts are generation ${d.chain?.generation ?? 'unknown'}; the federation lists generation ${min} and later` };
   if (!Number.isInteger(d.chain?.id)) return { error: 'the descriptor names no chain id' };
   const services = d.services ?? {};
-  for (const k of ['agent', 'naming', 'registry', 'estates']) if (services[k] !== undefined && !HTTPS.test(String(services[k]))) return { error: `services.${k}: an https URL` };
+  for (const k of ['agent', 'naming', 'registry', 'estates', 'createEstate']) if (services[k] !== undefined && !HTTPS.test(String(services[k]))) return { error: `services.${k}: an https URL` };
   if (!services.estates) return { error: 'the descriptor names no estate registry (services.estates)' };
+  // Unsaid (a descriptor from before the rule): its operators decide. AP Studio writes `open` into every new town's descriptor.
+  const admission = d.estates?.admission ?? 'approval';
+  if (admission !== 'open' && admission !== 'approval') return { error: 'estates.admission: open or approval' };
+  // How many estates the town's build starts in a day; five unless it says.
+  const perDay = d.estates?.perDay ?? 5;
+  if (!Number.isInteger(perDay) || perDay < 0 || perDay > 1000) return { error: 'estates.perDay: a whole number, 0–1000' };
   return {
     town: {
       id, name: String(d.name ?? id).slice(0, 80), chainId: d.chain.id, generation: Number(d.chain.generation), descriptor: listing.descriptor,
       signer: String(signed.signer).toLowerCase(),
-      services: { agent: services.agent, naming: services.naming, registry: services.registry, estates: services.estates },
+      services: { agent: services.agent, naming: services.naming, registry: services.registry, estates: services.estates, ...(services.createEstate ? { createEstate: services.createEstate } : {}) },
+      estates: { admission, perDay },
       names: { roots: Array.isArray(d.names?.roots) ? d.names.roots.map(String).slice(0, 50) : [], estateRoot: String(d.names?.estateRoot ?? 'estate') },
       keyCustody: d.keyCustody ?? null,
     },
@@ -103,26 +114,45 @@ const originOf = (u: unknown): string | null => {
   try { const x = new URL(String(u)); return x.protocol === 'https:' ? x.origin : null; } catch { return null; }
 };
 
-/** Every estate Home a town names: the directory's towns from their own registries, the register's from their agents. */
-export async function estateHomes(env: Env, f: Fetch = fetch): Promise<{ homes: string[]; towns: Array<{ town: string; ok: boolean; estates: number; error?: string }> }> {
-  const sources: Array<{ town: string; url: string; pick: (b: any) => unknown[] }> = [
-    ...(await listTowns(env)).map((t) => ({ town: t.id, url: t.services.estates!, pick: (b: any) => b?.estates ?? [] })),
-    ...register().towns.filter((t) => t.agent && t.status !== 'retired').map((t) => ({ town: t.id, url: `${t.agent}/api/town`, pick: (b: any) => b?.estates ?? [] })),
+/** Each town's own estate list: the directory's towns from their registries, the register's from their agents. */
+export async function townEstates(env: Env, f: Fetch = fetch): Promise<Array<{ town: string; ok: boolean; estates: any[]; error?: string }>> {
+  const sources: Array<{ town: string; url: string }> = [
+    ...(await listTowns(env)).map((t) => ({ town: t.id, url: t.services.estates! })),
+    ...register().towns.filter((t) => t.agent && t.status !== 'retired').map((t) => ({ town: t.id, url: `${t.agent}/api/town` })),
   ];
-  const homes = new Set<string>();
-  const towns = await Promise.all(sources.map(async (s) => {
+  return Promise.all(sources.map(async (s) => {
     try {
-      const estates = s.pick(await getJson(f, s.url, 10_000));
-      const list = Array.isArray(estates) ? estates : [];
-      // A stopped estate's Home is not one a shared service should answer: its town turned it off.
-      for (const e of list.slice(0, 1000)) { if ((e as any)?.status === 'stopped') continue; const o = originOf((e as any)?.home); if (o) homes.add(o); }
-      return { town: s.town, ok: true, estates: list.length };
-    } catch (e) { return { town: s.town, ok: false, estates: 0, error: e instanceof Error ? e.message : String(e) }; }
+      const b = await getJson(f, s.url, 10_000);
+      return { town: s.town, ok: true, estates: Array.isArray(b?.estates) ? b.estates.slice(0, 1000) : [] };
+    } catch (e) { return { town: s.town, ok: false, estates: [], error: e instanceof Error ? e.message : String(e) }; }
   }));
-  return { homes: [...homes].sort(), towns };
+}
+
+/** Every estate Home a town names. A stopped estate's Home is not one a shared service should answer: its town turned it off. */
+export async function estateHomes(env: Env, f: Fetch = fetch): Promise<{ homes: string[]; towns: Array<{ town: string; ok: boolean; estates: number; error?: string }> }> {
+  const all = await townEstates(env, f);
+  const homes = new Set<string>();
+  for (const t of all) for (const e of t.estates) { if (e?.status === 'stopped') continue; const o = originOf(e?.home); if (o) homes.add(o); }
+  return { homes: [...homes].sort(), towns: all.map((t) => ({ town: t.town, ok: t.ok, estates: t.estates.length, ...(t.error ? { error: t.error } : {}) })) };
+}
+
+/** Every estate a town lists is built: take its name. Run hourly, and when asked for one name. */
+export async function sweepEstateNames(env: Env, f: Fetch = fetch, only?: string): Promise<Array<{ name: string; town: string; result: string }>> {
+  const out: Array<{ name: string; town: string; result: string }> = [];
+  for (const t of await townEstates(env, f)) {
+    for (const e of t.estates) {
+      const id = String(e?.id ?? '');
+      if (!id || (only && id !== only)) continue;
+      out.push({ name: id, town: t.town, result: await takeEstate(env, register(), id, t.town) });
+    }
+  }
+  return out;
 }
 
 export default {
+  async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(sweepEstateNames(env).then(() => undefined));
+  },
   async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
@@ -130,7 +160,10 @@ export default {
     const origin = env.PUBLIC_ORIGIN ?? url.origin;
 
     if (p === '/' && req.method === 'GET') {
-      return json({ service: 'ap-federation town directory', list: 'PUT /api/towns/:id {listing, signature, signer} — ap-studio town join --site ' + origin, towns: 'GET /api/towns', homes: 'GET /api/homes' }, 200, 60);
+      return json({
+        service: 'ap-federation town directory', list: 'PUT /api/towns/:id {listing, signature, signer} — ap-studio town join --site ' + origin, towns: 'GET /api/towns', homes: 'GET /api/homes',
+        names: 'GET /api/names/:name (free | held | taken) · PUT /api/names/:name {hold, signature, signer}: hold a free name for 14 days · POST /api/names/:name/take: an estate its town now lists',
+      }, 200, 60);
     }
     if (p === '/api/towns' && req.method === 'GET') {
       const listed = await listTowns(env);
@@ -146,6 +179,24 @@ export default {
       if (cache) ctx?.waitUntil(cache.put(key, res.clone()).catch(() => {}));
       return res;
     }
+    // ── names: one namespace for towns and estates ──
+    const nm = p.match(/^\/api\/names\/([^/]+)(\/take)?$/);
+    if (nm) {
+      const name = decodeURIComponent(nm[1]!).toLowerCase();
+      if (!nm[2] && req.method === 'GET') return json(await nameStatus(env, register(), name), 200, 0);
+      if (!nm[2] && req.method === 'PUT') {
+        const r = await holdName(env, register(), name, await req.json().catch(() => null), mine(env, origin), Date.now(), req.headers.get('cf-connecting-ip') ?? '');
+        return json(r.body, r.status);
+      }
+      // An estate's build is done when its town lists it: anyone may ask for its name to be taken now, not at the hour.
+      if (nm[2] && req.method === 'POST') {
+        const done = await sweepEstateNames(env, fetch, name);
+        const s = await nameStatus(env, register(), name);
+        return json({ ...s, found: done }, done.some((d) => d.result === 'taken' || d.result === 'already') ? 200 : 404);
+      }
+      return fail(405, 'GET or PUT, or POST …/take');
+    }
+
     const m = p.match(/^\/api\/towns\/([^/]+)$/);
     if (m) {
       const id = decodeURIComponent(m[1]!);
@@ -159,9 +210,11 @@ export default {
         if ('error' in r) return fail(r.status ?? 400, r.error);
         const was = await env.TOWNS.get<DirectoryTown>('town:' + id, 'json');
         if (was && was.signer !== r.town.signer) return fail(409, `"${id}" is listed by ${was.signer}; a listing by ${r.town.signer} cannot replace it`);
+        if (!was) { const why = await mayListTown(env, register(), id, r.town.signer); if (why) return fail(409, why); }
         const now = new Date().toISOString();
         const row: DirectoryTown = { ...r.town, listedAt: was?.listedAt ?? now, updatedAt: now };
         await env.TOWNS.put('town:' + id, JSON.stringify(row));
+        await takeTown(env, id, r.town.signer);
         return json({ ok: true, town: { ...row, source: 'directory' } }, was ? 200 : 201);
       }
       return fail(405, 'GET or PUT');
