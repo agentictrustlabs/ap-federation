@@ -15,6 +15,8 @@ export interface GroundSignals {
   /** The estates each town LISTS (its own /api/town), by town id. An estate lives in the town whose manifest holds it — the
    *  register's `chainId` on an estate is the chain its PROJECTION anchors on, which stays put when the estate moves. */
   townEstates: Record<string, string[]>;
+  /** Each listed estate's Home, as its town said it (for estates the register does not hold). */
+  estateHomes?: Record<string, string>;
   naming: boolean | null;
   kms: boolean | null;
   doors: Record<string, boolean | null>;
@@ -55,7 +57,11 @@ export function groundScene(fed: Federation, s: GroundSignals, origin: string): 
   // Each town beside the ground: its agent, and the estates the register places on its chain.
   for (const t of live) {
     const listed = s.townEstates[t.id];
-    const estates = listed ? fed.estates.filter((e) => listed.includes(e.id)) : fed.estates.filter((e) => e.chainId === t.chainId);
+    // The town's own list when it answered (an estate not yet on neutral ground is still the town's estate: drawn, unlit),
+    // else the register's estates on its chain.
+    const estates = listed
+      ? listed.map((id) => fed.estates.find((e) => e.id === id) ?? { id, chainId: t.chainId, home: s.estateHomes?.[id] } as (typeof fed.estates)[number])
+      : fed.estates.filter((e) => e.chainId === t.chainId);
     const places: PlaceInput[] = [
       { id: `town:${t.id}`, kind: 'org', label: `${t.id} · town`, sub: `eip155:${t.chainId} · ${t.status}`, href: t.portal ?? t.agent ?? '#towns', lit: s.towns[t.id] === true, pinned: true },
       ...estates.map((e): PlaceInput => ({ id: `estate:${e.id}`, kind: 'household', label: e.id, sub: host(e.home) || 'an estate', href: e.home ?? '#towns', lit: !!e.governance })),

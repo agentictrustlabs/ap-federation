@@ -246,17 +246,25 @@ export default {
     }
     // THE PICTURE (owner, 2026-10-15): the federation's own ground, lit by the same probes the text views use.
     if (p === '/api/scene' || p === '/api/scene.svg') {
-      const live = fed.towns.filter((t) => t.status !== 'retired');
+      // The register's towns and the directory's: one federation in the picture, as in the list.
+      const listedTowns = (await directoryTowns(env, fed)).towns;
+      const all: Federation = { ...fed, towns: [...fed.towns, ...listedTowns] };
+      const live = all.towns.filter((t) => t.status !== 'retired');
+      const estateHomes: Record<string, string> = {};
       const root = rootTown(fed);
       const [towns, townEstates, naming, kms, doors] = await Promise.all([
         Promise.all(live.map(async (t) => [t.id, t.agent ? (await probe(`${t.agent}/api/health`)).ok : null] as const)),
-        Promise.all(live.map(async (t) => { const r = t.agent ? await probe(`${t.agent}/api/town`) : null; const es = obj(r?.body)?.estates; return [t.id, Array.isArray(es) ? es.map((e) => String(obj(e)?.id ?? '')).filter(Boolean) : null] as const; })),
+        Promise.all(live.map(async (t) => {
+          const r = t.agent ? await probe(`${t.agent}/api/town`) : null; const es = obj(r?.body)?.estates;
+          if (Array.isArray(es)) for (const e of es) { const o = obj(e); if (o?.id && typeof o.home === 'string') estateHomes[String(o.id)] = o.home; }
+          return [t.id, Array.isArray(es) ? es.map((e) => String(obj(e)?.id ?? '')).filter(Boolean) : null] as const;
+        })),
         root?.naming ? probe(`${root.naming}/api/health`) : null,
         probe(fed.kms.probe),
         Promise.all(fed.doors.map(async (d) => [d.estate, (await probe(`${d.url}/health`)).ok] as const)),
       ]);
-      const signals = { towns: Object.fromEntries(towns), townEstates: Object.fromEntries(townEstates.filter((x): x is readonly [string, string[]] => x[1] !== null)), naming: naming ? naming.ok : null, kms: kms.ok, doors: Object.fromEntries(doors) };
-      const scene = groundScene(fed, signals, env.PUBLIC_ORIGIN ?? url.origin);
+      const signals = { towns: Object.fromEntries(towns), townEstates: Object.fromEntries(townEstates.filter((x): x is readonly [string, string[]] => x[1] !== null)), estateHomes, naming: naming ? naming.ok : null, kms: kms.ok, doors: Object.fromEntries(doors) };
+      const scene = groundScene(all, signals, env.PUBLIC_ORIGIN ?? url.origin);
       if (p === '/api/scene') return json({ scene, signals, at: new Date().toISOString() }, 200, 30);
       return new Response(sceneSvg(scene), { headers: { ...CORS, 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=30', 'content-security-policy': SVG_CSP } });
     }
@@ -278,7 +286,7 @@ export default {
     }
     if (p === '/api/health') return json({ ok: true, service: 'ap-federation-site', federation: fed.federation, towns: fed.towns.length, registerErrors: errors.length }, 200, 5);
     if (p.startsWith('/api/')) return json({ error: 'not_found' }, 404);
-    const html = page(fed, errors, env.PUBLIC_ORIGIN ?? url.origin);
+    const html = page(fed, errors, env.PUBLIC_ORIGIN ?? url.origin, (await directoryTowns(env, fed)).towns.length);
     return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=60', 'content-security-policy': await htmlCsp(html) } });
   },
 };
