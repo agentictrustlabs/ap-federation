@@ -22,7 +22,7 @@ Status words are the ones in [`README.md`](README.md): **live** · **designed** 
 
 | Outcome | What it is | Status |
 | --- | --- | --- |
-| List the towns | chain, estates, services, live probes, on https://ap-federation.faithnet.io | **live** — `gate-federation-site` |
+| List the towns | chain, estates, services, live probes, on https://federation.agenticprimitives.foundation | **live** — `gate-federation-site` |
 | See neutral ground | registry address, which estates project, whether each signer is declared on its own chain | **live** — same gate |
 | See the shared KMS operator | host, tenants, callers, the four conditions, the billable-key budget | **live**; the CVM is attested and the platform root is released only to it (Secure Key Release, faithkms ADR-0013) |
 

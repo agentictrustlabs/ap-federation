@@ -669,7 +669,7 @@ naming:
   rootRegistry: "0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC"      # AgentNameRegistry on faithchain (Ring 0 deployments-faithchain.json, generation 4 — 2026-11-11; gen 1 0x60E949D5… is history)
   universalResolver: "0x56B6FBe849356a1D89d024DcA8abf74BF828bF4f" # AgentNameUniversalResolver (generation 4) (the one-chain round trip, spec 222)
   roots: [me, org, team, svc, workspace, treasury, registry, church, circle, household, estate]
-  resolver: https://ap-federation.faithnet.io/api/names           # wave 1: over every live town's naming read API; later waves read the root chain and its proofs
+  resolver: https://federation.agenticprimitives.foundation/api/names           # wave 1: over every live town's naming read API; later waves read the root chain and its proofs
   note: "the priced roots' governor is naming.svc under the town clerk persona (ap-town spec 431) — the one trust position a shared root creates; spec 440 C7 names it, Ring 0 decides its council shape"
 
 # ── PROTOCOLS: WHAT AN ESTATE PRESENTS AT COMPANIES' DOORS (spec 443 §2; Ring 0 spec 442) ─────────────────────────────

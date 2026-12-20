@@ -24,7 +24,7 @@ chains don't run their own naming registry. They point back at the root.
 | **faithchain town** | faithchain, `eip155:34348` | The **root chain**. Its `AgentNameRegistry` holds the federation's names under the typed roots (`.me`, `.org`, `.svc`, …). It is also where neutral ground sits today. Home of the faithnet estate (alice). |
 | **hopenet town** | hopechain, `eip155:34349` | The second town, live since 2026-10-14. Home of the impact-agent estate (maya). It **sells no names**. It keeps a local copy of its residents' names so its own discovery index can list them. |
 | **neutral ground** | faithchain | `EstateProjectionRegistry`. It holds each estate's roots, which prove standing. **It holds no names.** It shares a chain with the naming root, but it is a separate contract. |
-| **the federation resolver** | none | https://ap-federation.faithnet.io/api/names. It reads the towns live and shows every name with its chain. |
+| **the federation resolver** | none | https://federation.agenticprimitives.foundation/api/names. It reads the towns live and shows every name with its chain. |
 
 ## The rules, in plain words
 

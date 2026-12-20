@@ -93,7 +93,7 @@ says `declaredOnChain: false`.
 | The receiving doors | https://door.ap-federation.faithnet.io (impact-agent), https://door-faithnet.ap-federation.faithnet.io (faithnet) | `pnpm gate:door`; `pnpm gate:twin` — each estate's visitor admitted at the other's door, both directions, across the two chains |
 | Issuer rows | an issuer's live-credential root on the same registry (`imbnet-org`, the organization on hopechain, anchored by the estate's registry agent as `rowSigner`) | `pnpm projector status --issuer imbnet-org` |
 | The predicate grade | the impact-agent door: a zero-knowledge proof of "over 18 and a member", verified beside the door against the issuer's root read from the registry | `pnpm gate:predicate`, `pnpm gate:member-payment` |
-| The public view of the register | https://ap-federation.faithnet.io | the registry address, each projecting estate, `declaredOnChain` |
+| The public view of the register | https://federation.agenticprimitives.foundation | the registry address, each projecting estate, `declaredOnChain` |
 
 A wire is verified on the chain its delegator lives on; the door reads the root from the registry's chain. The
 estate id is `keccak256("eip155:<chainId>:<governance>")`, so an estate whose people live on another chain registers

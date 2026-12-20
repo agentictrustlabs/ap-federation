@@ -24,7 +24,7 @@
    "required": true,
    "timeoutSec": 120,
    "env": {
-    "FEDERATION_SITE_URL": "https://ap-federation.faithnet.io"
+    "FEDERATION_SITE_URL": "https://federation.agenticprimitives.foundation"
    }
   },
   {

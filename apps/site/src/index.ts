@@ -1,4 +1,4 @@
-// The federation's site (spec 440 §B) — ap-federation.faithnet.io.
+// The federation's site (spec 440 §B) — federation.agenticprimitives.foundation.
 //
 // PUBLIC, READ-ONLY, KEYLESS. It answers from the register (federation.yaml, bundled as text) and from the towns'
 // own public surfaces, fetched live: the town agent's API, the naming read API, the KMS operator's health. It holds

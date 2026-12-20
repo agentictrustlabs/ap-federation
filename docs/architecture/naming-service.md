@@ -14,7 +14,7 @@ do not start a second one.
 
 ## What a reader can ask today
 
-The universal resolver is the Names view on https://ap-federation.faithnet.io.
+The universal resolver is the Names view on https://federation.agenticprimitives.foundation.
 
 ```
 GET /api/names?q=<label or name>

@@ -80,7 +80,7 @@ neutral ground, or any conformance claim it has not earned. See spec 439 §8.
 | The organization issues (spec 444) | imbnet's own organization agent issues membership credentials to its members under its steward's mandate, vouches on its own live-credential row from its own vault, delivers into the member's vault; the member asks through her own agent | `gate:predicate` on an org-issued credential |
 | Member payment | a pay ticket on the predicate admission; dues paid treasury to treasury on the organization's chain; the organization learns a member paid, not which | `gate:member-payment` (15 checks, 4 refusals) |
 | The company's door | faithnet-pap.svc at pap.faithnet.io; a PAP company door in front of ligonier.svc | `gate:pap-twin` |
-| The site | ap-federation.faithnet.io: towns, KMS, names, doors, neutral ground | `gate:site` |
+| The site | federation.agenticprimitives.foundation: towns, KMS, names, doors, neutral ground | `gate:site` |
 | The key service | kms.faithnet.io, one tenant per estate, P-256 keys for devices and issuers; its platform root is released only to the attested SEV-SNP CVM (Secure Key Release) | `federation.yaml#kms` |
 
 Settings relaxed for testing are listed, with their production values, in
@@ -97,7 +97,7 @@ Settings relaxed for testing are listed, with their production values, in
 | `apps/door/verifier` | the OpenAC verifier, a Node container beside the impact-agent door (the 274 MB verifying key does not fit a Worker) |
 | `apps/pap` | **pap.faithnet.io** — faithnet's personal-agent service: client metadata, JWKS, the RFC 9421 key directory, the sign-in return |
 | `apps/pap-door` | **ligonier-door.ap-federation.faithnet.io** — a PAP company door in front of ligonier.svc |
-| `apps/site` | **ap-federation.faithnet.io** — the federation drawn; towns · KMS · names · neutral ground; public, read-only, keyless |
+| `apps/site` | **federation.agenticprimitives.foundation** — the federation drawn; towns · KMS · names · neutral ground; public, read-only, keyless |
 | `apps/nanda-adapter` | a pure projection from a released card into a NANDA index entry, with a loss report |
 | `packages/personal-agent-client` | our person's agent at THEIR door: PAP discovery, sessions, sign-in ceremonies, operations as parked acts |
 | `specs/` | this repository's own specs: `440` (the shared KMS operator, the site, universal naming), `443` (PAP / ACP / UCP / TAP projections) |
@@ -118,7 +118,7 @@ pnpm check:public-links         # no link into a private repository (this repo i
 pnpm check:federation           # the register is fit to publish (towns, one tenant per estate, the root chain, trust sets)
 pnpm projector …                # the projection CLI: --estate <id> | --issuer <id> (apps/projector/README.md)
 
-pnpm site:deploy                # apps/site → ap-federation.faithnet.io
+pnpm site:deploy                # apps/site → federation.agenticprimitives.foundation
 pnpm projector:deploy           # apps/projector → projector.ap-federation.faithnet.io
 pnpm door:deploy                # apps/door → both doors (the impact-agent door builds its verifier container; needs Docker)
 pnpm pap:deploy                 # apps/pap → pap.faithnet.io
