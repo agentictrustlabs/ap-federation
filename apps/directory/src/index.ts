@@ -1,4 +1,4 @@
-// The federation's TOWN DIRECTORY (https://ap-federation.faithnet.io/directory, through the site's binding).
+// The federation's TOWN DIRECTORY (https://federation.agenticprimitives.foundation/directory, through the site's binding).
 //
 // A town lists itself with its own key and every federation service finds it from then on, with no redeploy of the
 // site, the catalog, or any town's or estate's code. The directory belongs to no town: it runs no town's software,
@@ -16,6 +16,8 @@ import { fresh, signedBy } from './signed';
 export interface Env {
   TOWNS: KVNamespace;
   PUBLIC_ORIGIN?: string;
+  /** Earlier addresses of this directory, comma-separated: a listing signed for one of them is accepted too. */
+  ALSO_ORIGINS?: string;
   MIN_GENERATION?: string;
 }
 
@@ -56,7 +58,8 @@ export async function townFromListing(env: Env, id: string, body: any, origin: s
   if (!ID_RE.test(id)) return { error: 'not a town id' };
   if (register().towns.some((t) => t.id === id)) return { error: `"${id}" is a town of the federation's register`, status: 409 };
   if (listing?.type !== 'ap.town-listing.v1' || listing.town !== id) return { error: `not a listing for "${id}"` };
-  if (listing.site !== origin) return { error: `the listing is for ${listing.site}, not this directory (${origin})` };
+  const mine = [origin, ...String(env.ALSO_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean)];
+  if (!mine.includes(listing.site)) return { error: `the listing is for ${listing.site}, not this directory (${origin})` };
   if (!fresh(listing.at, now)) return { error: 'the listing is stale: sign it again' };
   if (!signedBy(listing, signature, signer)) return { error: `the listing is not signed by ${signer}` };
   if (!HTTPS.test(String(listing.descriptor))) return { error: 'descriptor: an https URL' };
