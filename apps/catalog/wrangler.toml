@@ -1,0 +1,25 @@
+# The federation's STANDARD SKILLS CATALOG (catalog.ap-federation.faithnet.io): the archetype definitions every town's
+# estates are born with, as files, read-only. Nothing here accepts a write: the bucket is filled by the publisher
+# (scripts/publish-catalog.mts), run by the federation's operator with the catalog key, never by a request.
+#
+#   GET /index.json                                                   the signed index (ap.skills-catalog.v1)
+#   GET /definitions/<digest>.json                                    one definition, by its digest
+#   GET /context/contexts/<context>/archetypes                        the index's archetypes in a context
+#   GET /context/contexts/<context>/archetypes/<id>/definition        the current one: {definition, digest}
+#
+# The last two answer as the skills registry does, so a Home reads its default archetypes here by setting
+# NEXT_PUBLIC_SKILLS_REGISTRY alone. A definition is served only if its bytes still hash to the digest it is stored
+# under; a Home checks the same digest against its own pins (agentic.lock.json#definitions) before using it.
+name = "ap-federation-catalog"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[r2_buckets]]
+binding = "CATALOG"
+bucket_name = "ap-federation-catalog-local"
+
+[env.faithnet]
+name = "ap-federation-catalog"
+routes = [{ pattern = "catalog.ap-federation.faithnet.io", custom_domain = true }]
+r2_buckets = [{ binding = "CATALOG", bucket_name = "ap-federation-catalog" }]

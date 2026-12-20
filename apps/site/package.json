@@ -12,7 +12,9 @@
     "deploy:faithnet": "wrangler deploy --env faithnet"
   },
   "dependencies": {
-    "yaml": "2.8.1"
+    "yaml": "2.8.1",
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.2"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260605.1",

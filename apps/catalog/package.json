@@ -1,0 +1,22 @@
+{
+  "name": "@ap-federation/catalog",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "deploy": "node ../../scripts/wrangler-deploy.mjs",
+    "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet"
+  },
+  "dependencies": {
+    "@agenticprimitives/capability-claims": "0.0.0-alpha.50"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260605.1",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.8",
+    "wrangler": "4.93.0"
+  }
+}

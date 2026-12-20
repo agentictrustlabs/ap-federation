@@ -43,13 +43,17 @@
     "verify:client-key": "tsx scripts/verify-client-key.mts",
     "setup:predicate": "tsx scripts/setup-predicate-issuer.mts",
     "keys:openac": "sh scripts/fetch-openac-keys.sh",
-    "setup:predicate-vault": "tsx scripts/setup-predicate-holder-vault.mts"
+    "setup:predicate-vault": "tsx scripts/setup-predicate-holder-vault.mts",
+    "catalog:publish": "tsx scripts/publish-catalog.mts",
+    "directory:deploy": "pnpm --filter @ap-federation/directory deploy:faithnet",
+    "catalog:deploy": "pnpm --filter @ap-federation/catalog deploy:faithnet"
   },
   "devDependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/admission": "0.0.0-alpha.24",
     "@agenticprimitives/agent-account": "1.0.0-alpha.50",
     "@agenticprimitives/attestations": "0.0.0-alpha.46",
+    "@agenticprimitives/capability-claims": "0.0.0-alpha.50",
     "@agenticprimitives/chain-state": "0.0.0-alpha.6",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
     "@agenticprimitives/contracts": "1.0.0-alpha.50",

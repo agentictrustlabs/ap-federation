@@ -1,0 +1,116 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { secp256k1 } from '@noble/curves/secp256k1';
+import { keccak_256 } from '@noble/hashes/sha3';
+import worker, { townFromListing, estateHomes, type Env } from '../src/index';
+import { canonical } from '../src/signed';
+
+const ORIGIN = 'https://directory.example';
+const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+function key() {
+  const priv = secp256k1.utils.randomPrivateKey();
+  const address = '0x' + hex(keccak_256(secp256k1.getPublicKey(priv, false).slice(1)).slice(-20));
+  const sign = (value: unknown) => {
+    const msg = new TextEncoder().encode(canonical(value));
+    const prefix = new TextEncoder().encode(`\x19Ethereum Signed Message:\n${msg.length}`);
+    const all = new Uint8Array(prefix.length + msg.length); all.set(prefix); all.set(msg, prefix.length);
+    const s = secp256k1.sign(keccak_256(all), priv);
+    return '0x' + hex(s.toCompactRawBytes()) + (27 + s.recovery).toString(16);
+  };
+  return { address, sign };
+}
+
+function kv(): KVNamespace {
+  const m = new Map<string, string>();
+  return {
+    get: async (k: string, t?: string) => { const v = m.get(k); return v == null ? null : t === 'json' ? JSON.parse(v) : v; },
+    put: async (k: string, v: string) => { m.set(k, v); },
+    list: async ({ prefix = '' } = {}) => ({ keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
+  } as unknown as KVNamespace;
+}
+
+const DESC_URL = 'https://town.example/.well-known/ap-town.json';
+function descriptorFor(k: ReturnType<typeof key>, over: Record<string, unknown> = {}) {
+  const descriptor = {
+    type: 'ap.town-descriptor.v1', town: 'river-town', name: 'River Town', issuedAt: new Date().toISOString(),
+    chain: { id: 777, generation: 5 },
+    services: { agent: 'https://agent.example', naming: 'https://naming.example', estates: 'https://agent.example/api/registry' },
+    names: { roots: ['me', 'org'], estateRoot: 'estate' }, ...over,
+  };
+  return { descriptor, signature: k.sign(descriptor), signer: k.address };
+}
+function listingBy(k: ReturnType<typeof key>, over: Record<string, unknown> = {}) {
+  const listing = { type: 'ap.town-listing.v1', town: 'river-town', descriptor: DESC_URL, site: ORIGIN, at: new Date().toISOString(), ...over };
+  return { listing, signature: k.sign(listing), signer: k.address };
+}
+const serving = (routes: Record<string, unknown>) => (async (u: string) => {
+  const body = routes[String(u)];
+  return body === undefined ? new Response('no', { status: 404 }) : new Response(JSON.stringify(body));
+}) as unknown as typeof fetch;
+
+let env: Env;
+beforeEach(() => { env = { TOWNS: kv(), PUBLIC_ORIGIN: ORIGIN, MIN_GENERATION: '5' }; });
+
+describe('a town lists itself with its own key', () => {
+  it('a good listing gives the town as its descriptor says', async () => {
+    const k = key();
+    const r = await townFromListing(env, 'river-town', listingBy(k), ORIGIN, serving({ [DESC_URL]: descriptorFor(k) }));
+    expect('town' in r && r.town).toMatchObject({ id: 'river-town', name: 'River Town', chainId: 777, generation: 5, signer: k.address, services: { estates: 'https://agent.example/api/registry' } });
+  });
+  it.each<[string, (k: ReturnType<typeof key>, o: ReturnType<typeof key>) => { body: unknown; desc: unknown }, string]>([
+    ['another key signed the listing', (k, o) => ({ body: { ...listingBy(o), signer: k.address }, desc: descriptorFor(k) }), 'not signed by'],
+    ['the descriptor is signed by another key', (k, o) => ({ body: listingBy(k), desc: descriptorFor(o) }), 'the descriptor is signed by'],
+    ['the descriptor was altered', (k) => ({ body: listingBy(k), desc: { ...descriptorFor(k), descriptor: { ...descriptorFor(k).descriptor, name: 'Evil' } } }), 'does not verify'],
+    ['a stale listing', (k) => ({ body: listingBy(k, { at: new Date(Date.now() - 3600_000).toISOString() }) , desc: descriptorFor(k) }), 'stale'],
+    ['a listing for another directory', (k) => ({ body: listingBy(k, { site: 'https://elsewhere.example' }), desc: descriptorFor(k) }), 'not this directory'],
+    ['older contracts', (k) => ({ body: listingBy(k), desc: descriptorFor(k, { chain: { id: 777, generation: 4 } }) }), 'generation 4'],
+    ['no estate registry', (k) => ({ body: listingBy(k), desc: descriptorFor(k, { services: { naming: 'https://naming.example' } }) }), 'no estate registry'],
+  ])('refused: %s', async (_, make, error) => {
+    const k = key(); const o = key();
+    const { body, desc } = make(k, o);
+    const r = await townFromListing(env, 'river-town', body, ORIGIN, serving({ [DESC_URL]: desc }));
+    expect('error' in r && r.error).toContain(error);
+  });
+  it("a register town's id cannot be listed", async () => {
+    const k = key();
+    const r = await townFromListing(env, 'faithchain', listingBy(k, { town: 'faithchain' }), ORIGIN, serving({}));
+    expect('error' in r && r.error).toContain('register');
+  });
+});
+
+describe('the directory over HTTP', () => {
+  const put = (id: string, body: unknown) => worker.fetch(new Request(`${ORIGIN}/api/towns/${id}`, { method: 'PUT', body: JSON.stringify(body) }), env);
+  it('lists, answers, and keeps a town to the key that first listed it', async () => {
+    const k = key(); const thief = key();
+    const real = globalThis.fetch;
+    globalThis.fetch = serving({ [DESC_URL]: descriptorFor(k) });
+    try {
+      expect((await put('river-town', listingBy(k))).status).toBe(201);
+      expect((await put('river-town', listingBy(k))).status).toBe(200);
+      globalThis.fetch = serving({ [DESC_URL]: descriptorFor(thief) });
+      const stolen = await put('river-town', listingBy(thief));
+      expect(stolen.status).toBe(409);
+    } finally { globalThis.fetch = real; }
+    const towns = (await (await worker.fetch(new Request(`${ORIGIN}/api/towns`), env)).json()) as { towns: Array<{ id: string; source: string; signer?: string }> };
+    expect(towns.towns.find((t) => t.id === 'river-town')).toMatchObject({ source: 'directory', signer: k.address });
+    expect(towns.towns.some((t) => t.source === 'register')).toBe(true);
+  });
+});
+
+describe('estate Homes', () => {
+  it("every Home a directory town's registry names, as https origins", async () => {
+    const k = key();
+    const real = globalThis.fetch;
+    globalThis.fetch = serving({ [DESC_URL]: descriptorFor(k) });
+    try { await worker.fetch(new Request(`${ORIGIN}/api/towns/river-town`, { method: 'PUT', body: JSON.stringify(listingBy(k)) }), env); }
+    finally { globalThis.fetch = real; }
+    const f = (async (u: string) => {
+      if (u === 'https://agent.example/api/registry') return new Response(JSON.stringify({ estates: [{ id: 'a', home: 'https://a-home.vercel.app/' }, { id: 'b', home: 'http://plain.example' }, { id: 'c' }] }));
+      return new Response('down', { status: 503 });
+    }) as unknown as typeof fetch;
+    const r = await estateHomes(env, f);
+    expect(r.homes).toEqual(['https://a-home.vercel.app']);
+    expect(r.towns.find((t) => t.town === 'river-town')).toMatchObject({ ok: true, estates: 3 });
+    expect(r.towns.filter((t) => t.town !== 'river-town').every((t) => !t.ok)).toBe(true);
+  });
+});

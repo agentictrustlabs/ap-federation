@@ -46,7 +46,7 @@ ${SCENE_CSS}
 </style></head><body>
 <header><h1>ap-federation</h1><span class="sub">${esc(fed.federation)} · ${fed.towns.length} town${fed.towns.length === 1 ? '' : 's'} (${live} live) · ${projecting} estate${projecting === 1 ? '' : 's'} on neutral ground · root chain eip155:${fed.naming.rootChain}</span>
 <span class="sub">public · read-only · it lists, it never grants</span></header>
-<nav><button data-v="towns" class="on">Towns</button><button data-v="ground">Neutral ground</button><button data-v="doors">Doors</button><button data-v="credentials">Credentials</button><button data-v="names">Names</button><button data-v="kms">KMS</button></nav>
+<nav><button data-v="towns" class="on">Towns</button><button data-v="ground">Neutral ground</button><button data-v="doors">Doors</button><button data-v="credentials">Credentials</button><button data-v="names">Names</button><button data-v="kms">KMS</button><button data-v="skills">Capabilities</button><button data-v="start">Start a town</button></nav>
 <main>
 <div class="intro">The federation's estates, each in its town, joined on <b>neutral ground</b>: each publishes a commitment to the grants it vouches for; a visiting agent proves one leaf at the other's <b>door</b>; the door admits on evidence and the estate's own mandate decides what runs. <a href="https://github.com/agentictrustlabs/ap-federation/blob/master/docs/architecture/primer.md">Read the primer</a> · <a href="https://github.com/agentictrustlabs/ap-federation/blob/master/docs/architecture/how-it-works.md">how one crossing works</a>.</div>
 ${errors.length ? `<div class="card bad"><b>The register has ${errors.length} problem(s)</b><ul>${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
@@ -56,6 +56,12 @@ ${errors.length ? `<div class="card bad"><b>The register has ${errors.length} pr
 <section id="credentials" hidden><p class="lead">The predicate grade (spec 443 W5): a visitor proves, in zero knowledge, that a credential she holds satisfies what a door asks — bound to that door's challenge, under an issuer the door resolves through the chain, one visit per audience, with the issuer's live status read from neutral ground. The door learns that a predicate held. It learns no claim, no name, no address of hers.</p><div id="credentials-body" class="card">loading…</div></section>
 <section id="names" hidden><p class="lead">The universal resolver: one namespace rooted on the root chain, answered across every live town. A name outside its home town is never shown bare. Resolution is never authority.</p>
 <div class="card"><form id="nf" class="row"><input id="nq" placeholder="a label or a name — try alice, alice.me, vault.svc@richcanvas.org" autocomplete="off"><button class="go">Resolve</button></form><div id="names-body" class="empty">Type a label to see it across every live town.</div></div></section>
+<section id="skills" hidden><p class="lead">The standard skills catalog: the archetypes every estate in every town is born with. Files, read-only, each stored under its own digest; the index is signed by the federation's catalog key and checked here. A Home uses a definition only if it hashes to the digest it pins. A town adds its own skills on top in its own catalog; it never changes these.</p><div id="skills-body" class="card">loading…</div></section>
+<section id="start" hidden><p class="lead">A town is one chain and the estates on it. You run it on your own accounts — a server for the chain, Cloudflare for its services — and it joins the federation with its own key: no one here approves it, and nothing of ours is redeployed when it does.</p><div class="card" id="start-body">
+<h3>1 · build it</h3><p>With <a href="https://github.com/agentictrustlabs/ap-studio">AP Studio</a> — in Claude Code its <code>ap-town</code> skill walks you through it from no accounts at all — each step shown first and run with <code>--run</code>:</p><ol><li><code>ap-studio town name "&lt;name&gt;"</code> — the town and its chain id</li><li><code>town server</code> · <code>town chain</code> — a server you rent (DigitalOcean by default) and the chain on it</li><li><code>town addresses</code> · <code>town gateway</code> — its RPC on Cloudflare, with no open port</li><li><code>town contracts</code> — the federation's current contracts (generation 5)</li><li><code>town services</code> — its town agent, naming, registry and index</li><li><code>town publish</code> — its descriptor, signed by the town's key</li></ol>
+<h3>2 · list it here</h3><p><code>ap-studio town join --site ${esc(fed.directory?.url ?? '')} --run</code> — a listing signed by the key that signs your descriptor. The directory fetches your descriptor and checks both signatures; your town then appears under Towns, its names in the resolver, its estates' Homes in the list shared services trust.</p>
+<h3>3 · what every town gets</h3><ul><li><b>The standard skills</b> — the catalog under Capabilities, checked by digest.</li><li><b>Names</b> — one namespace across every town, rooted on eip155:${fed.naming.rootChain}.</li><li><b>Key custody</b> — one tenant per estate in the shared KMS, or your own: your descriptor says which.</li><li><b>Neutral ground and the doors</b> — your estates' agents prove what they hold to other towns' estates, and theirs to yours.</li></ul>
+<div class="note">The directory: <a href="${esc(fed.directory?.url ?? '#')}/api/towns">${esc(fed.directory?.url ?? 'not configured')}/api/towns</a> · estate Homes: <a href="${esc(fed.directory?.url ?? '#')}/api/homes">/api/homes</a></div></div></section>
 <section id="kms" hidden><p class="lead">The shared KMS operator: one operator of record, one tenant per estate, never a shared seed. Keys are delegates under wires custodians hold. Nothing here is a key, a token or a seed.</p><div id="kms-body" class="card">loading…</div></section>
 </main>
 <footer>Spec 439 · 440 · reads <code>federation.yaml</code> and each town's public API · <a href="/api/federation">/api/federation</a> · <a href="/api/towns">/api/towns</a> · <a href="/api/scene.svg">/api/scene.svg</a> · <a href="/api/doors">/api/doors</a> · <a href="/api/credentials">/api/credentials</a> · <a href="/api/names?q=alice">/api/names?q=</a> · <a href="/api/kms">/api/kms</a> · ${esc(origin)}</footer>
@@ -71,7 +77,7 @@ const FED = ${JSON.stringify({ registry: fed.registry, estates: fed.estates, tow
 // ── tabs (the hash remembers which) ──
 function show(v) { document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('on', x.dataset.v === v)); document.querySelectorAll('main section').forEach((s) => (s.hidden = s.id !== v)); history.replaceState(null, '', '#' + v); }
 document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => show(b.dataset.v)));
-const initial = location.hash.slice(1); if (['towns', 'ground', 'doors', 'credentials', 'names', 'kms'].includes(initial)) show(initial);
+const initial = location.hash.slice(1); if (['towns', 'ground', 'doors', 'credentials', 'names', 'kms', 'skills', 'start'].includes(initial)) show(initial);
 
 // ── neutral ground ──
 function ground() {
@@ -94,7 +100,7 @@ async function towns() {
   const d = await (await fetch('/api/towns')).json();
   $('#towns-body').innerHTML = d.towns.map((t) => {
     const h = t.agentHealth;
-    const head = '<div class="row"><b>' + esc(t.id) + '</b> <span class="pill">eip155:' + t.chainId + '</span> <span class="pill">' + esc(t.status) + '</span> ' + (t.probed ? '<span class="k">town agent</span> ' + st(h && h.ok, h && h.ok ? 'up ' + h.ms + 'ms' : (h && (h.error || 'HTTP ' + h.status)) || 'not declared') : '<span class="k">' + esc(t.reason) + '</span>') + (t.portal ? ' · <a href="' + esc(t.portal) + '">portal</a>' : '') + (t.naming ? ' · <a href="' + esc(t.naming) + '">names</a>' : '') + (t.manifest ? ' · <a href="' + esc(t.manifest) + '">manifest</a>' : '') + '</div>' + (t.note ? '<div class="note">' + esc(t.note) + '</div>' : '');
+    const head = '<div class="row"><b>' + esc(t.name || t.id) + '</b> <span class="pill">eip155:' + t.chainId + '</span> <span class="pill">' + (t.source === 'directory' ? 'listed by its own key ' + short(t.signer) : esc(t.status)) + '</span> ' + (t.probed ? '<span class="k">town agent</span> ' + st(h && h.ok, h && h.ok ? 'up ' + h.ms + 'ms' : (h && (h.error || 'HTTP ' + h.status)) || 'not declared') : '<span class="k">' + esc(t.reason) + '</span>') + (t.portal ? ' · <a href="' + esc(t.portal) + '">portal</a>' : '') + (t.naming ? ' · <a href="' + esc(t.naming) + '">names</a>' : '') + (t.manifest ? ' · <a href="' + esc(t.manifest) + '">manifest</a>' : '') + '</div>' + (t.note ? '<div class="note">' + esc(t.note) + '</div>' : '');
     if (!t.probed) return '<div class="card">' + head + '</div>';
     const estates = tbl(['estate', 'home', 'A2A door', 'agent zone', 'estate agent', 'name roots'], (t.estates || []).map((e) => '<tr><td><b>' + esc(e.id) + '</b></td><td><a href="' + esc(e.home) + '">' + esc(String(e.home || '').replace(/^https?:\\/\\//, '')) + '</a></td><td class="mono host">' + esc(String(e.a2a || '').replace(/^https?:\\/\\//, '')) + '</td><td>' + esc(e.agentZone || '—') + '</td><td class="mono">' + esc(e.estateName || '—') + '</td><td class="note">' + esc((e.nameRoots || []).map((x) => '.' + x).join(' ')) + '</td></tr>'));
     const svc = (t.services || []);
@@ -104,6 +110,15 @@ async function towns() {
     return '<div class="card">' + head + '<h3>estates · ' + (t.estates || []).length + '</h3>' + estates + services + names + '</div>';
   }).join('') || '<div class="empty">no towns in the register</div>';
 }
+// ── the standard skills catalog ──
+async function skills() {
+  const c = await (await fetch('/api/catalog')).json();
+  if (!c.url) { $('#skills-body').innerHTML = '<div class="empty">no catalog in the register yet</div>'; return; }
+  const head = '<div class="row"><span class="k">catalog</span> <a href="' + esc(c.url) + '/index.json">' + esc(c.url.replace(/^https:\/\//, '')) + '</a> · ' + (c.ok ? st(c.verified, c.verified ? 'signed by the catalog key ' + short(c.signer) : 'NOT signed by the catalog key (signed by ' + short(c.signedBy) + ')') : st(false, c.error)) + (c.issuedAt ? ' · issued ' + when(c.issuedAt) : '') + '</div>';
+  $('#skills-body').innerHTML = head + tbl(['context', 'archetype', 'version', 'digest'], (c.entries || []).map((e) => '<tr><td>' + esc(e.context) + '</td><td><a href="' + esc(c.url) + '/context/contexts/' + esc(e.context) + '/archetypes/' + esc(e.archetype) + '/definition">' + esc(e.archetype) + '</a></td><td>' + esc(e.version) + '</td><td class="mono">' + esc(e.digest) + '</td></tr>'));
+}
+skills().catch((e) => ($('#skills-body').innerHTML = '<span class="bad">skills: ' + esc(e.message) + '</span>'));
+
 towns().catch((e) => ($('#towns-body').innerHTML = '<span class="bad">towns: ' + esc(e.message) + '</span>'));
 
 // ── doors ──
