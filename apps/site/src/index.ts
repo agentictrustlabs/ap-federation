@@ -255,9 +255,11 @@ export default {
       const [towns, townEstates, naming, kms, doors] = await Promise.all([
         Promise.all(live.map(async (t) => [t.id, t.agent ? (await probe(`${t.agent}/api/health`)).ok : null] as const)),
         Promise.all(live.map(async (t) => {
-          const r = t.agent ? await probe(`${t.agent}/api/town`) : null; const es = obj(r?.body)?.estates;
-          if (Array.isArray(es)) for (const e of es) { const o = obj(e); if (o?.id && typeof o.home === 'string') estateHomes[String(o.id)] = o.home; }
-          return [t.id, Array.isArray(es) ? es.map((e) => String(obj(e)?.id ?? '')).filter(Boolean) : null] as const;
+          const r = t.agent ? await probe(`${t.agent}/api/town`) : null; const all = obj(r?.body)?.estates;
+          // A stopped estate (its town turned it off) is not drawn: the picture shows what runs.
+          const es = Array.isArray(all) ? all.filter((e) => obj(e)?.status !== 'stopped') : null;
+          if (es) for (const e of es) { const o = obj(e); if (o?.id && typeof o.home === 'string') estateHomes[String(o.id)] = o.home; }
+          return [t.id, es ? es.map((e) => String(obj(e)?.id ?? '')).filter(Boolean) : null] as const;
         })),
         root?.naming ? probe(`${root.naming}/api/health`) : null,
         probe(fed.kms.probe),

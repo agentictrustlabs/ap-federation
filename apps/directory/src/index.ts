@@ -114,7 +114,8 @@ export async function estateHomes(env: Env, f: Fetch = fetch): Promise<{ homes: 
     try {
       const estates = s.pick(await getJson(f, s.url, 10_000));
       const list = Array.isArray(estates) ? estates : [];
-      for (const e of list.slice(0, 1000)) { const o = originOf((e as any)?.home); if (o) homes.add(o); }
+      // A stopped estate's Home is not one a shared service should answer: its town turned it off.
+      for (const e of list.slice(0, 1000)) { if ((e as any)?.status === 'stopped') continue; const o = originOf((e as any)?.home); if (o) homes.add(o); }
       return { town: s.town, ok: true, estates: list.length };
     } catch (e) { return { town: s.town, ok: false, estates: 0, error: e instanceof Error ? e.message : String(e) }; }
   }));
