@@ -20,3 +20,16 @@ describe('/directory and /catalog', () => {
     expect((await site.fetch(new Request('https://fed.example/directoryx'), {})).status).not.toBe(503);
   });
 });
+
+describe('/.well-known/ap-federation.json', () => {
+  it('names the directory, the naming root and the catalog: one URL that bootstraps everything', async () => {
+    const r = await site.fetch(new Request('https://fed.example/.well-known/ap-federation.json'), {});
+    expect(r.status).toBe(200);
+    const j = await r.json() as any;
+    expect(j.type).toBe('ap.federation.v1');
+    expect(j.directory.names).toBe('https://fed.example/directory/api/names/{name}');
+    expect(j.naming.rootChain).toBeTypeOf('number');
+    expect(j.naming.records).toContain('atl:cardDigest');
+    expect(j.catalog.index).toMatch(/\/catalog\/index\.json$/);
+  });
+});

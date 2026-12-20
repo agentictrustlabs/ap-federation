@@ -30,6 +30,11 @@ id = "local-towns"
 [vars]
 PUBLIC_ORIGIN = "http://localhost:8787"
 MIN_GENERATION = "5"
+# THE NAMING ROOT, AP Commons (eip155:3431798): a name claimed at its open .town or .estate root is taken (src/chain.ts).
+NAMING_RPC = "https://commons-rpc.agenticprimitives.foundation"
+NAMING_REGISTRY = "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"
+TOWN_ROOT_NODE = "0x4e64474f406bfb88babba9d48fc501844ea2246343195cdcfe2fb6b54571b71b"
+ESTATE_ROOT_NODE = "0x30d7069635785d97d464df22e5b8bc4917bc4a35ec5d28407fa7f242796a2757"
 
 [env.faithnet]
 name = "ap-federation-directory"

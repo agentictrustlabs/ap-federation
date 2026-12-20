@@ -89,7 +89,8 @@ async function directoryTowns(env: Env, fed: Federation): Promise<{ towns: Array
   if (!r.ok) return { towns: [], error: r.error ?? `HTTP ${r.status}` };
   const rows = (obj(r.body)?.towns as Record<string, any>[] | undefined) ?? [];
   return {
-    towns: rows.filter((t) => t.source === 'directory').map((t) => ({
+    // A town in the register (AP Commons, the federation's own) is shown once, as the register's, even when it also listed itself.
+    towns: rows.filter((t) => t.source === 'directory' && !fed.towns.some((r) => r.id === t.id)).map((t) => ({
       id: String(t.id), chainId: Number(t.chainId), status: 'demo' as const, source: 'directory' as const, name: t.name, signer: t.signer, descriptor: t.descriptor, listedAt: t.listedAt,
       agent: t.services?.agent, portal: t.services?.agent, naming: t.services?.naming,
     })),
@@ -211,12 +212,52 @@ export default {
     }
 
     if (p === '/api/federation') return json({ ...fed, registerErrors: errors, generatedBy: 'ap-federation apps/site', readOnly: true }, 200, 60);
+    // ONE URL THAT BOOTSTRAPS EVERYTHING: where the directory, the names, the naming root and the catalog are.
+    if (p === '/.well-known/ap-federation.json') {
+      const n = fed.naming;
+      return json({
+        type: 'ap.federation.v1',
+        site: url.origin,
+        directory: { url: url.origin + '/directory', towns: url.origin + '/directory/api/towns', names: url.origin + '/directory/api/names/{name}', homes: url.origin + '/directory/api/homes' },
+        naming: {
+          rootChain: n.rootChain, chainId: n.rootChain, registry: n.rootRegistry, universalResolver: n.universalResolver,
+          ...(n.attributeResolver ? { resolver: n.attributeResolver } : {}), ...(n.gateway ? { gateway: n.gateway } : {}),
+          ...(n.registrars ? { roots: n.registrars } : {}), resolverApi: n.resolver,
+          records: ['atl:displayName', 'atl:accounts', 'atl:homepage', 'atl:a2aEndpoint', 'atl:mcpEndpoint', 'atl:cardUri', 'atl:cardDigest', 'atl:metadataURI', 'atl:metadataHash'],
+        },
+        ...(fed.catalog ? { catalog: { url: fed.catalog.url, signer: fed.catalog.signer, index: fed.catalog.url + '/index.json' } } : {}),
+        note: 'Nothing here grants anything. Names are claimed by anyone at the root\'s open registrars and owned by whoever claims them; a name\'s records are written by its owner only.',
+      }, 200);
+    }
     if (p === '/api/towns') {
       const listed = await directoryTowns(env, fed);
       const [register, directory] = await Promise.all([Promise.all(fed.towns.map(townView)), Promise.all(listed.towns.map(async (t) => ({ ...(await townView(t)), source: 'directory', name: t.name, signer: t.signer, descriptor: t.descriptor, listedAt: t.listedAt })))]);
-      return json({ towns: [...register.map((t) => ({ ...t, source: 'register' })), ...directory], directory: { url: fed.directory?.url ?? null, error: listed.error ?? null }, at: new Date().toISOString() }, 200, 15);
+      return json({ towns: [...register.map((t) => ({ ...t, source: 'register' })), ...directory.filter((d: { id?: string }) => !register.some((t) => t.id === d.id))], directory: { url: fed.directory?.url ?? null, error: listed.error ?? null }, at: new Date().toISOString() }, 200, 15);
     }
     // THE STANDARD SKILLS CATALOG: its index, and whether the register's catalog key signed it. Checked here, keyless.
+    // STUDIO — the overall view: the federation's own services, live, and every town with its rule and its estates,
+    // each linking into the app that manages it (the town's own app, the estate's own Home). Read-only: management is
+    // done with the owner's own key, in AP Studio or in that town's or estate's app — never here.
+    if (p === '/api/studio') {
+      const ESTATES = 'https://estates.agenticprimitives.foundation';
+      const [ov, cat, est, res] = await Promise.all([
+        own(env, 'DIRECTORY', fed.directory?.url, '/api/overview'),
+        own(env, 'CATALOG', fed.catalog?.url, '/index.json'),
+        probe(ESTATES + '/api/towns'),
+        fed.naming.gateway ? fetch(fed.naming.gateway, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] }), signal: AbortSignal.timeout(8000) }).then((r) => r.json() as Promise<{ result?: string }>).catch(() => null) : Promise.resolve(null),
+      ]);
+      const idx = obj(cat.body);
+      const signedBy = idx?.catalog ? recoverSigner(canonical(idx.catalog), idx.signature) : null;
+      const block = typeof res?.result === 'string' ? Number.parseInt(res.result, 16) : null;
+      const services = [
+        { id: 'directory', name: 'Town directory and names', url: (env.PUBLIC_ORIGIN ?? url.origin) + '/directory', ok: ov.ok, detail: ov.ok ? `${(obj(ov.body)?.towns as unknown[] | undefined)?.length ?? 0} towns` : (ov.error ?? `HTTP ${ov.status}`) },
+        { id: 'catalog', name: 'Standard capabilities catalog', url: fed.catalog?.url ?? null, ok: cat.ok && !!signedBy && signedBy.toLowerCase() === fed.catalog?.signer?.toLowerCase(), detail: cat.ok ? `${((obj(idx?.catalog)?.entries as unknown[]) ?? []).length} archetypes, signed by ${signedBy ?? 'nobody'}` : (cat.error ?? `HTTP ${cat.status}`) },
+        { id: 'estates', name: 'Estate service', url: ESTATES, ok: est.ok, detail: est.ok ? `builds estates for ${((obj(est.body)?.towns as unknown[]) ?? []).length} town(s)` : (est.error ?? `HTTP ${est.status}`) },
+        { id: 'naming-root', name: 'Naming root', url: fed.naming.gateway ?? null, ok: block !== null, detail: `chain eip155:${fed.naming.rootChain}` + (block !== null ? ` · block ${block}` : fed.naming.gateway ? ' · did not answer' : ' · no public gateway yet') + (fed.naming.registrars ? ' · open roots: ' + Object.keys(fed.naming.registrars).map((r) => '.' + r).join(' ') : '') },
+        { id: 'resolver', name: 'Universal resolver', url: fed.naming.resolver, ok: true, detail: 'resolves a name across every town' },
+      ];
+      return json({ services, towns: (obj(ov.body)?.towns as unknown[]) ?? [], at: new Date().toISOString() }, 200, 30);
+    }
     if (p === '/api/catalog') {
       const r = await own(env, 'CATALOG', fed.catalog?.url, '/index.json');
       const idx = obj(r.body);

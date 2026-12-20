@@ -130,3 +130,22 @@ describe('estate Homes', () => {
     expect(r.towns.filter((t) => t.town !== 'river-town').every((t) => !t.ok)).toBe(true);
   });
 });
+
+describe('the overview (Studio)', () => {
+  it('every town with its rule and its estates as it lists them', async () => {
+    const k = key();
+    await env.TOWNS.put('town:river-town', JSON.stringify({ id: 'river-town', name: 'River Town', chainId: 777, generation: 5, descriptor: DESC_URL, signer: k.address, services: { agent: 'https://agent.example', estates: 'https://agent.example/api/registry' }, estates: { admission: 'open', perDay: 5 }, names: { roots: [], estateRoot: 'estate' }, keyCustody: null, listedAt: 'x', updatedAt: 'x' }));
+    const was = globalThis.fetch;
+    globalThis.fetch = (async (u: string) => String(u) === 'https://agent.example/api/registry'
+      ? new Response(JSON.stringify({ estates: [{ id: 'river-faith', home: 'https://river-faith.example/x', name: 'River Faith' }, { id: 'old', status: 'stopped' }] }))
+      : new Response('{}', { status: 404 })) as typeof fetch;
+    try {
+      const r = await worker.fetch(new Request(ORIGIN + '/api/overview'), env);
+      const j = await r.json() as any;
+      const river = j.towns.find((t: any) => t.id === 'river-town');
+      expect(river).toMatchObject({ source: 'directory', rule: { admission: 'open', perDay: 5 }, answered: true });
+      expect(river.estates).toEqual([{ id: 'river-faith', name: 'River Faith', home: 'https://river-faith.example', status: 'running' }, { id: 'old', status: 'stopped' }]);
+      expect(j.towns.some((t: any) => t.source === 'register')).toBe(true);
+    } finally { globalThis.fetch = was; }
+  });
+});

@@ -16,6 +16,8 @@ import { holdName, mayListTown, nameStatus, takeEstate, takeTown } from './names
 
 export interface Env {
   TOWNS: KVNamespace;
+  /** The federation's naming root (AP Commons): its public gateway, registry and the .town / .estate root nodes. */
+  NAMING_RPC?: string; NAMING_REGISTRY?: string; TOWN_ROOT_NODE?: string; ESTATE_ROOT_NODE?: string;
   PUBLIC_ORIGIN?: string;
   /** Earlier addresses of this directory, comma-separated: a listing signed for one of them is accepted too. */
   ALSO_ORIGINS?: string;
@@ -169,6 +171,24 @@ export default {
       const listed = await listTowns(env);
       const reg = register().towns.map((t) => ({ id: t.id, chainId: t.chainId, status: t.status, agent: t.agent ?? null, naming: t.naming ?? null, source: 'register' as const }));
       return json({ towns: [...listed.map((t) => ({ ...t, source: 'directory' as const })), ...reg] }, 200, 30);
+    }
+    // THE OVERALL VIEW (Studio): every town — the directory's and the register's — with its rule and its estates as it
+    // lists them. Public facts only; cached a minute.
+    if (p === '/api/overview' && req.method === 'GET') {
+      const cache = (globalThis as any).caches?.default as Cache | undefined;
+      const key = new Request(origin + '/api/overview');
+      const hit = cache ? await cache.match(key).catch(() => undefined) : undefined;
+      if (hit) return hit;
+      const listed = await listTowns(env);
+      const estates = new Map((await townEstates(env)).map((t) => [t.town, t]));
+      const pick = (e: any) => ({ id: String(e?.id ?? ''), ...(e?.name ? { name: String(e.name).slice(0, 80) } : {}), ...(originOf(e?.home) ? { home: originOf(e.home) } : {}), status: e?.status === 'stopped' ? 'stopped' : 'running' });
+      const towns = [
+        ...listed.map((t) => ({ id: t.id, name: t.name, chainId: t.chainId, generation: t.generation, source: 'directory', site: t.services.agent ?? null, descriptor: t.descriptor, rule: t.estates ?? { admission: 'approval', perDay: 5 }, createEstate: t.services.createEstate ?? null, answered: estates.get(t.id)?.ok ?? false, estates: (estates.get(t.id)?.estates ?? []).map(pick).filter((e) => e.id) })),
+        ...register().towns.filter((t) => t.status !== 'retired' && !listed.some((l) => l.id === t.id)).map((t) => ({ id: t.id, name: t.id, chainId: t.chainId, generation: null, source: 'register', site: t.portal ?? t.agent ?? null, descriptor: null, rule: null, createEstate: null, answered: estates.get(t.id)?.ok ?? false, estates: (estates.get(t.id)?.estates ?? []).map(pick).filter((e) => e.id) })),
+      ];
+      const res = json({ towns, at: new Date().toISOString() }, 200, 60);
+      if (cache) ctx?.waitUntil(cache.put(key, res.clone()).catch(() => {}));
+      return res;
     }
     if (p === '/api/homes' && req.method === 'GET') {
       const cache = (globalThis as any).caches?.default as Cache | undefined;

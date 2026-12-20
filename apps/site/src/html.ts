@@ -47,10 +47,11 @@ ${SCENE_CSS}
 </style></head><body>
 <header><h1>ap-federation</h1><span class="sub">${esc(fed.federation)} · ${fed.towns.length + listedTowns} town${fed.towns.length + listedTowns === 1 ? '' : 's'} (${live} live${listedTowns ? `, ${listedTowns} listed by their own key` : ''}) · ${projecting} estate${projecting === 1 ? '' : 's'} on neutral ground · root chain eip155:${fed.naming.rootChain}</span>
 <span class="sub">public · read-only · it lists, it never grants</span></header>
-<nav><button data-v="towns" class="on">Towns</button><button data-v="ground">Neutral ground</button><button data-v="doors">Doors</button><button data-v="credentials">Credentials</button><button data-v="names">Names</button><button data-v="kms">KMS</button><button data-v="skills">Capabilities</button><button data-v="start">Start a town</button></nav>
+<nav><button data-v="studio">Studio</button><button data-v="towns" class="on">Towns</button><button data-v="ground">Neutral ground</button><button data-v="doors">Doors</button><button data-v="credentials">Credentials</button><button data-v="names">Names</button><button data-v="kms">KMS</button><button data-v="skills">Capabilities</button><button data-v="start">Start a town</button></nav>
 <main>
 <div class="intro">The federation's estates, each in its town, joined on <b>neutral ground</b>: each publishes a commitment to the grants it vouches for; a visiting agent proves one leaf at the other's <b>door</b>; the door admits on evidence and the estate's own mandate decides what runs. <a href="https://github.com/agentictrustlabs/ap-federation/blob/master/docs/architecture/primer.md">Read the primer</a> · <a href="https://github.com/agentictrustlabs/ap-federation/blob/master/docs/architecture/how-it-works.md">how one crossing works</a>.</div>
 ${errors.length ? `<div class="card bad"><b>The register has ${errors.length} problem(s)</b><ul>${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+<section id="studio" hidden><p class="lead">The federation at a glance: its own services, live, and every town with its rule for estates and the estates in it. Each town is managed in its own app and each estate in its own Home, by their owners and their own keys; from here you open them. Nothing here manages or grants anything.</p><h3>The federation's services</h3><div id="studio-services" class="card">loading…</div><h3>Towns and their estates</h3><div id="studio-towns">loading…</div></section>
 <section id="towns"><div id="scene" class="card" aria-live="polite">drawing the federation…</div><p class="note" style="margin:-4px 0 12px">What the federation runs and the towns host — neutral ground, the naming root and resolver, the shared KMS operator, the doors — and each town beside it. Lit windows answered their probe just now; a building is a link. Nothing drawn is a permission.</p><p class="lead">Every town we have, read live from each town's own surfaces: its town agent, its naming service, its services' probes. A town is one chain and the estates on it.</p><div id="towns-body" class="card">loading…</div></section>
 <section id="ground" hidden><p class="lead">The registry no estate controls, and the estates that project their live sets onto it. A root is a commitment; the leaves stay the estate's record. <b>Neutral</b> is a property of the contract (no admin, no pause, no upgrade), not of the chain.</p><div id="ground-body" class="card"></div></section>
 <section id="doors" hidden><p class="lead">The receiving doors: where a visiting agent's presentation reaches an admission receipt. Each decision was taken on a root read from neutral ground at that moment. A door admits on evidence; it never decides what the agent may do.</p><div id="doors-body" class="card">loading…</div></section>
@@ -78,7 +79,7 @@ const FED = ${JSON.stringify({ registry: fed.registry, estates: fed.estates, tow
 // ── tabs (the hash remembers which) ──
 function show(v) { document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('on', x.dataset.v === v)); document.querySelectorAll('main section').forEach((s) => (s.hidden = s.id !== v)); history.replaceState(null, '', '#' + v); }
 document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => show(b.dataset.v)));
-const initial = location.hash.slice(1); if (['towns', 'ground', 'doors', 'credentials', 'names', 'kms', 'skills', 'start'].includes(initial)) show(initial);
+const initial = location.hash.slice(1); if (['studio', 'towns', 'ground', 'doors', 'credentials', 'names', 'kms', 'skills', 'start'].includes(initial)) show(initial);
 
 // ── neutral ground ──
 function ground() {
@@ -132,6 +133,25 @@ async function skills() {
   $('#skills-body').innerHTML = head + tbl(['context', 'archetype', 'version', 'digest'], (c.entries || []).map((e) => '<tr><td>' + esc(e.context) + '</td><td><a href="' + esc(c.url) + '/context/contexts/' + esc(e.context) + '/archetypes/' + esc(e.archetype) + '/definition">' + esc(e.archetype) + '</a></td><td>' + esc(e.version) + '</td><td class="mono">' + esc(e.digest) + '</td></tr>'));
 }
 skills().catch((e) => ($('#skills-body').innerHTML = '<span class="bad">skills: ' + esc(e.message) + '</span>'));
+
+// ── studio: the overall view, each town and estate linking into its own app ──
+async function studio() {
+  const d = await (await fetch('/api/studio')).json();
+  const link = (u, t) => (u ? '<a href="' + esc(u) + '">' + esc(t || u.replace('https://', '')) + '</a>' : '—');
+  $('#studio-services').innerHTML = tbl(['service', 'where', 'now'], d.services.map((s) => '<tr><td><b>' + esc(s.name) + '</b></td><td>' + link(s.url) + '</td><td>' + st(s.ok, s.detail) + '</td></tr>'));
+  const rule = (r) => (!r ? 'its operators decide (register town)' : r.admission === 'open' ? 'open to anyone · ' + r.perDay + ' a day' : 'its operators approve · ' + r.perDay + ' a day');
+  $('#studio-towns').innerHTML = d.towns.length ? d.towns.map((t) => {
+    const running = t.estates.filter((e) => e.status !== 'stopped');
+    const stopped = t.estates.length - running.length;
+    return '<div class="card"><div class="row"><b>' + esc(t.name || t.id) + '</b> <span class="k">' + esc(t.id) + ' · eip155:' + esc(t.chainId) + (t.generation ? ' · generation ' + esc(t.generation) : '') + ' · ' + esc(t.source === 'directory' ? 'listed by its own key' : 'in the register') + '</span></div>'
+      + '<div class="row">' + st(t.answered, t.answered ? 'answering' : 'did not answer') + ' · estates: ' + esc(rule(t.rule)) + '</div>'
+      + '<div class="row"><span class="k">manage</span> ' + link(t.site, 'its town app') + (t.descriptor ? ' · ' + link(t.descriptor, 'signed descriptor') : '') + (t.site ? ' · ' + link(t.site + '/.well-known/agent-card.json', 'agent card') : '') + '</div>'
+      + (running.length ? tbl(['estate', 'its Home'], running.map((e) => '<tr><td><b>' + esc(e.name || e.id) + '</b> <span class="k">' + esc(e.id) + '</span></td><td>' + link(e.home) + '</td></tr>')) : '<div class="empty">no running estates</div>')
+      + (stopped ? '<div class="note">' + stopped + ' stopped estate' + (stopped === 1 ? '' : 's') + ' not shown.</div>' : '')
+      + '</div>';
+  }).join('') : '<div class="empty">no towns yet</div>';
+}
+studio().catch((e) => ($('#studio-services').innerHTML = '<span class="bad">studio: ' + esc(e.message) + '</span>'));
 
 towns().catch((e) => ($('#towns-body').innerHTML = '<span class="bad">towns: ' + esc(e.message) + '</span>'));
 

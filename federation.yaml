@@ -384,6 +384,17 @@ projector:
 # the federation site can read them LIVE. Nothing here is copied from a manifest. A surface the site reads must be
 # a custom domain: a Worker cannot fetch a same-account workers.dev host (CF-1042).
 towns:
+  # THE FEDERATION'S OWN TOWN (2026-12-20): the naming root and the commons estate, where anyone signs up and gets a
+  # public name to build with. Its own DigitalOcean server; built and listed by AP Studio, nothing redeployed for it.
+  - id: ap-commons
+    chainId: 3431798
+    status: live
+    agent: https://commons.agenticprimitives.foundation
+    portal: https://commons.agenticprimitives.foundation
+    naming: https://commons-names.agenticprimitives.foundation
+    registry: https://commons-registry.agenticprimitives.foundation
+    rpc: https://commons-rpc.agenticprimitives.foundation
+    universalSignatureValidator: "0xd37D4E8371F5b69484bDCf0bA9c5dA3ad47B6405"
   - id: faithchain
     chainId: 34348
     status: live
@@ -665,12 +676,20 @@ kms:
 # resolve by proof or by reading the root chain. No town runs a parallel `.me`. The owner's decision of 2026-10-14;
 # it amends docs/architecture/federated-agent-naming.md N7.
 naming:
-  rootChain: 34348
-  rootRegistry: "0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC"      # AgentNameRegistry on faithchain (Ring 0 deployments-faithchain.json, generation 4 — 2026-11-11; gen 1 0x60E949D5… is history)
-  universalResolver: "0x56B6FBe849356a1D89d024DcA8abf74BF828bF4f" # AgentNameUniversalResolver (generation 4) (the one-chain round trip, spec 222)
-  roots: [me, org, team, svc, workspace, treasury, registry, church, circle, household, estate]
+  # THE ROOT IS AP COMMONS (2026-12-20): the federation's own town, on its own server, no estate's and no other town's.
+  # faithchain (34348, generation 4) was the root until now; its names stay its own town's.
+  rootChain: 3431798
+  rootRegistry: "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"      # AgentNameRegistry on AP Commons (generation 5)
+  universalResolver: "0x066007ED24F83cAfA3e52a5F8B2189F5b5216624" # AgentNameUniversalResolver (the one-chain round trip, spec 222)
+  attributeResolver: "0x2F592bF7556BCAe0636B80B181cfA1D66E01EfF2" # a name's records (atl:a2aEndpoint, atl:cardUri, …), written by its owner only
+  gateway: https://commons-rpc.agenticprimitives.foundation   # anyone reads; with no token, transactions go to the naming contracts only
+  roots: [me, org, team, svc, workspace, treasury, registry, church, circle, household, estate, town]
+  # OPEN ROOTS: anyone claims <label>.town or <label>.estate here (commit-reveal) and owns it with their own key. No gatekeeper.
+  registrars:
+    town: { node: "0x4e64474f406bfb88babba9d48fc501844ea2246343195cdcfe2fb6b54571b71b", subregistry: "0xEF474f2AE10b6323e8593C8e3D80493D17731D63" }
+    estate: { node: "0x30d7069635785d97d464df22e5b8bc4917bc4a35ec5d28407fa7f242796a2757", subregistry: "0x93F71Ba834CB13d96e1Ae417fd3FDd51612fb6cD" }
   resolver: https://federation.agenticprimitives.foundation/api/names           # wave 1: over every live town's naming read API; later waves read the root chain and its proofs
-  note: "the priced roots' governor is naming.svc under the town clerk persona (ap-town spec 431) — the one trust position a shared root creates; spec 440 C7 names it, Ring 0 decides its council shape"
+  note: "the open roots (.town, .estate) have no governor of a name: whoever claims it owns it. The other roots' governor is naming.svc under the town clerk persona (ap-town spec 431)"
 
 # ── PROTOCOLS: WHAT AN ESTATE PRESENTS AT COMPANIES' DOORS (spec 443 §2; Ring 0 spec 442) ─────────────────────────────
 # Declared per estate; nothing here grants anything. The client at every company's door is the estate's personal-agent
