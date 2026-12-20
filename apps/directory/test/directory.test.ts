@@ -57,6 +57,15 @@ describe('a town lists itself with its own key', () => {
     const r = await townFromListing(env, 'river-town', listingBy(k), ORIGIN, serving({ [DESC_URL]: descriptorFor(k) }));
     expect('town' in r && r.town).toMatchObject({ id: 'river-town', name: 'River Town', chainId: 777, generation: 5, signer: k.address, services: { estates: 'https://agent.example/api/registry' } });
   });
+  it("the town's estate rule: open and five a day unless its descriptor says otherwise", async () => {
+    const k = key();
+    const d = await townFromListing(env, 'river-town', listingBy(k), ORIGIN, serving({ [DESC_URL]: descriptorFor(k) }));
+    expect('town' in d && d.town.estates).toEqual({ admission: 'open', perDay: 5 });
+    const s = await townFromListing(env, 'river-town', listingBy(k), ORIGIN, serving({ [DESC_URL]: descriptorFor(k, { estates: { admission: 'approval', perDay: 2 } }) }));
+    expect('town' in s && s.town.estates).toEqual({ admission: 'approval', perDay: 2 });
+    const bad = await townFromListing(env, 'river-town', listingBy(k), ORIGIN, serving({ [DESC_URL]: descriptorFor(k, { estates: { admission: 'anyone' } }) }));
+    expect('error' in bad && bad.error).toMatch(/admission/);
+  });
   it.each<[string, (k: ReturnType<typeof key>, o: ReturnType<typeof key>) => { body: unknown; desc: unknown }, string]>([
     ['another key signed the listing', (k, o) => ({ body: { ...listingBy(o), signer: k.address }, desc: descriptorFor(k) }), 'not signed by'],
     ['the descriptor is signed by another key', (k, o) => ({ body: listingBy(k), desc: descriptorFor(o) }), 'the descriptor is signed by'],

@@ -40,3 +40,7 @@ PUBLIC_ORIGIN = "https://federation.agenticprimitives.foundation/directory"
 # A listing signed for the directory's first address is still a listing for this directory.
 ALSO_ORIGINS = "https://ap-federation.faithnet.io/directory"
 MIN_GENERATION = "5"
+
+# Every estate a town lists is built: its name is taken (src/names.ts). Hourly.
+[env.faithnet.triggers]
+crons = ["17 * * * *"]
