@@ -30,6 +30,9 @@ name = "ap-federation-site"
 # should not learn to. The condition asks for the attestation at the operator host, and this is that, without
 # teaching a key-custody service to be a web server.
 routes = [
+  # THE FEDERATION'S OWN ADDRESS (2026-12-20): on the foundation's domain, not any town's or estate's. The faithnet.io
+  # host stays as an alias until nothing points at it; removing it is its own change.
+  { pattern = "federation.agenticprimitives.foundation", custom_domain = true },
   { pattern = "ap-federation.faithnet.io", custom_domain = true },
   { pattern = "kms.faithnet.io/.well-known/attestation*", zone_name = "faithnet.io" },
 ]
@@ -39,4 +42,4 @@ services = [
   { binding = "CATALOG", service = "ap-federation-catalog" },
 ]
 [env.faithnet.vars]
-PUBLIC_ORIGIN = "https://ap-federation.faithnet.io"
+PUBLIC_ORIGIN = "https://federation.agenticprimitives.foundation"

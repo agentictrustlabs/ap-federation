@@ -71,6 +71,11 @@ describe('a town lists itself with its own key', () => {
     const r = await townFromListing(env, 'river-town', body, ORIGIN, serving({ [DESC_URL]: desc }));
     expect('error' in r && r.error).toContain(error);
   });
+  it("a listing for one of the directory's earlier addresses is accepted", async () => {
+    const k = key();
+    const r = await townFromListing({ ...env, ALSO_ORIGINS: 'https://old.example/directory' }, 'river-town', listingBy(k, { site: 'https://old.example/directory' }), ORIGIN, serving({ [DESC_URL]: descriptorFor(k) }));
+    expect('town' in r).toBe(true);
+  });
   it("a register town's id cannot be listed", async () => {
     const k = key();
     const r = await townFromListing(env, 'faithchain', listingBy(k, { town: 'faithchain' }), ORIGIN, serving({}));

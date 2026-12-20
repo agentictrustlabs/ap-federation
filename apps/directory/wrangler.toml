@@ -1,4 +1,4 @@
-# Served at https://ap-federation.faithnet.io/directory/… through the federation site's service binding (the zone has
+# Served at https://federation.agenticprimitives.foundation/directory/… through the federation site's service binding (the zone has
 # no custom domains left, and one federation address is better anyway): no route of its own, no workers.dev.
 #
 # The federation's TOWN DIRECTORY: a town lists itself here with its own key, and from then on every federation
@@ -36,5 +36,7 @@ name = "ap-federation-directory"
 workers_dev = false
 kv_namespaces = [{ binding = "TOWNS", id = "8aaa2bdb3fe84b549eed876eeb8b9f73" }]
 [env.faithnet.vars]
-PUBLIC_ORIGIN = "https://ap-federation.faithnet.io/directory"
+PUBLIC_ORIGIN = "https://federation.agenticprimitives.foundation/directory"
+# A listing signed for the directory's first address is still a listing for this directory.
+ALSO_ORIGINS = "https://ap-federation.faithnet.io/directory"
 MIN_GENERATION = "5"
