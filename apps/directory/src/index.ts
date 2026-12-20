@@ -16,6 +16,8 @@ import { holdName, mayListTown, nameStatus, takeEstate, takeTown } from './names
 
 export interface Env {
   TOWNS: KVNamespace;
+  /** The federation's naming root (AP Commons): its public gateway, registry and the .town / .estate root nodes. */
+  NAMING_RPC?: string; NAMING_REGISTRY?: string; TOWN_ROOT_NODE?: string; ESTATE_ROOT_NODE?: string;
   PUBLIC_ORIGIN?: string;
   /** Earlier addresses of this directory, comma-separated: a listing signed for one of them is accepted too. */
   ALSO_ORIGINS?: string;

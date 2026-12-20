@@ -10,6 +10,7 @@
 //   • The register's towns and estates (federation.yaml) are taken, and a few words are reserved.
 // Nothing here grants anything. A name says which town or estate it is; what anyone may do is decided elsewhere.
 import { fresh, signedBy } from './signed';
+import { rootOwner, type RootEnv } from './chain';
 
 export const HOLD_DAYS = 14;
 /** New holds a day from one network address: keys cost nothing, so this is what keeps one sender from holding names in bulk. */
@@ -38,7 +39,7 @@ export interface NameRow {
 }
 export interface NameStatus { name: string; state: 'free' | 'held' | 'taken' | 'invalid'; kind?: Kind; town?: string; holder?: string; expires?: string; takenAt?: string; source?: string; reason?: string; canHoldAgainAfter?: string }
 
-export interface NamesEnv { TOWNS: KVNamespace }
+export interface NamesEnv extends RootEnv { TOWNS: KVNamespace }
 export interface Register { towns: Array<{ id: string }>; estates: Array<{ id: string; chainId?: number }> }
 
 const key = (name: string) => 'name:' + name;
@@ -55,6 +56,11 @@ export async function nameStatus(env: NamesEnv, reg: Register, name: string, now
   // A town listed before names were kept here is taken all the same.
   const listed = await env.TOWNS.get<{ signer: string; listedAt: string }>('town:' + name, 'json');
   if (listed) return { name, state: 'taken', kind: 'town', holder: listed.signer, takenAt: listed.listedAt, source: 'directory' };
+  // Registered at the federation's naming root: taken, whoever registered it (the chain is the record).
+  for (const root of ['town', 'estate'] as const) {
+    const owner = await rootOwner(env, name, root);
+    if (owner) return { name, state: 'taken', kind: root, holder: owner.toLowerCase(), source: 'root-chain' };
+  }
   if (row?.state === 'held' && Date.parse(row.expires ?? '') > now) return { name, state: 'held', kind: row.kind, ...(row.town ? { town: row.town } : {}), holder: row.holder, expires: row.expires };
   return { name, state: 'free' };
 }
