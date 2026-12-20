@@ -1,3 +1,6 @@
+# Served at https://ap-federation.faithnet.io/directory/… through the federation site's service binding (the zone has
+# no custom domains left, and one federation address is better anyway): no route of its own, no workers.dev.
+#
 # The federation's TOWN DIRECTORY: a town lists itself here with its own key, and from then on every federation
 # service (the site, the skills catalog's consumers, any town's estate builder) finds it without a redeploy of
 # anything. No account, no session, no town's or estate's code in the path: a listing is a statement signed by the
@@ -30,8 +33,8 @@ MIN_GENERATION = "5"
 
 [env.faithnet]
 name = "ap-federation-directory"
-routes = [{ pattern = "directory.ap-federation.faithnet.io", custom_domain = true }]
+workers_dev = false
 kv_namespaces = [{ binding = "TOWNS", id = "8aaa2bdb3fe84b549eed876eeb8b9f73" }]
 [env.faithnet.vars]
-PUBLIC_ORIGIN = "https://directory.ap-federation.faithnet.io"
+PUBLIC_ORIGIN = "https://ap-federation.faithnet.io/directory"
 MIN_GENERATION = "5"

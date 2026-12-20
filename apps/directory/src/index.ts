@@ -1,4 +1,4 @@
-// The federation's TOWN DIRECTORY (directory.ap-federation.faithnet.io).
+// The federation's TOWN DIRECTORY (https://ap-federation.faithnet.io/directory, through the site's binding).
 //
 // A town lists itself with its own key and every federation service finds it from then on, with no redeploy of the
 // site, the catalog, or any town's or estate's code. The directory belongs to no town: it runs no town's software,

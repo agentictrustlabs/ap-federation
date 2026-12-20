@@ -169,6 +169,16 @@ async function nameAcross(fed: Federation, name: string) {
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    // THE FEDERATION'S OWN SERVICES, under this one address: /directory/* and /catalog/* go to their Workers over service
+    // bindings, path and method as sent, their answers (and CORS) as they give them. The site adds nothing and keeps
+    // nothing: the directory decides what it accepts, and the catalog accepts no writes at all.
+    const svc = url.pathname.match(/^\/(directory|catalog)(\/.*)?$/);
+    if (svc) {
+      const binding = svc[1] === 'directory' ? env.DIRECTORY : env.CATALOG;
+      if (!binding) return json({ error: `${svc[1]} is not bound on this deployment` }, 503);
+      const inner = new URL((svc[2] || '/') + url.search, 'https://internal');
+      return binding.fetch(new Request(inner, req));
+    }
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
     const { fed, errors } = register();
