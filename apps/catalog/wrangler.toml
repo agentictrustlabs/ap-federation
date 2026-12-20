@@ -1,4 +1,5 @@
-# The federation's STANDARD SKILLS CATALOG (catalog.ap-federation.faithnet.io): the archetype definitions every town's
+# The federation's STANDARD SKILLS CATALOG, served at https://ap-federation.faithnet.io/catalog/… through the federation
+# site's service binding (no route of its own, no workers.dev): the archetype definitions every town's
 # estates are born with, as files, read-only. Nothing here accepts a write: the bucket is filled by the publisher
 # (scripts/publish-catalog.mts), run by the federation's operator with the catalog key, never by a request.
 #
@@ -21,5 +22,5 @@ bucket_name = "ap-federation-catalog-local"
 
 [env.faithnet]
 name = "ap-federation-catalog"
-routes = [{ pattern = "catalog.ap-federation.faithnet.io", custom_domain = true }]
+workers_dev = false
 r2_buckets = [{ binding = "CATALOG", bucket_name = "ap-federation-catalog" }]
