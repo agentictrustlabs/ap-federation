@@ -1,4 +1,4 @@
-# The federation's site (spec 440 §B): ap-federation.faithnet.io. One Worker, no key, no secret, no Durable Object.
+# The federation's site (spec 440 §B): federation.agenticprimitives.foundation. One Worker, no key, no secret, no Durable Object.
 # The register (../../federation.yaml) is bundled as text at build time; everything else is fetched live from the
 # towns' own public surfaces. Deployed by THIS repository (DEPLOYER.md).
 name = "ap-federation-site"
@@ -30,10 +30,9 @@ name = "ap-federation-site"
 # should not learn to. The condition asks for the attestation at the operator host, and this is that, without
 # teaching a key-custody service to be a web server.
 routes = [
-  # THE FEDERATION'S OWN ADDRESS (2026-12-20): on the foundation's domain, not any town's or estate's. The faithnet.io
-  # host stays as an alias until nothing points at it; removing it is its own change.
+  # THE FEDERATION'S OWN ADDRESS (2026-12-20): on the foundation's domain, not any town's or estate's. The first
+  # address, ap-federation.faithnet.io, was removed the same day (nothing operational pointed at it).
   { pattern = "federation.agenticprimitives.foundation", custom_domain = true },
-  { pattern = "ap-federation.faithnet.io", custom_domain = true },
   { pattern = "kms.faithnet.io/.well-known/attestation*", zone_name = "faithnet.io" },
 ]
 # The federation's own Workers, through bindings (no public round trip).

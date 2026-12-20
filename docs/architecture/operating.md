@@ -105,7 +105,7 @@ ledger.
 
 ## The site
 
-`pnpm site:deploy` → `ap-federation.faithnet.io`. Public, read-only, keyless. `/api/towns`, `/api/kms`,
+`pnpm site:deploy` → `federation.agenticprimitives.foundation`. Public, read-only, keyless. `/api/towns`, `/api/kms`,
 `/api/names?q=`, `/api/names/<name>`, `/api/doors`, `/api/federation`. It bundles the register at build time and
 fetches everything else live, so a register change needs a redeploy and a town change does not.
 
