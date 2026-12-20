@@ -101,6 +101,12 @@ export interface FederationNaming {
   roots: string[];
   resolver: string;
   note?: string;
+  /** The root chain's public gateway: anyone reads it, and sends transactions to the naming contracts with no token. */
+  gateway?: string;
+  /** The root's attribute resolver: a name's records (atl:a2aEndpoint, atl:cardUri, …), written by its owner only. */
+  attributeResolver?: string;
+  /** Open roots: anyone claims `<label>.<root>` at its registrar (commit-reveal) and owns it. */
+  registrars?: Record<string, { node: string; subregistry: string }>;
 }
 
 export interface DoorCredentialPolicy { predicates: Array<{ claim: string; op: string; value: unknown }>; claimSchema: string[]; vcSize: string; acceptedVersions?: string[]; nullifier?: { require: boolean; grade: string; windowSeconds?: number }; status?: string; maxAgeSeconds?: number; /** the trust set: ids from credentials.issuers; required when a door asks a credential */ issuers?: string[]; /** the credential type(s) the door asks for (Ring 0 spec 445 / DATA-7); a door that states none refuses every credential presentation */ credentialTypes?: string[] }

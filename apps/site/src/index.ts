@@ -211,6 +211,23 @@ export default {
     }
 
     if (p === '/api/federation') return json({ ...fed, registerErrors: errors, generatedBy: 'ap-federation apps/site', readOnly: true }, 200, 60);
+    // ONE URL THAT BOOTSTRAPS EVERYTHING: where the directory, the names, the naming root and the catalog are.
+    if (p === '/.well-known/ap-federation.json') {
+      const n = fed.naming;
+      return json({
+        type: 'ap.federation.v1',
+        site: url.origin,
+        directory: { url: url.origin + '/directory', towns: url.origin + '/directory/api/towns', names: url.origin + '/directory/api/names/{name}', homes: url.origin + '/directory/api/homes' },
+        naming: {
+          rootChain: n.rootChain, chainId: n.rootChain, registry: n.rootRegistry, universalResolver: n.universalResolver,
+          ...(n.attributeResolver ? { resolver: n.attributeResolver } : {}), ...(n.gateway ? { gateway: n.gateway } : {}),
+          ...(n.registrars ? { roots: n.registrars } : {}), resolverApi: n.resolver,
+          records: ['atl:displayName', 'atl:accounts', 'atl:homepage', 'atl:a2aEndpoint', 'atl:mcpEndpoint', 'atl:cardUri', 'atl:cardDigest', 'atl:metadataURI', 'atl:metadataHash'],
+        },
+        ...(fed.catalog ? { catalog: { url: fed.catalog.url, signer: fed.catalog.signer, index: fed.catalog.url + '/index.json' } } : {}),
+        note: 'Nothing here grants anything. Names are claimed by anyone at the root\'s open registrars and owned by whoever claims them; a name\'s records are written by its owner only.',
+      }, 200);
+    }
     if (p === '/api/towns') {
       const listed = await directoryTowns(env, fed);
       const [register, directory] = await Promise.all([Promise.all(fed.towns.map(townView)), Promise.all(listed.towns.map(async (t) => ({ ...(await townView(t)), source: 'directory', name: t.name, signer: t.signer, descriptor: t.descriptor, listedAt: t.listedAt })))]);
