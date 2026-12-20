@@ -234,6 +234,29 @@ export default {
       return json({ towns: [...register.map((t) => ({ ...t, source: 'register' })), ...directory], directory: { url: fed.directory?.url ?? null, error: listed.error ?? null }, at: new Date().toISOString() }, 200, 15);
     }
     // THE STANDARD SKILLS CATALOG: its index, and whether the register's catalog key signed it. Checked here, keyless.
+    // STUDIO — the overall view: the federation's own services, live, and every town with its rule and its estates,
+    // each linking into the app that manages it (the town's own app, the estate's own Home). Read-only: management is
+    // done with the owner's own key, in AP Studio or in that town's or estate's app — never here.
+    if (p === '/api/studio') {
+      const ESTATES = 'https://estates.agenticprimitives.foundation';
+      const [ov, cat, est, res] = await Promise.all([
+        own(env, 'DIRECTORY', fed.directory?.url, '/api/overview'),
+        own(env, 'CATALOG', fed.catalog?.url, '/index.json'),
+        probe(ESTATES + '/api/towns'),
+        fed.naming.gateway ? fetch(fed.naming.gateway, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] }), signal: AbortSignal.timeout(8000) }).then((r) => r.json() as Promise<{ result?: string }>).catch(() => null) : Promise.resolve(null),
+      ]);
+      const idx = obj(cat.body);
+      const signedBy = idx?.catalog ? recoverSigner(canonical(idx.catalog), idx.signature) : null;
+      const block = typeof res?.result === 'string' ? Number.parseInt(res.result, 16) : null;
+      const services = [
+        { id: 'directory', name: 'Town directory and names', url: (env.PUBLIC_ORIGIN ?? url.origin) + '/directory', ok: ov.ok, detail: ov.ok ? `${(obj(ov.body)?.towns as unknown[] | undefined)?.length ?? 0} towns` : (ov.error ?? `HTTP ${ov.status}`) },
+        { id: 'catalog', name: 'Standard skills catalog', url: fed.catalog?.url ?? null, ok: cat.ok && !!signedBy && signedBy.toLowerCase() === fed.catalog?.signer?.toLowerCase(), detail: cat.ok ? `${((obj(idx?.catalog)?.entries as unknown[]) ?? []).length} archetypes, signed by ${signedBy ?? 'nobody'}` : (cat.error ?? `HTTP ${cat.status}`) },
+        { id: 'estates', name: 'Estate service', url: ESTATES, ok: est.ok, detail: est.ok ? `builds estates for ${((obj(est.body)?.towns as unknown[]) ?? []).length} town(s)` : (est.error ?? `HTTP ${est.status}`) },
+        { id: 'naming-root', name: 'Naming root', url: fed.naming.gateway ?? null, ok: block !== null, detail: `chain eip155:${fed.naming.rootChain}` + (block !== null ? ` · block ${block}` : fed.naming.gateway ? ' · did not answer' : ' · no public gateway yet') + (fed.naming.registrars ? ' · open roots: ' + Object.keys(fed.naming.registrars).map((r) => '.' + r).join(' ') : '') },
+        { id: 'resolver', name: 'Universal resolver', url: fed.naming.resolver, ok: true, detail: 'resolves a name across every town' },
+      ];
+      return json({ services, towns: (obj(ov.body)?.towns as unknown[]) ?? [], at: new Date().toISOString() }, 200, 30);
+    }
     if (p === '/api/catalog') {
       const r = await own(env, 'CATALOG', fed.catalog?.url, '/index.json');
       const idx = obj(r.body);
