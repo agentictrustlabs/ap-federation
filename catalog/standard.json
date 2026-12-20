@@ -1,11 +1,56 @@
 {
-  "$comment": "The federation's standard archetypes: what every estate in every town is born with (ap-home default-archetype.ts maps agent types to these). Published by scripts/publish-catalog.mts from the authoring registry, by digest. A town adds its own on top in its own catalog; it never changes these.",
+  "$comment": "The federation's standard archetypes: the whole agentic-trust context, which every estate in every town reads (ap-home default-archetype.ts maps agent types to its stewards; runtime-pairing uses runtime-member). Published by scripts/publish-catalog.mts from the authoring registry, by digest. A town adds its own on top in its own catalog; it never changes these.",
   "source": "https://skills-a2a-production.richardpedersen3.workers.dev",
   "archetypes": [
-    { "context": "agentic-trust", "archetype": "person-steward", "version": "1.0.0" },
-    { "context": "agentic-trust", "archetype": "household-steward", "version": "1.0.0" },
-    { "context": "agentic-trust", "archetype": "treasury-steward", "version": "1.0.0" },
-    { "context": "agentic-trust", "archetype": "org-steward", "version": "1.0.0" },
-    { "context": "agentic-trust", "archetype": "coordinator", "version": "1.0.0" }
+    {
+      "context": "agentic-trust",
+      "archetype": "person-steward",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "household-steward",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "treasury-steward",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "org-steward",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "coordinator",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "content-catalog",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "org-issuer",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "people-group-catalog",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "person-steward-runtime",
+      "version": "1.0.0"
+    },
+    {
+      "context": "agentic-trust",
+      "archetype": "runtime-member",
+      "version": "1.0.0"
+    }
   ]
 }
