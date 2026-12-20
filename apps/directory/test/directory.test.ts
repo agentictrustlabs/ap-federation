@@ -110,12 +110,12 @@ describe('estate Homes', () => {
     try { await worker.fetch(new Request(`${ORIGIN}/api/towns/river-town`, { method: 'PUT', body: JSON.stringify(listingBy(k)) }), env); }
     finally { globalThis.fetch = real; }
     const f = (async (u: string) => {
-      if (u === 'https://agent.example/api/registry') return new Response(JSON.stringify({ estates: [{ id: 'a', home: 'https://a-home.vercel.app/' }, { id: 'b', home: 'http://plain.example' }, { id: 'c' }] }));
+      if (u === 'https://agent.example/api/registry') return new Response(JSON.stringify({ estates: [{ id: 'a', home: 'https://a-home.vercel.app/' }, { id: 'b', home: 'http://plain.example' }, { id: 'c' }, { id: 'd', home: 'https://stopped-home.vercel.app', status: 'stopped' }] }));
       return new Response('down', { status: 503 });
     }) as unknown as typeof fetch;
     const r = await estateHomes(env, f);
     expect(r.homes).toEqual(['https://a-home.vercel.app']);
-    expect(r.towns.find((t) => t.town === 'river-town')).toMatchObject({ ok: true, estates: 3 });
+    expect(r.towns.find((t) => t.town === 'river-town')).toMatchObject({ ok: true, estates: 4 });
     expect(r.towns.filter((t) => t.town !== 'river-town').every((t) => !t.ok)).toBe(true);
   });
 });

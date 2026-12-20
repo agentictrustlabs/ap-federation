@@ -37,26 +37,26 @@ export const PLACE_SHAPES: Readonly<Record<PlaceKind, PlaceShape>> = {
   legacy: { noun: 'a plain block', w: 1.3, d: 1.3, h: 0.8, roof: 'flat', tone: '#5b6678' },
 };
 
-export interface SceneBuilding { id: string; x: number; y: number; w: number; d: number; h: number; tone: string; roof: Roof; lit: boolean; flag?: string; trim?: string; figures?: number; label?: string; sub?: string; href?: string; pinned?: boolean }
-export interface ScenePlate { id: string; x: number; y: number; w: number; d: number; tone: string; label?: string; href?: string; road?: boolean }
+export interface SceneBuilding { id: string; x: number; y: number; w: number; d: number; h: number; tone: string; roof: Roof; lit: boolean; flag?: string; trim?: string; figures?: number; label?: string; sub?: string; href?: string; pinned?: boolean; /** One plain sentence: what this is. Shown on hover. */ desc?: string }
+export interface ScenePlate { id: string; x: number; y: number; w: number; d: number; tone: string; label?: string; href?: string; road?: boolean; desc?: string }
 export interface SceneTree { x: number; y: number; s: number }
 export interface TownSceneV1 { plates: ScenePlate[]; buildings: SceneBuilding[]; trees?: SceneTree[]; title: string }
 export const depthOf = (b: { x: number; y: number; w: number; d: number }): number => b.x + b.y + (b.w + b.d) / 2;
 
 export const LOT = 3; export const ROAD = 1.2;
-export interface PlaceInput { id: string; kind: PlaceKind; label?: string; sub?: string; href?: string; lit: boolean; pinned?: boolean; tone?: string; scale?: number }
+export interface PlaceInput { id: string; kind: PlaceKind; label?: string; sub?: string; href?: string; lit: boolean; pinned?: boolean; tone?: string; scale?: number; desc?: string }
 export function placeOnLot(p: PlaceInput, lx: number, ly: number, lot = LOT): SceneBuilding {
   const s = PLACE_SHAPES[p.kind]; const k = p.scale ?? 1; const w = s.w * k; const d = s.d * k;
   return { id: p.id, x: lx + (lot - w) / 2, y: ly + (lot - d) / 2, w, d, h: s.h * k, tone: p.tone ?? s.tone, roof: s.roof, lit: p.lit,
     ...(s.flag ? { flag: s.tone } : {}), ...(s.trim ? { trim: s.trim } : {}), ...(s.figures ? { figures: s.figures } : {}),
-    ...(p.label ? { label: p.label } : {}), ...(p.sub ? { sub: p.sub } : {}), ...(p.href ? { href: p.href } : {}), ...(p.pinned ? { pinned: true } : {}) };
+    ...(p.label ? { label: p.label } : {}), ...(p.sub ? { sub: p.sub } : {}), ...(p.href ? { href: p.href } : {}), ...(p.pinned ? { pinned: true } : {}), ...(p.desc ? { desc: p.desc } : {}) };
 }
-export interface StreetOpts { cols: number; tone: string; label?: string; href?: string; ox?: number; oy?: number; trees?: boolean }
+export interface StreetOpts { cols: number; tone: string; label?: string; href?: string; ox?: number; oy?: number; trees?: boolean; desc?: string }
 export function street(places: PlaceInput[], opts: StreetOpts): { plates: ScenePlate[]; buildings: SceneBuilding[]; trees: SceneTree[]; w: number; d: number } {
   const ox = opts.ox ?? 0; const oy = opts.oy ?? 0; const cols = Math.max(1, opts.cols);
   const rows = Math.max(1, Math.ceil(places.length / cols)); const blocks = Math.ceil(rows / 2); const w = cols * LOT;
   const single = rows === 1; const d = single ? LOT + ROAD : blocks * (2 * LOT + ROAD); const idp = opts.label ?? 'street';
-  const plates: ScenePlate[] = [{ id: `${idp}:ground`, x: ox, y: oy, w, d, tone: opts.tone, ...(opts.label ? { label: opts.label } : {}), ...(opts.href ? { href: opts.href } : {}) }];
+  const plates: ScenePlate[] = [{ id: `${idp}:ground`, x: ox, y: oy, w, d, tone: opts.tone, ...(opts.label ? { label: opts.label } : {}), ...(opts.href ? { href: opts.href } : {}), ...(opts.desc ? { desc: opts.desc } : {}) }];
   for (let b = 0; b < blocks; b++) plates.push({ id: `${idp}:road${b}`, x: ox, y: oy + b * (2 * LOT + ROAD) + LOT, w, d: ROAD, tone: '#0a1220', road: true });
   const buildings: SceneBuilding[] = []; const trees: SceneTree[] = [];
   for (let r = 0; r < rows; r++) {
@@ -160,12 +160,16 @@ export function sceneSvg(scene: TownSceneV1): string {
   const grounds = scene.plates.filter((p) => !p.road).sort((a, b) => depthOf(a) - depthOf(b)); const roads = scene.plates.filter((p) => p.road);
   const buildings = [...scene.buildings].sort((a, b) => depthOf(a) - depthOf(b));
   const parts: string[] = [];
-  parts.push(`<svg class="ts-scene" viewBox="${e.x.toFixed(0)} ${e.y.toFixed(0)} ${e.w.toFixed(0)} ${e.h.toFixed(0)}" role="img" aria-label="${esc(scene.title)}" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg"><title>${esc(scene.title)}</title>`);
+  parts.push(`<svg class="ts-scene" viewBox="${e.x.toFixed(0)} ${e.y.toFixed(0)} ${e.w.toFixed(0)} ${e.h.toFixed(0)}" role="img" aria-label="${esc(scene.title)}" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">`);
   parts.push(`<rect x="${n1(e.x)}" y="${n1(e.y)}" width="${n1(e.w)}" height="${n1(e.h)}" fill="${GROUND}"/>`);
-  for (const p of grounds) { const g = poly(rect(p), `fill="${shade(p.tone, -0.78)}" stroke="${shade(p.tone, -0.45)}" stroke-width="1.2"`) + plateLabel(p); parts.push(p.href ? `<a href="${esc(p.href)}" class="ts-plate" aria-label="${esc(p.label ?? p.id)}">${g}</a>` : `<g>${g}</g>`); }
+  for (const p of grounds) { const g = poly(rect(p), `fill="${shade(p.tone, -0.78)}" stroke="${shade(p.tone, -0.45)}" stroke-width="1.2"`) + plateLabel(p); const tip = p.desc ? ` data-tip="${esc(p.desc)}"` : ''; const t = p.desc ? `<title>${esc(p.desc)}</title>` : ''; parts.push(p.href ? `<a href="${esc(p.href)}" class="ts-plate"${tip} aria-label="${esc(p.desc ?? p.label ?? p.id)}">${t}${g}</a>` : `<g${tip}>${t}${g}</g>`); }
   for (const p of roads) parts.push(poly(rect(p), `fill="${p.tone}" stroke="${GROUND_LINE}" stroke-width="1"`));
   for (const t of scene.trees ?? []) parts.push(tree(t));
-  for (const b of buildings) parts.push(b.href ? `<a href="${esc(b.href)}" class="ts-building" aria-label="${esc([b.label, b.sub].filter(Boolean).join(' — ') || b.id)}">${box(b)}</a>` : `<g class="ts-building">${box(b)}</g>`);
+  for (const b of buildings) {
+    const tip = b.desc ? ` data-tip="${esc(b.desc)}"` : ''; const t = b.desc ? `<title>${esc(b.desc)}</title>` : '';
+    const name = esc(b.desc ?? ([b.label, b.sub].filter(Boolean).join(' — ') || b.id));
+    parts.push(b.href ? `<a href="${esc(b.href)}" class="ts-building"${tip} aria-label="${name}">${t}${box(b)}</a>` : `<g class="ts-building"${tip}>${t}${box(b)}</g>`);
+  }
   for (const b of buildings) parts.push(label(b));
   parts.push('</svg>');
   return parts.join('');

@@ -41,7 +41,8 @@ h3{margin:14px 0 6px;font-size:14px;color:var(--mute);font-weight:500;text-trans
 footer{padding:16px 20px;color:var(--mute);font-size:13px;border-top:1px solid var(--line)}
 a{color:var(--acc)}
 @media (max-width:640px){header{padding:12px 16px}nav,main{padding-left:16px;padding-right:16px}table{min-width:520px}}
-#scene{padding:6px}#scene svg{min-height:200px}
+#scene{padding:6px;position:relative}#scene svg{min-height:200px}
+#tip{position:fixed;z-index:20;max-width:320px;padding:8px 11px;border-radius:9px;background:#0b1424;border:1px solid #2a3b5c;color:#e8eef7;font-size:13px;line-height:1.4;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 ${SCENE_CSS}
 </style></head><body>
 <header><h1>ap-federation</h1><span class="sub">${esc(fed.federation)} · ${fed.towns.length + listedTowns} town${fed.towns.length + listedTowns === 1 ? '' : 's'} (${live} live${listedTowns ? `, ${listedTowns} listed by their own key` : ''}) · ${projecting} estate${projecting === 1 ? '' : 's'} on neutral ground · root chain eip155:${fed.naming.rootChain}</span>
@@ -92,8 +93,21 @@ function ground() {
 }
 ground();
 
-// ── the picture ──
-fetch('/api/scene.svg').then((r) => r.text()).then((svg) => { $('#scene').innerHTML = svg; }).catch((e) => ($('#scene').innerHTML = '<span class="bad">the picture could not be drawn: ' + esc(e.message) + '</span>'));
+// ── the picture: hover a building or a district for one plain sentence about it ──
+function sceneTips() {
+  const box = $('#scene');
+  box.querySelectorAll('title').forEach((t) => t.remove());
+  const tip = document.createElement('div'); tip.id = 'tip'; tip.hidden = true; document.body.appendChild(tip);
+  const place = (e) => { const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8); const y = e.clientY + 18 + tip.offsetHeight > window.innerHeight ? e.clientY - tip.offsetHeight - 12 : e.clientY + 18; tip.style.left = x + 'px'; tip.style.top = y + 'px'; };
+  box.addEventListener('mousemove', (e) => {
+    const el = e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (!el) { tip.hidden = true; return; }
+    if (tip.textContent !== el.dataset.tip) tip.textContent = el.dataset.tip;
+    tip.hidden = false; place(e);
+  });
+  box.addEventListener('mouseleave', () => { tip.hidden = true; });
+}
+fetch('/api/scene.svg').then((r) => r.text()).then((svg) => { $('#scene').innerHTML = svg; sceneTips(); }).catch((e) => ($('#scene').innerHTML = '<span class="bad">the picture could not be drawn: ' + esc(e.message) + '</span>'));
 
 // ── towns ──
 async function towns() {
