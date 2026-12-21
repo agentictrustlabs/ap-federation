@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { keccak_256 } from '@noble/hashes/sha3';
-import worker, { townFromListing, estateHomes, type Env } from '../src/index';
+import worker, { townFromListing, estateHomes, delistTown, type Env } from '../src/index';
+import { nameStatus } from '../src/names';
 import { canonical } from '../src/signed';
 
 const ORIGIN = 'https://directory.example';
@@ -25,6 +26,7 @@ function kv(): KVNamespace {
   return {
     get: async (k: string, t?: string) => { const v = m.get(k); return v == null ? null : t === 'json' ? JSON.parse(v) : v; },
     put: async (k: string, v: string) => { m.set(k, v); },
+    delete: async (k: string) => { m.delete(k); },
     list: async ({ prefix = '' } = {}) => ({ keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
   } as unknown as KVNamespace;
 }
@@ -110,6 +112,65 @@ describe('the directory over HTTP', () => {
     const towns = (await (await worker.fetch(new Request(`${ORIGIN}/api/towns`), env)).json()) as { towns: Array<{ id: string; source: string; signer?: string }> };
     expect(towns.towns.find((t) => t.id === 'river-town')).toMatchObject({ source: 'directory', signer: k.address });
     expect(towns.towns.some((t) => t.source === 'register')).toBe(true);
+  });
+});
+
+describe('a town delists itself with the key that listed it', () => {
+  const put = (id: string, body: unknown) => worker.fetch(new Request(`${ORIGIN}/api/towns/${id}`, { method: 'PUT', body: JSON.stringify(body) }), env);
+  const del = (id: string, body: unknown) => worker.fetch(new Request(`${ORIGIN}/api/towns/${id}`, { method: 'DELETE', body: JSON.stringify(body) }), env);
+  const delisting = (k: ReturnType<typeof key>, over: Record<string, unknown> = {}) => {
+    const statement = { delist: 'river-town', at: new Date().toISOString(), ...over };
+    return { statement, signature: k.sign(statement), signer: k.address };
+  };
+  const listed = async (k: ReturnType<typeof key>) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = serving({ [DESC_URL]: descriptorFor(k) });
+    try { expect((await put('river-town', listingBy(k))).status).toBe(201); } finally { globalThis.fetch = real; }
+  };
+  const reg = { towns: [{ id: 'faithchain' }], estates: [] };
+
+  it('the row goes and the name its listing took is free again', async () => {
+    const k = key();
+    await listed(k);
+    expect(await nameStatus(env, reg, 'river-town')).toMatchObject({ state: 'taken', kind: 'town' });
+    const r = await del('river-town', delisting(k));
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ ok: true, delisted: 'river-town', nameReleased: true });
+    expect((await worker.fetch(new Request(`${ORIGIN}/api/towns/river-town`), env)).status).toBe(404);
+    expect(await env.TOWNS.get('town:river-town')).toBeNull();
+    expect(await nameStatus(env, reg, 'river-town')).toMatchObject({ state: 'free' });
+  });
+  it('a delisting is accepted once: the same signature again is refused', async () => {
+    const k = key();
+    await listed(k);
+    const once = delisting(k);
+    expect((await del('river-town', once)).status).toBe(200);
+    await listed(k);
+    const again = await del('river-town', once);
+    expect(again.status).toBe(409);
+    expect(await env.TOWNS.get('town:river-town')).not.toBeNull();
+  });
+  it.each<[string, (k: ReturnType<typeof key>, o: ReturnType<typeof key>) => unknown, number, string]>([
+    ['another key, signing for itself', (_k, o) => delisting(o), 403, 'cannot delist'],
+    ['another key, claiming to be the town', (k, o) => ({ ...delisting(o), signer: k.address }), 401, 'not signed by'],
+    ['a stale delisting', (k) => delisting(k, { at: new Date(Date.now() - 11 * 60_000).toISOString() }), 400, 'stale'],
+    ['a delisting from the future', (k) => delisting(k, { at: new Date(Date.now() + 11 * 60_000).toISOString() }), 400, 'stale'],
+    ['a delisting of another town', (k) => delisting(k, { delist: 'other-town' }), 400, 'not a delisting'],
+    ['an altered statement', (k) => ({ ...delisting(k), statement: { delist: 'river-town', at: new Date(Date.now() + 1000).toISOString() } }), 401, 'not signed by'],
+    ['no statement', (k) => ({ signer: k.address }), 400, 'not a delisting'],
+  ])('refused: %s', async (_, make, status, error) => {
+    const k = key(); const o = key();
+    await listed(k);
+    const r = await del('river-town', make(k, o));
+    expect(r.status).toBe(status);
+    expect(((await r.json()) as { error: string }).error).toContain(error);
+    expect(await env.TOWNS.get('town:river-town')).not.toBeNull();
+    expect(await nameStatus(env, reg, 'river-town')).toMatchObject({ state: 'taken', kind: 'town' });
+  });
+  it('a town the directory does not list: 404', async () => {
+    const k = key();
+    const r = await delistTown(env, 'river-town', delisting(k));
+    expect(r.status).toBe(404);
   });
 });
 
