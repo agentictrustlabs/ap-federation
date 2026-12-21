@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { canonical } from '../src/signed';
-import { HOLD_DAYS, HOLDS_PER_DAY, holdName, mayListTown, nameStatus, takeEstate, takeTown } from '../src/names';
+import { HOLD_DAYS, HOLDS_PER_DAY, holdName, holdsPerDay, mayListTown, nameStatus, takeEstate, takeTown } from '../src/names';
 
 const SITE = 'https://directory.example';
 const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -108,5 +108,14 @@ describe('one namespace for towns and estates, first come', () => {
     expect(await takeEstate(env, reg, 'held-elsewhere', 'river-town', clock)).toBe('conflict');
     expect(await takeEstate(env, reg, 'held-elsewhere', 'other-town', clock)).toBe('taken');
     expect(await nameStatus(env, reg, 'held-elsewhere', clock)).toMatchObject({ state: 'taken', kind: 'estate', town: 'other-town', holder: a.address.toLowerCase() });
+  });
+});
+
+describe('the daily hold limit is a setting', () => {
+  it('reads HOLDS_PER_DAY, and falls back to the default for anything that is not a positive whole number', () => {
+    expect(holdsPerDay({ HOLDS_PER_DAY: '50' })).toBe(50);
+    expect(holdsPerDay({})).toBe(HOLDS_PER_DAY);
+    expect(holdsPerDay({ HOLDS_PER_DAY: '0' })).toBe(HOLDS_PER_DAY);
+    expect(holdsPerDay({ HOLDS_PER_DAY: 'lots' })).toBe(HOLDS_PER_DAY);
   });
 });

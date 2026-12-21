@@ -46,6 +46,9 @@ PUBLIC_ORIGIN = "https://federation.agenticprimitives.foundation/directory"
 # A listing signed for the directory's first address is still a listing for this directory.
 ALSO_ORIGINS = "https://ap-federation.faithnet.io/directory"
 MIN_GENERATION = "5"
+# Names one sender may hold a day (src/names.ts holdsPerDay; the code's default is 5). Raised while towns and estates
+# are being built out (owner, 2026-12-21).
+HOLDS_PER_DAY = "50"
 
 # Every estate a town lists is built: its name is taken (src/names.ts). Hourly.
 [env.faithnet.triggers]

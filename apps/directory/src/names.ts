@@ -40,7 +40,14 @@ export interface NameRow {
 }
 export interface NameStatus { name: string; state: 'free' | 'held' | 'taken' | 'invalid'; kind?: Kind; town?: string; holder?: string; expires?: string; takenAt?: string; source?: string; reason?: string; canHoldAgainAfter?: string }
 
-export interface NamesEnv extends RootEnv { TOWNS: KVNamespace }
+export interface NamesEnv extends RootEnv { TOWNS: KVNamespace; HOLDS_PER_DAY?: string }
+
+/** How many names one sender may hold a day: the deployment's HOLDS_PER_DAY setting, else HOLDS_PER_DAY. A setting,
+ *  so the federation raises it while towns and estates are being built out without a code change. */
+export function holdsPerDay(env: { HOLDS_PER_DAY?: string }): number {
+  const n = Number(env.HOLDS_PER_DAY);
+  return Number.isInteger(n) && n > 0 ? n : HOLDS_PER_DAY;
+}
 export interface Register { towns: Array<{ id: string }>; estates: Array<{ id: string; chainId?: number }> }
 
 const key = (name: string) => 'name:' + name;
@@ -89,7 +96,8 @@ export async function holdName(env: NamesEnv, reg: Register, name: string, body:
     const day = new Date(now).toISOString().slice(0, 10);
     const rk = `rate:${day}:${from}`;
     const n = Number((await env.TOWNS.get(rk)) ?? 0);
-    if (n >= HOLDS_PER_DAY) return { status: 429, body: { error: `${HOLDS_PER_DAY} names have been held from here today; hold another tomorrow (UTC).` } };
+    const limit = holdsPerDay(env);
+    if (n >= limit) return { status: 429, body: { error: `${limit} names have been held from here today; hold another tomorrow (UTC).` } };
     await env.TOWNS.put(rk, String(n + 1), { expiration: Math.ceil(now / 1000) + 2 * 86_400 });
   }
   const expires = new Date(now + HOLD_DAYS * DAY);
