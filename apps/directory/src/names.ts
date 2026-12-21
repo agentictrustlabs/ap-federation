@@ -6,7 +6,8 @@
 //     fourteen days, so nobody keeps a name by re-holding it.
 //   • A name is TAKEN when what it names is BUILT: a town when its own key lists it in this directory; an estate when a
 //     listed town's registry lists it (the town's build adds it there when it is done). Taken is for good: stopping a
-//     town or an estate does not free its name.
+//     town or an estate does not free its name — except that a town its own key DELISTS from this directory gives
+//     its name back (releaseTown): the key that took it is the key that lets it go.
 //   • The register's towns and estates (federation.yaml) are taken, and a few words are reserved.
 // Nothing here grants anything. A name says which town or estate it is; what anyone may do is decided elsewhere.
 import { fresh, signedBy } from './signed';
@@ -114,6 +115,14 @@ export async function mayListTown(env: NamesEnv, reg: Register, name: string, si
 export async function takeTown(env: NamesEnv, name: string, signer: string, now = Date.now()): Promise<void> {
   const row: NameRow = { name, state: 'taken', kind: 'town', holder: signer.toLowerCase(), takenAt: new Date(now).toISOString(), source: 'directory' };
   await env.TOWNS.put(key(name), JSON.stringify(row));
+}
+
+/** A town its own key delisted: the name its listing took is free again, if that key is the one that took it. */
+export async function releaseTown(env: NamesEnv, name: string, signer: string): Promise<boolean> {
+  const row = await env.TOWNS.get<NameRow>(key(name), 'json');
+  if (!row || row.state !== 'taken' || row.kind !== 'town' || row.holder !== signer.toLowerCase()) return false;
+  await env.TOWNS.delete(key(name));
+  return true;
 }
 
 /**

@@ -9,10 +9,13 @@
 // town id belongs to the first key that lists it; a later listing under another key is refused (a town that moves its
 // key re-signs its descriptor with the old key's say-so elsewhere, then is relisted by an operator — not here). The
 // register's towns (federation.yaml) are the register's and cannot be listed here at all.
+//
+// WHO MAY REMOVE A ROW: the same key, in a fresh signed `{ delist: id, at }` (DELETE /api/towns/:id), once — a signed
+// delisting is not accepted twice. The row goes, and so does the name the listing took.
 import federationYaml from '../../../federation.yaml';
 import { parseFederation } from '../../site/src/federation';
 import { fresh, signedBy } from './signed';
-import { holdName, mayListTown, nameStatus, takeEstate, takeTown } from './names';
+import { holdName, mayListTown, nameStatus, releaseTown, takeEstate, takeTown } from './names';
 
 export interface Env {
   TOWNS: KVNamespace;
@@ -42,7 +45,7 @@ export interface DirectoryTown {
 
 const ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const HTTPS = /^https:\/\/[^\s]+$/;
-const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT, POST, OPTIONS', 'access-control-allow-headers': 'content-type' };
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT, POST, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type' };
 const json = (body: unknown, status = 200, maxAge = 0): Response =>
   new Response(JSON.stringify(body, null, 2), { status, headers: { ...CORS, 'content-type': 'application/json; charset=utf-8', 'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-store' } });
 const fail = (status: number, error: string) => json({ ok: false, error }, status);
@@ -98,6 +101,30 @@ export async function townFromListing(env: Env, id: string, body: any, origin: s
       keyCustody: d.keyCustody ?? null,
     },
   };
+}
+
+/** How long a used delisting signature is remembered: past the freshness window either way of now. */
+const DELIST_SEEN_SECONDS = 25 * 60;
+
+/**
+ * A town delists itself: `{ statement: { delist: id, at }, signature, signer }`, signed (EIP-191 over canonical JSON,
+ * as a listing is) by the key that listed it, fresh, and not seen before. The row goes, and the name its listing took.
+ */
+export async function delistTown(env: Env, id: string, body: any, now = Date.now()): Promise<{ status: number; body: unknown }> {
+  const { statement, signature, signer } = body ?? {};
+  if (!ID_RE.test(id)) return { status: 400, body: { ok: false, error: 'not a town id' } };
+  if (!statement || typeof statement !== 'object' || statement.delist !== id) return { status: 400, body: { ok: false, error: `not a delisting of "${id}"` } };
+  if (!fresh(statement.at, now)) return { status: 400, body: { ok: false, error: 'the delisting is stale: sign it again' } };
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(signer)) || !signedBy(statement, signature, signer)) return { status: 401, body: { ok: false, error: `the delisting is not signed by ${signer}` } };
+  const was = await env.TOWNS.get<DirectoryTown>('town:' + id, 'json');
+  if (!was) return { status: 404, body: { ok: false, error: `no town "${id}" in the directory` } };
+  if (String(was.signer).toLowerCase() !== String(signer).toLowerCase()) return { status: 403, body: { ok: false, error: `"${id}" is listed by ${was.signer}; ${signer} cannot delist it` } };
+  const seen = 'seen:delist:' + String(signature).toLowerCase();
+  if (await env.TOWNS.get(seen)) return { status: 409, body: { ok: false, error: 'this delisting was already used: sign a new one' } };
+  await env.TOWNS.put(seen, id, { expiration: Math.ceil(now / 1000) + DELIST_SEEN_SECONDS });
+  await env.TOWNS.delete('town:' + id);
+  const released = await releaseTown(env, id, was.signer);
+  return { status: 200, body: { ok: true, delisted: id, nameReleased: released } };
 }
 
 export async function listTowns(env: Env): Promise<DirectoryTown[]> {
@@ -163,7 +190,7 @@ export default {
 
     if (p === '/' && req.method === 'GET') {
       return json({
-        service: 'ap-federation town directory', list: 'PUT /api/towns/:id {listing, signature, signer} — ap-studio town join --site ' + origin, towns: 'GET /api/towns', homes: 'GET /api/homes',
+        service: 'ap-federation town directory', list: 'PUT /api/towns/:id {listing, signature, signer} — ap-studio town join --site ' + origin, delist: 'DELETE /api/towns/:id {statement: {delist, at}, signature, signer}', towns: 'GET /api/towns', homes: 'GET /api/homes',
         names: 'GET /api/names/:name (free | held | taken) · PUT /api/names/:name {hold, signature, signer}: hold a free name for 14 days · POST /api/names/:name/take: an estate its town now lists',
       }, 200, 60);
     }
@@ -237,7 +264,11 @@ export default {
         await takeTown(env, id, r.town.signer);
         return json({ ok: true, town: { ...row, source: 'directory' } }, was ? 200 : 201);
       }
-      return fail(405, 'GET or PUT');
+      if (req.method === 'DELETE') {
+        const r = await delistTown(env, id, await req.json().catch(() => null));
+        return json(r.body, r.status);
+      }
+      return fail(405, 'GET, PUT or DELETE');
     }
     return fail(404, 'not found');
   },
