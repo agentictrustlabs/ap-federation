@@ -19,7 +19,7 @@ export interface GroundSignals {
    *  register's `chainId` on an estate is the chain its PROJECTION anchors on, which stays put when the estate moves. */
   townEstates: Record<string, string[]>;
   /** Each listed estate's Home, as its town said it (for estates the register does not hold). */
-  estateHomes?: Record<string, string>;
+  townEstateHomes?: Record<string, Record<string, string>>;
   naming: boolean | null;
   kms: boolean | null;
   doors: Record<string, boolean | null>;
@@ -70,16 +70,25 @@ export function groundScene(fed: Federation, s: GroundSignals, origin: string): 
   let tx = 0;
   live.forEach((t, i) => {
     const tone = TOWN_TONES[i % TOWN_TONES.length]!;
-    const listed = s.townEstates[t.id];
-    const estates = listed
-      ? listed.map((id) => fed.estates.find((e) => e.id === id) ?? ({ id, chainId: t.chainId, home: s.estateHomes?.[id] } as (typeof fed.estates)[number]))
-      : fed.estates.filter((e) => e.chainId === t.chainId);
+    // The projection chain can differ from the home chain. A directory listing alone
+    // cannot associate a town with an estate that has the same local name.
+    const registered = new Map(fed.estates.filter((e) => !('source' in t && t.source === 'directory')
+      && (e.homeChainId ?? e.chainId) === t.chainId).map((e) => [e.id, e]));
+    const estates = [...new Set(s.townEstates[t.id] ?? registered.keys())];
     const name = (t as FederationTown & { name?: string }).name ?? t.id;
     const places: PlaceInput[] = [
       { id: `town:${t.id}`, kind: 'church', label: name, sub: `town hall · eip155:${t.chainId} · ${t.status}`, href: t.portal ?? t.agent ?? '#towns', lit: s.towns[t.id] === true, pinned: true, tone, scale: 1.25,
         desc: `${name}: a town, its own chain (eip155:${t.chainId}) and ${estates.length} running estate${estates.length === 1 ? '' : 's'}. ${s.towns[t.id] === true ? 'Its town agent answered just now.' : 'Its town agent did not answer.'} Click for its page.` },
-      ...estates.map((e): PlaceInput => ({ id: `estate:${e.id}`, kind: 'household', label: e.id, sub: host(e.home) || 'an estate', href: e.home ?? '#towns', lit: listed ? true : !!e.governance, tone: shade(tone, 0.25),
-        desc: `${e.id}: an estate in ${name}, with its own Home${host(e.home) ? ` (${host(e.home)})` : ''}, agents and vault. ${e.governance ? 'Its grants are on neutral ground.' : 'Not on neutral ground yet.'} Click for its Home.` })),
+      ...estates.map((id): PlaceInput => {
+        const e = registered.get(id);
+        const home = e?.home ?? s.townEstateHomes?.[t.id]?.[id];
+        return {
+          id: e ? `estate:${id}` : `estate:${t.id}:${id}`, kind: 'household', label: id,
+          sub: host(home) || 'listed by ' + name, href: home ?? t.portal ?? '#towns',
+          lit: !!e?.governance, tone: shade(tone, 0.25),
+          desc: `${id}: an estate in ${name}. ${e?.governance ? 'Its grants are on neutral ground.' : 'No registered projection here.'} ${home ? 'Click for its Home.' : 'Click for the town.'}`,
+        };
+      }),
     ];
     // A square-ish block: two rows once there are more than three buildings.
     const cols = places.length > 3 ? Math.ceil(places.length / 2) : Math.max(2, places.length);

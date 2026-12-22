@@ -380,9 +380,8 @@ projector:
 
 # ── THE TOWNS (spec 440 §B) ───────────────────────────────────────────────────────────────────────────
 # Every town we have. A town is one chain and the estates on it (ap-town spec 429); its manifest is ITS record
-# (ap-town `towns/<chain>/town.yaml`, public), and this list only says where each town's public surfaces are so
-# the federation site can read them LIVE. Nothing here is copied from a manifest. A surface the site reads must be
-# a custom domain: a Worker cannot fetch a same-account workers.dev host (CF-1042).
+# in ap-town or the town's own published descriptor. The federation reads the public endpoints live.
+# Demo towns can use workers.dev through the site's global_fetch_strictly_public flag (spec 440 §B2).
 towns:
   # THE FEDERATION'S OWN TOWN (2026-12-20): the naming root and the commons estate, where anyone signs up and gets a
   # public name to build with. Its own DigitalOcean server; built and listed by AP Studio, nothing redeployed for it.
@@ -440,6 +439,10 @@ towns:
     rpc: https://rpc.hopenet.town
     rpcEnv: HOPECHAIN_RPC_URL
     universalSignatureValidator: "0xC70f4897A92D16a9CF04c1B8646A268cA0fBfE55"   # deployments-hopechain.json — NOT faithchain's address
+  - id: front-range-town
+    chainId: 3432062
+    status: retired
+    note: "The original Front Range demo was removed on 2026-12-21 UTC. Its former endpoints are no longer in use."
   - id: base-sepolia
     chainId: 84532
     status: retired

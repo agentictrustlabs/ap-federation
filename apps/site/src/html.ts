@@ -7,7 +7,10 @@ import { SCENE_CSS } from './scene';
 const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 
 export function page(fed: Federation, errors: string[], origin: string, listedTowns = 0): string {
-  const live = fed.towns.filter((t) => t.status === 'live').length;
+  const townCounts = ['live', 'demo', 'retired'].map((status) => {
+    const count = fed.towns.filter((t) => t.status === status).length;
+    return count ? `${count} ${status}` : '';
+  }).filter(Boolean).join(', ');
   const projecting = fed.estates.filter((e) => e.governance).length;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -45,7 +48,7 @@ a{color:var(--acc)}
 #tip{position:fixed;z-index:20;max-width:320px;padding:8px 11px;border-radius:9px;background:#0b1424;border:1px solid #2a3b5c;color:#e8eef7;font-size:13px;line-height:1.4;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 ${SCENE_CSS}
 </style></head><body>
-<header><h1>ap-federation</h1><span class="sub">${esc(fed.federation)} · ${fed.towns.length + listedTowns} town${fed.towns.length + listedTowns === 1 ? '' : 's'} (${live} live${listedTowns ? `, ${listedTowns} listed by their own key` : ''}) · ${projecting} estate${projecting === 1 ? '' : 's'} on neutral ground · root chain eip155:${fed.naming.rootChain}</span>
+<header><h1>ap-federation</h1><span class="sub">${esc(fed.federation)} · ${fed.towns.length + listedTowns} town${fed.towns.length + listedTowns === 1 ? '' : 's'} (${townCounts}${listedTowns ? `, ${listedTowns} listed by their own key` : ''}) · ${projecting} estate${projecting === 1 ? '' : 's'} on neutral ground · root chain eip155:${fed.naming.rootChain}</span>
 <span class="sub">public · read-only · it lists, it never grants</span></header>
 <nav><button data-v="studio">Studio</button><button data-v="towns" class="on">Towns</button><button data-v="ground">Neutral ground</button><button data-v="doors">Doors</button><button data-v="credentials">Credentials</button><button data-v="names">Names</button><button data-v="kms">KMS</button><button data-v="skills">Capabilities</button><button data-v="start">Start a town</button></nav>
 <main>
@@ -117,12 +120,13 @@ async function towns() {
     const h = t.agentHealth;
     const head = '<div class="row"><b>' + esc(t.name || t.id) + '</b> <span class="pill">eip155:' + t.chainId + '</span> <span class="pill">' + (t.source === 'directory' ? 'listed by its own key ' + short(t.signer) : esc(t.status)) + '</span> ' + (t.probed ? '<span class="k">town agent</span> ' + st(h && h.ok, h && h.ok ? 'up ' + h.ms + 'ms' : (h && (h.error || 'HTTP ' + h.status)) || 'not declared') : '<span class="k">' + esc(t.reason) + '</span>') + (t.portal ? ' · <a href="' + esc(t.portal) + '">portal</a>' : '') + (t.naming ? ' · <a href="' + esc(t.naming) + '">names</a>' : '') + (t.manifest ? ' · <a href="' + esc(t.manifest) + '">manifest</a>' : '') + '</div>' + (t.note ? '<div class="note">' + esc(t.note) + '</div>' : '');
     if (!t.probed) return '<div class="card">' + head + '</div>';
-    const estates = tbl(['estate', 'home', 'A2A door', 'agent zone', 'estate agent', 'name roots'], (t.estates || []).map((e) => '<tr><td><b>' + esc(e.id) + '</b></td><td><a href="' + esc(e.home) + '">' + esc(String(e.home || '').replace(/^https?:\\/\\//, '')) + '</a></td><td class="mono host">' + esc(String(e.a2a || '').replace(/^https?:\\/\\//, '')) + '</td><td>' + esc(e.agentZone || '—') + '</td><td class="mono">' + esc(e.estateName || '—') + '</td><td class="note">' + esc((e.nameRoots || []).map((x) => '.' + x).join(' ')) + '</td></tr>'));
+    const activeEstates = (t.estates || []).filter((e) => e.status !== 'stopped');
+    const estates = tbl(['estate', 'home', 'A2A door', 'agent zone', 'estate agent', 'name roots'], activeEstates.map((e) => '<tr><td><b>' + esc(e.id) + '</b></td><td><a href="' + esc(e.home) + '">' + esc(String(e.home || '').replace(/^https?:\\/\\//, '')) + '</a></td><td class="mono host">' + esc(String(e.a2a || '').replace(/^https?:\\/\\//, '')) + '</td><td>' + esc(e.agentZone || '—') + '</td><td class="mono">' + esc(e.estateName || '—') + '</td><td class="note">' + esc((e.nameRoots || []).map((x) => '.' + x).join(' ')) + '</td></tr>'));
     const svc = (t.services || []);
     const up = svc.filter((s) => s.signals && s.signals.healthy === 'up').length;
     const services = t.servicesError ? '<h3>services</h3><div class="warn">' + (String(t.servicesError).includes('401') ? 'the town shows its services to its own people — see the <a href="' + esc(t.portal || '#') + '">portal</a>' : 'the town agent\\'s service probes did not answer: ' + esc(t.servicesError)) + '</div>' : '<h3>services · ' + svc.length + ' declared, ' + up + ' up</h3>' + tbl(['id', 'kind', 'hosts', 'listed', 'healthy', 'serves'], svc.map((s) => '<tr><td>' + esc(s.id) + (s.agentName ? '<br><span class="k">' + esc(s.agentName) + '</span>' : '') + '</td><td>' + esc(s.kind) + '</td><td class="mono">' + esc((s.hosts || []).join(', ') || '—') + '</td><td>' + (s.signals ? st(!!s.signals.listed, s.signals.listed ? 'yes' : 'no') : '—') + '</td><td>' + (s.signals ? st(s.signals.healthy === 'up', s.signals.healthy || '?') : '—') + '</td><td class="note">' + esc((s.estates || []).join(', ') || 'every estate') + '</td></tr>'));
     const names = t.names && t.names.ok ? '<h3>names on this chain · block ' + esc(t.names.block) + '</h3><div class="row">' + (t.names.roots || []).map((r) => '<span class="pill">.' + esc(r.tld) + ' <b>' + esc(r.count) + '</b>' + (r.priced ? ' · priced' : '') + '</span>').join('') + '</div>' : '<div class="warn">naming service: ' + esc((t.names && t.names.error) || 'unreachable') + '</div>';
-    return '<div class="card">' + head + '<h3>estates · ' + (t.estates || []).length + '</h3>' + estates + services + names + '</div>';
+    return '<div class="card">' + head + '<h3>active estates · ' + activeEstates.length + '</h3>' + estates + services + names + '</div>';
   }).join('') || '<div class="empty">no towns in the register</div>';
 }
 // ── the standard skills catalog ──
