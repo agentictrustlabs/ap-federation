@@ -11,10 +11,10 @@ export interface FederationTown {
   status: TownStatus;
   repo?: string;
   manifest?: string;
-  /** The town agent (ap-town apps/town-agent): /api/health · /api/town · /api/estates · /api/services. Custom domain only (CF-1042). */
+  /** The town agent (ap-town apps/town-agent): /api/health · /api/town · /api/estates · /api/services. Demo towns may use workers.dev (spec 440 §B2). */
   agent?: string;
   portal?: string;
-  /** The town's naming read API (spec 430 §4). Custom domain only. Absent when `namesRootedAt` is set. */
+  /** The town's naming read API (spec 430 §4). Absent when `namesRootedAt` is set. */
   naming?: string;
   /** THIS TOWN SELLS NO NAMES. Spec 440 §C puts the universal namespace on ONE root chain, so a second town
    *  legitimately has no naming API of its own — its names are resolved by the town named here. Saying so is
@@ -174,7 +174,7 @@ export function parseFederation(text: string): Federation {
 
 const HEX40 = /^0x[0-9a-fA-F]{40}$/;
 const isUrl = (s: unknown): s is string => typeof s === 'string' && /^https:\/\/[^/\s]+/.test(s);
-/** A Worker cannot fetch a same-account workers.dev host (CF-1042), so a town surface the site reads must be a custom domain. */
+/** The site routes demo probes through the public network. Live towns and doors use custom domains. */
 const isWorkersDev = (s: string) => /\.workers\.dev(\/|$)/.test(s);
 
 /** Every reason the register is not fit to publish, in words. Empty = fit. */
@@ -213,8 +213,11 @@ export function validateFederation(f: Federation): string[] {
       } else if (!isUrl(t.naming)) {
         errs.push(`${at}: a ${t.status} town needs its naming read API URL (https), or namesRootedAt naming the town whose root serves it`);
       }
+      const descriptorDemo = t.status === 'demo' && !!t.agent && t.manifest === `${t.agent}/.well-known/ap-town.json`;
       for (const [k, v] of [['agent', t.agent], ['naming', t.naming], ['registry', t.registry]] as const) {
-        if (typeof v === 'string' && isWorkersDev(v)) errs.push(`${at}.${k}: a workers.dev host cannot be fetched from the site's Worker (CF-1042) — declare a custom domain`);
+        if (typeof v === 'string' && isWorkersDev(v) && !descriptorDemo) {
+          errs.push(`${at}.${k}: workers.dev requires a demo with a town descriptor. Otherwise declare a custom domain.`);
+        }
       }
     }
     if (t.status === 'live') liveChains.add(t.chainId);

@@ -151,10 +151,11 @@ page inline, the register bundled as text at build time (`federation.yaml` is th
 any town's manifest and fetches live). Routes: `/` the page; `/api/federation`, `/api/towns`, `/api/kms`,
 `/api/names?q=`, `/api/names/<name>`. CORS `*`, cached seconds. No key, no secret, no Durable Object.
 
-The town-agent pattern is followed and not copied: ap-town's Worker reads its own manifest and probes its own
-services; this one reads the *towns'* public surfaces and probes *them*. A same-account `workers.dev` host cannot be
-fetched from a Worker (CF-1042), which is why every town surface the site reads must be on a custom domain, and the
-register says so.
+Each town agent reads its manifest and probes its services. The federation site reads each registered town's
+public endpoints. Live towns use custom domains. A demo can use public `workers.dev` services when the register
+points to its town agent's signed `/.well-known/ap-town.json` descriptor. The site uses
+`global_fetch_strictly_public` for those requests. Check the signed descriptor against the town's directory entry
+before listing it. A listing gives the town no authority and adds no estate to neutral ground.
 
 ### B3 Rules
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 // check:federation — the register is fit to publish (spec 440): the towns are well-formed and reachable by a Worker
-// (custom domains), one tenant per estate and never a shared one, CVM levels only, the four KMS conditions each with a
+// (custom domains or public demo endpoints), one tenant per estate and never a shared one, CVM levels only, the four KMS conditions each with a
 // status, and one live town on the naming root chain. Pure: reads federation.yaml, fetches nothing.
 import { readFileSync } from 'node:fs';
 import { parseFederation, validateFederation } from '../apps/site/src/federation';
