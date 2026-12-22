@@ -1,9 +1,17 @@
 # ap-federation
 
+> **Private release candidate.** Use `pnpm install --frozen-lockfile --ignore-scripts`.
+> The developer kit declares an optional evaluation peer. Leave it uninstalled. This checkout
+> requires no private evaluator and excludes its CLI commands. Keep the candidate off public
+> registries and live networks pending release review and operator configuration.
+
+> The **[Agentic Primitives Foundation](GOVERNANCE.md)** stewards this project.
+> Original software is available under the [MIT License](LICENSE).
+> See [third-party notices](THIRD_PARTY_NOTICES.md), [contributing](CONTRIBUTING.md) [security](SECURITY.md) and [corrections](PUBLICATION.md).
+
 **Two AP towns interoperate — on protocols the field already speaks, over proof rather than trust.**
 
-Spec of record: Ring 0 `specs/439-ap-federation-cross-town-interoperation.md` (the substrate repository is private, so it is
-named here and not linked; the architecture notes in `docs/architecture/` carry what a reader needs from it). Generated from the Developer Kit's `product-repo` template (spec 399 §3.6, revision 2026-09-16.1)
+Spec of record: Ring 0 `specs/439-ap-federation-cross-town-interoperation.md` (see the local architecture notes in `docs/architecture/` for context). Generated from the Developer Kit's `product-repo` template (spec 399 §3.6, revision 2026-09-16.1)
 by `@agenticprimitives/create-app` 0.0.0-alpha.22. Ring 0 (`agenticprimitives`) keeps the packages, the
 contracts and the kit; this repository owns its runtime, its ops scripts, its live gates and its adapters
 (ADR-0063 §2).
@@ -63,7 +71,7 @@ available scope.
    (the estate's personal-agent SERVICE, the client at every company), `apps/pap-door` (a company door in front of a
    service, where `approved_by` comes only from a mandate signature).
 6. **The holder tooling and the live gates** — ceremonies that put an issuer on neutral ground and a member's
-   credentials in her own vault (`scripts/setup-*.mts`), and ten gates (`live-gates.json`) the nightly runs.
+   credentials in her own vault (`scripts/setup-*.mts`), and eleven gates (`live-gates.json`) the nightly runs.
 7. **Protocol adapters**, one per target family, each depending inward: NANDA (projection only).
 
 It does **not** own a new authority model, a bridge in the authority path, a trust score, private data on
@@ -104,12 +112,16 @@ Settings relaxed for testing are listed, with their production values, in
 | `scripts/` | the live gates (`gate-*.mts`), the ceremonies (`setup-predicate-issuer.mts`, `setup-predicate-holder-vault.mts`, `setup-member-holder.mts`, `publish-issuer-facet.mts`, `bind-client-key.mts`), `check-federation.mts`, `fetch-openac-keys.sh` |
 | `docs/architecture/` | start at its `README.md`: the primer, one crossing step by step, multi-estate and multi-town, operating, the ledger of decisions and findings, the naming documents |
 | `docs/runbooks/` | `project-an-estate.md`, `kms-tenant-for-an-estate.md`, `before-real-users.md` |
-| `live-gates.json` | the ten live gates the nightly runs through `ap test --live-gates` |
+| `live-gates.json` | the eleven checks run nightly through `pnpm live-gates` |
 | `agentic.lock.json` | the coherent `@agenticprimitives/*` set, the rules-source digests, the doctor config |
 | `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/` | projected from the pinned rules source — regenerate with `ap doctor --rules --write`, never edit the managed block |
 | `DEPLOYER.md` | which repository deploys which Worker, and in which environment — one line per app |
 
 ## Commands
+
+The Worker checks run offline with Python 3.11+ (`python3` with standard-library `tomllib`).
+Use `pnpm check:workers` to verify the configuration before a release. See [DEPLOYER.md](DEPLOYER.md)
+for the operator checks required before connecting to a live environment.
 
 ```
 pnpm install
@@ -143,6 +155,13 @@ pnpm bind:client-key            # the estate's personal-agent service key bindin
 pnpm doctor:rules · pnpm upgrade:canary · pnpm upgrade:pin <v> · pnpm conform:a2a <url> · pnpm conform:mcp <url>
 ```
 
+The operator command `pnpm live-gates` runs the same local runner as the nightly workflow.
+It executes live operations. For offline validation use `node --test checks/live-gates.test.mjs`.
+The runner takes `HOME_URL` (HTTPS, default from the ledger), `FEDERATION_RPC_URL` and
+`HOPECHAIN_RPC_URL`. It records missing operator files as skipped, fails on errors and
+timeouts, and excludes child output from the JSON report. Run an individual gate directly
+for local troubleshooting or operator-specific settings.
+
 ## Rules that bind every change
 
 - Every `@agenticprimitives/*` dependency is an exact published version; the set is coherent (`lock-coherent`).
@@ -150,3 +169,13 @@ pnpm doctor:rules · pnpm upgrade:canary · pnpm upgrade:pin <v> · pnpm conform
   from the pinned source by digest (`rules-drift`). A product repo may not paraphrase a rule.
 - A shadow environment (`<env>-split`) is where this repo deploys during a parallel run; the live environment
   changes hands only at the announced cut (spec 399 §5.3). Worker names, DO bindings and migration tags never change.
+
+
+## Adapter names and compatibility
+
+The identity registry adapter (`apps/nanda-adapter`), personal agent client service (`apps/pap`)
+and relying service (`apps/pap-door`) are private workspace applications. NANDA and Personal
+Agent Protocol identify the integration targets. These names and paths convey no endorsement,
+certification, ownership of the protocol or rights to a provider’s logo. State the tested revision,
+environment and limitations with each interoperability claim. Keep historical PAP draft behavior
+separate from any assertions about the current specification.

@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-federation/pap",
   "version": "0.0.0",
   "private": true,
@@ -9,7 +11,7 @@
     "test": "vitest run",
     "dev": "wrangler dev",
     "deploy": "node ../../scripts/wrangler-deploy.mjs",
-    "deploy:faithnet": "wrangler deploy --env faithnet"
+    "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet"
   },
   "dependencies": {
     "@agenticprimitives/registry-kit": "0.0.0-alpha.31"

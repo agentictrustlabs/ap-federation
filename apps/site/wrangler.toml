@@ -17,7 +17,7 @@ fallthrough = true
 # read it, and MAA's signature over it is the whole point. Minted by scripts/mint-cvm-attestation.mts.
 [[rules]]
 type = "Text"
-globs = ["**/*.jwt"]
+globs = ["**/*.jwt", "**/dependency-licenses.txt"]
 fallthrough = true
 
 [vars]
