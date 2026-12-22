@@ -9,7 +9,7 @@
     "test": "vitest run",
     "dev": "wrangler dev",
     "deploy": "node ../../scripts/wrangler-deploy.mjs",
-    "deploy:faithnet": "wrangler deploy --env faithnet"
+    "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet"
   },
   "dependencies": {
     "yaml": "2.8.1",

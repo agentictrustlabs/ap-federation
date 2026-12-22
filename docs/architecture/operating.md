@@ -135,7 +135,7 @@ fetches everything else live, so a register change needs a redeploy and a town c
 | freshness | `pnpm gate:freshness` | every projecting estate is still provable: the scheduled projector answers, its refresh window is shorter than the shortest verifier window, and no estate is within three hours of being refused | nothing |
 | site | `pnpm gate:site` | the site answers from the towns' live surfaces, never a bare name | nothing |
 
-All ten are in `live-gates.json` for the nightly. On this machine set `NODE_OPTIONS=--dns-result-order=ipv4first`. A
+The nightly runs the eleven gates in `live-gates.json` via `pnpm live-gates`. On this machine set `NODE_OPTIONS=--dns-result-order=ipv4first`. A
 holder's gate runs as another member with `PREDICATE_HOLDER_VAULT_CREDS`, `PREDICATE_HOLDER_VAULT_URL`,
 `PREDICATE_HOLDER`, `PREDICATE_HOLDER_CHAIN_ID` (and `PAP_HOLDER_HOME`, `PAP_HOLDER`, `MEMBER_DUES_WIRE` for the
 payment). The door's nullifier window is five minutes for testing: two runs as one holder need that much apart.

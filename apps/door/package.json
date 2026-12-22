@@ -9,8 +9,8 @@
     "test": "vitest run",
     "dev": "wrangler dev",
     "deploy": "node ../../scripts/wrangler-deploy.mjs",
-    "deploy:faithnet": "wrangler deploy --env faithnet",
-    "deploy:impact-agent": "wrangler deploy --env impact-agent"
+    "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet",
+    "deploy:impact-agent": "node ../../scripts/wrangler-deploy.mjs --env impact-agent"
   },
   "dependencies": {
     "@agenticprimitives/admission": "0.0.0-alpha.24",

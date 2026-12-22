@@ -13,6 +13,8 @@
 //   GET /api/names?q=          the universal resolver (wave 1: over every live town's naming read API)
 //   GET /api/names/<name>      one name across every live town
 import federationYaml from '../../../federation.yaml';
+import LICENSES from '../assets/dependency-licenses.txt';
+import CONTAINER_LICENSE from '../assets/cloudflare/dependency-licenses.txt';
 // The CVM's attestation, bundled as text (apps/site/wrangler.toml [[rules]]). Evidence, never a secret.
 import ATTESTATION_JWT from '../assets/attestation.jwt';
 import { parseFederation, validateFederation, type Federation, type FederationTown } from './federation';
@@ -184,6 +186,10 @@ export default {
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
     const { fed, errors } = register();
     const p = url.pathname.replace(/\/+$/, '') || '/';
+
+    if (p === '/dependency-licenses.txt') {
+      return new Response(LICENSES + '\n' + CONTAINER_LICENSE, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' } });
+    }
 
     // THE ATTESTATION, served at the operator host. A dated statement, and it says so: MAA signs it for eight
     // hours while what it attests — the launch measurement — changes only when the VM image does. An expired

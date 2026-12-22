@@ -1,0 +1,23 @@
+# Source snapshots carry no release credentials or executable deployment workflows.
+/.github/workflows export-ignore
+.env export-ignore
+.env.local export-ignore
+.dev.vars export-ignore
+.dev.vars.* export-ignore
+.secrets.* export-ignore
+.env*.local export-ignore
+*.local.json export-ignore
+/.secrets export-ignore
+/apps/door/verifier/keys export-ignore
+/docs/architecture/decisions-and-findings.md export-ignore
+/docs/architecture/naming-landscape-crosswalk.md export-ignore
+/docs/architecture/naming-primer.md export-ignore
+/specs/443-standard-protocol-projections-pap-ucp-acp-tap.md export-ignore
+# Keep private tooling and operator state outside source archives.
+/.cursor export-ignore
+/.claude export-ignore
+/.claudeignore export-ignore
+/.codex export-ignore
+/.mcp.json export-ignore
+/apps/*/wrangler.toml export-ignore
+/apps/*/wrangler.jsonc export-ignore

@@ -16,6 +16,7 @@ COPY keys/1k_prepare_verifying.key keys/1k_show_verifying.key /keys/
 # A verifying key is the root of trust of the zero-knowledge check: the build fails unless each is the pinned one.
 COPY keys.sha256 /keys.sha256
 RUN cd /keys && sha256sum -c /keys.sha256
+COPY THIRD_PARTY_NOTICES.md ./
 COPY server.mjs ./
 ENV NODE_ENV=production PORT=8080 OPENAC_KEYS_DIR=/keys NODE_OPTIONS=--max-old-space-size=3072
 EXPOSE 8080

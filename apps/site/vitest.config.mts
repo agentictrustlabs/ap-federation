@@ -1,8 +1,14 @@
-// Lets a test import the Worker handler itself: federation.yaml and the attestation JWT are Text rules under wrangler.
+import { readFileSync } from 'node:fs';
+
+// Match the Worker's Text rules before Vite can turn a .txt file into an asset URL.
 export default {
   plugins: [{
     name: 'text-assets',
-    transform(code: string, id: string) { if (id.endsWith('.yaml') || id.endsWith('.jwt')) return { code: `export default ${JSON.stringify(code)};`, map: null }; return null; },
+    enforce: 'pre',
+    load(id: string) {
+      if (!/\.(yaml|jwt|txt)$/.test(id)) return null;
+      return 'export default ' + JSON.stringify(readFileSync(id, 'utf8')) + ';';
+    },
   }],
   test: { include: ['test/**/*.test.ts'] },
 };
