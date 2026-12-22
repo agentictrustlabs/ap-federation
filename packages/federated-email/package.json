@@ -1,0 +1,17 @@
+{
+  "name": "@ap-federation/federated-email",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Federation email service challenge and receipt handoff for spec 462",
+  "main": "src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.8"
+  }
+}
