@@ -97,3 +97,18 @@ the one chain we run. What F1 proves is CROSS-ESTATE. The id is chain-scoped by 
 (`keccak256("eip155:<chainId>:<governance>")`), so an estate on a second chain registers here unchanged and
 not a line of verifier code moves — but until a second chain exists, that is a design property and not a
 demonstration.
+
+## Worker change checks
+
+Use the package deploy scripts. Direct Wrangler commands bypass these checks. For a deployment to
+a different declared environment use `node ../../scripts/wrangler-deploy.mjs --env <id>` in the
+app directory after its normal build. A root build and `pnpm check:foundation` validate the template
+and every present app TOML with Python 3.11+. Deployment validates the selected environment and
+top-level defaults. Put all configuration in `wrangler.toml`. The wrapper refuses ad hoc variable,
+target and config overrides, including `--keep-vars`.
+
+The secret uploader checks the names in the entire `.secrets.<env>` file before writing. Use one
+`NAME=value` per line. A deploy with `--secrets-file` also accepts a JSON object of string values.
+Local checks cannot establish who holds a key. Before production, review existing remote bindings
+and CI secrets, remove stale demo settings, and verify the production authorities use fresh keys
+that have never belonged to the development roster. Check this again after deployment.
