@@ -95,6 +95,9 @@ PROFILE_RESOLVER = "0xc86d67D5ef2ed185e26a5f97f63e506CdA4e45C1"   # generation 4
 [env.faithnet]
 name = "ap-federation-door-faithnet"
 routes = [{ pattern = "door-faithnet.ap-federation.faithnet.io", custom_domain = true }]
+[[env.faithnet.services]]
+binding = "WORKLOAD_DIRECTORY"
+service = "demo-a2a-faithnet"
 [[env.faithnet.durable_objects.bindings]]
 name = "LEDGER"
 class_name = "DoorLedgerDO"

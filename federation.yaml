@@ -99,6 +99,7 @@ estates:
     homeRegistryAgent: "0x02F25dD9e85f9E81A73b78F0EaEa5Cd5189aDdc5"
 
   - id: faithnet
+    wimseTrustDomain: faithnet.io
     chainId: 34348
     homeChainId: 34348
     home: https://www.faithnet.me

@@ -17,7 +17,7 @@
 // chain → a door-client scope (service | person) → epoch → window → the signature in the account's own voice, classified by
 // Ring 0's `createClassifiedHashVerifier` (ERC-1271 for a contract; ECDSA for no code or a designator — an undeployed,
 // counterfactual Smart Agent is not answered, so it cannot bind a client key until it is deployed).
-import { verifySignedClientKeyBinding, decodeClientKeys, liveClientKeys, CLIENT_KEYS, agentProfileResolverAbi, type SignedClientKeyBindingV1 } from '@agenticprimitives/agent-profile';
+import { verifySignedClientKeyBinding, decodeClientKeys, liveClientKeys, CLIENT_KEYS, agentProfileResolverAbi } from '@agenticprimitives/agent-profile';
 import { classifyAccountCode } from '@agenticprimitives/types';
 import type { Address, Hex } from 'viem';
 import { createClassifiedHashVerifier } from '@agenticprimitives/chain-state-viem';
@@ -37,7 +37,7 @@ export interface ChainSide {
 }
 
 export function bindingVerifier(sideFor: (chainId: number) => ChainSide | null): BindingVerifier {
-  return async (signed: SignedClientKeyBindingV1, now: number) => {
+  return async (signed, now, purpose) => {
     const chainId = Number(signed?.chainId);
     const account = String(signed?.verifyingContract ?? '').toLowerCase() as Address;
     if (!Number.isSafeInteger(chainId) || !/^0x[0-9a-f]{40}$/.test(account)) return { ok: false, code: 'bad_shape' };
@@ -46,6 +46,8 @@ export function bindingVerifier(sideFor: (chainId: number) => ChainSide | null):
     let code: Hex | undefined;
     try { code = await side.pub.getCode({ address: account }); } catch { return { ok: false, code: 'account_unreadable' }; }
     const cls = classifyAccountCode(code);
+    // The workload binding is maintained by a Smart Agent with a live registry record and custody epoch (§5.2).
+    if (signed.binding?.scope === 'workload' && cls !== 'contract') return { ok: false, code: 'workload_account_required' };
     let epoch: number;
     if (cls === 'contract') {
       try { epoch = Number(await side.pub.readContract({ address: account, abi: CUSTODY_EPOCH_ABI, functionName: 'custodyEpoch' })); }
@@ -56,7 +58,12 @@ export function bindingVerifier(sideFor: (chainId: number) => ChainSide | null):
       catch { return { ok: false, code: 'record_unreadable' }; }
       const record = decodeClientKeys(raw);
       const live = record ? liveClientKeys(record, { currentCustodyEpoch: epoch, now }) : [];
-      if (!live.some((k) => k.thumbprint === signed.binding.jwkThumbprint && k.alg === signed.binding.alg && k.scope === signed.binding.scope)) return { ok: false, code: 'not_in_record', detail: 'the key is not a live row of the account\'s atl:clientKeys' };
+      // The registry permits one row per thumbprint. An attached proof supplements the already
+      // verified door-client row with an account-signed workload authorization under this epoch.
+      const listed = live.some(k => k.thumbprint === signed.binding.jwkThumbprint && k.alg === signed.binding.alg &&
+        (!purpose || (k.clientId === signed.binding.clientId && k.notAfter >= signed.binding.notAfter)) &&
+        (purpose === 'attached-workload' ? (k.scope === 'person' || k.scope === 'service') : k.scope === signed.binding.scope));
+      if (!listed) return { ok: false, code: 'not_in_record', detail: 'the key is not a live row of the account\'s atl:clientKeys' };
     } else {
       // EOA class (no code, or an EIP-7702 designator): no epoch, a short life.
       epoch = 0;
@@ -67,7 +74,7 @@ export function bindingVerifier(sideFor: (chainId: number) => ChainSide | null):
       // The account's own voice, classified by Ring 0 (spec 448 §0): a contract answers by ERC-1271; no code or an EIP-7702
       // designator by ECDSA over the digest, recovered here — its attached code is never asked.
       erc1271Verifier: createClassifiedHashVerifier(side.pub as never),
-      currentCustodyEpoch: epoch, now,
+      currentCustodyEpoch: epoch, now, ...(purpose ? { expectScope: 'workload' as const } : {}),
     });
     return v.ok ? { ok: true } : { ok: false, code: v.reason, ...(v.detail ? { detail: v.detail } : {}) };
   };

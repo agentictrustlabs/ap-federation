@@ -309,8 +309,8 @@ export default {
         await L('account.put', { account: { token: refresh, clientId, sub: prior.sub, account: d.account, scope, expiresAt: now + 30 * 86400 } satisfies AccountTokenRow });
         const s: SessionRow = { ...prior, account: d.account, jkt: dp.jkt, token: rid('tok'), scope, expiresAt: now + 3600 };
         await L('session.put', { session: s });
-        await receipt(env, L, { kind: 'door.sign-in', effect: 'ADMIT', signInKind: 'device', subjectDigest: await subjectDigest(env, `${clientId}|${prior.sub}`) });
-        return json({ access_token: s.token, token_type: 'DPoP', expires_in: 3600, refresh_token: refresh, refresh_token_expires_in: 30 * 86400, scope, session_id: sessionId, signed_in: true });
+        const receiptRef = await receipt(env, L, { kind: 'door.sign-in', effect: 'ADMIT', signInKind: 'device', subjectDigest: await subjectDigest(env, `${clientId}|${prior.sub}`) });
+        return json({ access_token: s.token, token_type: 'DPoP', expires_in: 3600, refresh_token: refresh, refresh_token_expires_in: 30 * 86400, scope, session_id: sessionId, signed_in: true, 'ap:receipt': receiptRef });
       }
       if (grant === 'refresh_token') {
         const at = (await L('account.get', { token: fm.get('refresh_token') ?? '' })).account as AccountTokenRow | null;

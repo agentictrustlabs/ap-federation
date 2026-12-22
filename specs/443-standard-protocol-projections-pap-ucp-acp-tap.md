@@ -199,3 +199,13 @@ See Ring 0 spec 442's reference section: `pairwiseHandle` (intent kept, construc
 pairwise-handle-bound presentation (the `standing` grade). This repository adds none of its own; the adapter
 posture — refuse where no mapping exists, record what was presented, decide under our own mandate — is 439 §5's
 NANDA adapter, applied again.
+
+## Faithnet workload transport evidence (spec 450)
+
+The Faithnet estate register declares its WIMSE trust domain, `faithnet.io`. The receiving door projects the registered governance account to one WIMSE-form identifier on its public health document. A visitor's identity continues to come from the signed client-key binding on its own chain.
+
+A client may send a WIT in `Workload-Identity-Token`. The client signs that header along with the request using RFC 9421. The door checks the issuer configured by the operator, the ES256 issuer signature and key ID, the expiry and ten-minute lifetime limit, the exact trust domain, chain and account, and the ES256 holder-key thumbprint against the verified HTTP signer. Any audience must include this door. The proof-only operation is `POST /federation/workload/verify`. This operation requires a contract account with a live workload-scoped key in its registry and a current custody epoch. The token must fit within the signed workload binding's validity window.
+
+Other protected operations authenticate the usual service or person binding and evaluate their ordinary admission evidence. To attach a WIT, the client includes a second account-signed workload binding with `clientKeyBindingHeader(serviceBinding, jwk, workloadBinding)`. Both bindings name the same account, holder, algorithm and client. The registry stores one row per holder key. Removing the door-client row or changing custody epoch invalidates the attached proof. The workload binding must expire within the registered door-client window.
+
+The operator activates the receiving profile with `WORKLOAD_ISSUER_URI` and `WORKLOAD_ISSUER_JWK` for a trusted identity service. The JWK is public, identifies its key with `kid` and contains no private key. An estate with no configured issuer refuses a WIT. The raw credential stays at the receiving door. The returned evidence omits the agent's custody epoch and assurance grade since those still require substrate observations. Faithnet issuance requires an approved workload signing role in its key service. [Pinned workload-credential draft](https://www.ietf.org/archive/id/draft-ietf-wimse-workload-creds-03.txt)

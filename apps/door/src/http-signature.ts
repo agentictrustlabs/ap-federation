@@ -48,7 +48,7 @@ export type SignatureRefusal =
   | 'HTTP_SIGNATURE_HEADER_UNCOVERED' | 'CLIENT_KEY_SUBJECT_MISMATCH' | `CLIENT_KEY_${string}` | `HTTP_SIGNATURE_${string}`;
 
 /** The binding's on-chain verdict, injected (`./client-key.ts` reads the chain; tests inject). */
-export type BindingVerifier = (signed: SignedClientKeyBindingV1, now: number) => Promise<{ ok: true } | { ok: false; code: string; detail?: string }>;
+export type BindingVerifier = (signed: SignedClientKeyBindingV1, now: number, purpose?: 'workload' | 'attached-workload') => Promise<{ ok: true } | { ok: false; code: string; detail?: string }>;
 
 export interface DoorSignatureInput {
   req: Request;
@@ -60,10 +60,10 @@ export interface DoorSignatureInput {
   now: number;
 }
 export type DoorSignatureVerdict =
-  | { ok: true; evidence: HttpSignatureEvidence; subject: string; binding: SignedClientKeyBindingV1 }
+  | { ok: true; evidence: HttpSignatureEvidence; subject: string; binding: SignedClientKeyBindingV1; workloadBinding?: SignedClientKeyBindingV1 }
   | { ok: false; code: SignatureRefusal; detail?: string };
 
-interface BindingEnvelope { binding: SignedClientKeyBindingV1; jwk: JsonWebKey }
+interface BindingEnvelope { binding: SignedClientKeyBindingV1; jwk: JsonWebKey; workloadBinding?: SignedClientKeyBindingV1 }
 
 function decodeEnvelope(v: string | null): BindingEnvelope | null {
   if (!v || v.length > 8192) return null;
@@ -100,7 +100,7 @@ export async function verifyDoorSignature(i: DoorSignatureInput): Promise<DoorSi
   const m = /^\s*[a-z*][a-z0-9_\-.*]*=\(([^)]*)\)/i.exec(h.get('signature-input') ?? '');
   if (m) covered = (m[1] ?? '').trim().split(/\s+/).map((c) => c.replace(/^"|"$/g, '').toLowerCase());
   const uncovered: string[] = [];
-  h.forEach((_v, name) => { const n = name.toLowerCase(); if (n.startsWith('x-ap-') && !covered.includes(n)) uncovered.push(n); });
+  h.forEach((_v, name) => { const n = name.toLowerCase(); if ((n.startsWith('x-ap-') || n === 'workload-identity-token') && !covered.includes(n)) uncovered.push(n); });
   if (uncovered.length) return { ok: false, code: 'HTTP_SIGNATURE_HEADER_UNCOVERED', detail: uncovered.sort().join(' ') };
 
   const url = new URL(i.req.url);
@@ -117,9 +117,28 @@ export async function verifyDoorSignature(i: DoorSignatureInput): Promise<DoorSi
   if (!v.ok) return { ok: false, code: v.reason, ...(v.detail ? { detail: v.detail } : {}) };
 
   // The binding, on the account's chain: who stands behind this key, now.
-  const bv = await i.verifyBinding(env.binding, i.now);
+  const hasToken = h.has('workload-identity-token');
+  const proofOnly = i.req.method === 'POST' && url.pathname.replace(/\/+$/, '') === '/federation/workload/verify';
+  const bv = await i.verifyBinding(env.binding, i.now, proofOnly ? 'workload' : undefined);
   if (!bv.ok) return { ok: false, code: `CLIENT_KEY_${bv.code.toUpperCase()}`, ...(bv.detail ? { detail: bv.detail } : {}) };
-  return { ok: true, evidence: v.evidence, subject: String(b.canonicalAgentId), binding: env.binding };
+
+  // On an ordinary route the door client still authenticates under its usual purpose. A WIT also
+  // needs the account's workload-scoped binding for this same holder key, inside the signed envelope.
+  let workloadBinding: SignedClientKeyBindingV1 | undefined;
+  if (hasToken || proofOnly) {
+    if (hasToken && !v.evidence.coveredComponents.includes('workload-identity-token')) return { ok: false, code: 'HTTP_SIGNATURE_HEADER_UNCOVERED' };
+    workloadBinding = proofOnly ? env.binding : env.workloadBinding;
+    const workload = workloadBinding?.binding;
+    if (!workloadBinding || !workload || workload.scope !== 'workload' || workload.jwkThumbprint !== b.jwkThumbprint ||
+        workload.alg !== b.alg || workload.clientId !== b.clientId || !sameAgent(workload.canonicalAgentId, b.canonicalAgentId) ||
+        workloadBinding.chainId !== env.binding.chainId || typeof workloadBinding.verifyingContract !== 'string' ||
+        workloadBinding.verifyingContract.toLowerCase() !== env.binding.verifyingContract.toLowerCase()) return { ok: false, code: 'CLIENT_KEY_WORKLOAD_BINDING_MISMATCH' };
+    if (!proofOnly) {
+      const confirmed = await i.verifyBinding(workloadBinding, i.now, 'attached-workload');
+      if (!confirmed.ok) return { ok: false, code: `CLIENT_KEY_${confirmed.code.toUpperCase()}` };
+    }
+  }
+  return { ok: true, evidence: v.evidence, subject: String(b.canonicalAgentId), binding: env.binding, ...(workloadBinding ? { workloadBinding } : {}) };
 }
 
 /** The ledger DO's atomic replay store as the nonce store Ring 0 asks for (namespace per key; the row expires with the signature). */
