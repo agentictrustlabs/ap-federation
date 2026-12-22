@@ -9,6 +9,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('the site page is served under a CSP (audit P10-federation-7)', () => {
   it('blocks every script but the page\'s own, by hash; no framing, no plugins, fetches to itself only', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ towns: [] }));
     const r = await worker.fetch(new Request('https://ap-federation.example/'), {} as never);
     expect(r.headers.get('content-type')).toMatch(/^text\/html/);
     expect(r.headers.get('cache-control')?.split(/,\s*/)).toContain('no-transform');

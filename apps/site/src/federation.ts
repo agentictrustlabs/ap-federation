@@ -175,7 +175,7 @@ export function parseFederation(text: string): Federation {
 const HEX40 = /^0x[0-9a-fA-F]{40}$/;
 const isUrl = (s: unknown): s is string => typeof s === 'string' && /^https:\/\/[^/\s]+/.test(s);
 /** The site routes demo probes through the public network. Live towns and doors use custom domains. */
-const isWorkersDev = (s: string) => /\.workers\.dev(\/|$)/.test(s);
+const isWorkersDev = (s: string) => URL.canParse(s) && new URL(s).hostname.replace(/\.$/, '').endsWith('.workers.dev');
 
 /** Every reason the register is not fit to publish, in words. Empty = fit. */
 export function validateFederation(f: Federation): string[] {

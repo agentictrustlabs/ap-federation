@@ -71,7 +71,7 @@ describe('the register', () => {
 
   it('requires custom domains for live towns', () => {
     const fed = parseFederation(text);
-    fed.towns[0]!.naming = 'https://x.richardpedersen3.workers.dev';
+    fed.towns[0]!.naming = 'https://x.example.WORKERS.dev:443';
     expect(validateFederation(fed).some((e) => e.includes('workers.dev'))).toBe(true);
   });
 
