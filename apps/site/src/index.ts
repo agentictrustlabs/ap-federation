@@ -13,6 +13,8 @@
 //   GET /api/names?q=          the universal resolver (wave 1: over every live town's naming read API)
 //   GET /api/names/<name>      one name across every live town
 import federationYaml from '../../../federation.yaml';
+import LICENSES from '../assets/dependency-licenses.txt';
+import CONTAINER_LICENSE from '../assets/cloudflare/dependency-licenses.txt';
 // The CVM's attestation, bundled as text (apps/site/wrangler.toml [[rules]]). Evidence, never a secret.
 import ATTESTATION_JWT from '../assets/attestation.jwt';
 import { parseFederation, validateFederation, type Federation, type FederationTown } from './federation';
@@ -97,6 +99,12 @@ async function directoryTowns(env: Env, fed: Federation): Promise<{ towns: Array
   };
 }
 
+function publicHome(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (url.protocol === 'https:' && !url.username && !url.password) return value;
+}
+
 async function townView(t: FederationTown) {
   if (t.status === 'retired') return { ...t, probed: false, reason: 'retired: not probed' };
   const [health, town, naming, services] = await Promise.all([
@@ -106,7 +114,7 @@ async function townView(t: FederationTown) {
     // The town agent probes every service live before answering; give it longer than the rest.
     t.agent ? probe(`${t.agent}/api/services`, 25_000) : null,
   ]);
-  const townBody = obj(town?.body);
+  const townBody = town?.ok ? obj(town.body) : null;
   const namingBody = obj(naming?.body);
   const svc = Array.isArray(services?.body) ? (services!.body as Record<string, unknown>[]) : [];
   return {
@@ -115,7 +123,11 @@ async function townView(t: FederationTown) {
     agentHealth: health ? { ok: health.ok, status: health.status, ms: health.ms, error: health.error } : null,
     declaredStatus: townBody?.status ?? null,
     chain: townBody?.chain ?? null,
-    estates: Array.isArray(townBody?.estates) ? townBody!.estates : [],
+    estates: Array.isArray(townBody?.estates) ? townBody.estates.flatMap((entry) => {
+      const estate = obj(entry);
+      return estate && typeof estate.id === 'string' && estate.id
+        ? [{ ...estate, home: publicHome(estate.home) }] : [];
+    }) : [],
     services: svc.map((s) => ({ id: s.id, kind: s.kind, hosts: s.hosts, agentName: s.agentName, estates: s.estates, signals: s.signals, description: s.description })),
     servicesError: services && !services.ok ? (services.error ?? `HTTP ${services.status}`) : undefined,
     names: namingBody
@@ -184,6 +196,10 @@ export default {
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
     const { fed, errors } = register();
     const p = url.pathname.replace(/\/+$/, '') || '/';
+
+    if (p === '/dependency-licenses.txt') {
+      return new Response(LICENSES + '\n' + CONTAINER_LICENSE, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' } });
+    }
 
     // THE ATTESTATION, served at the operator host. A dated statement, and it says so: MAA signs it for eight
     // hours while what it attests — the launch measurement — changes only when the VM image does. An expired
@@ -291,22 +307,46 @@ export default {
       const listedTowns = (await directoryTowns(env, fed)).towns;
       const all: Federation = { ...fed, towns: [...fed.towns, ...listedTowns] };
       const live = all.towns.filter((t) => t.status !== 'retired');
-      const estateHomes: Record<string, string> = {};
+      const townEstateHomes: Record<string, Record<string, string>> = Object.create(null);
       const root = rootTown(fed);
       const [towns, townEstates, naming, kms, doors] = await Promise.all([
         Promise.all(live.map(async (t) => [t.id, t.agent ? (await probe(`${t.agent}/api/health`)).ok : null] as const)),
         Promise.all(live.map(async (t) => {
-          const r = t.agent ? await probe(`${t.agent}/api/town`) : null; const all = obj(r?.body)?.estates;
-          // A stopped estate (its town turned it off) is not drawn: the picture shows what runs.
-          const es = Array.isArray(all) ? all.filter((e) => obj(e)?.status !== 'stopped') : null;
-          if (es) for (const e of es) { const o = obj(e); if (o?.id && typeof o.home === 'string') estateHomes[String(o.id)] = o.home; }
-          return [t.id, es ? es.map((e) => String(obj(e)?.id ?? '')).filter(Boolean) : null] as const;
+          const r = t.agent ? await probe(`${t.agent}/api/town`) : null;
+          const estates = r?.ok ? obj(r.body)?.estates : null;
+          if (!Array.isArray(estates)) return [t.id, null] as const;
+          const ids = new Set<string>();
+          const homes: Record<string, string> = Object.create(null);
+          for (const entry of estates) {
+            const e = obj(entry);
+            if (!e || e.status === 'stopped' || typeof e.id !== 'string' || !e.id || ids.has(e.id)) continue;
+            ids.add(e.id);
+            const home = publicHome(e.home);
+            if (home) homes[e.id] = home;
+          }
+          townEstateHomes[t.id] = homes;
+          return [t.id, [...ids]] as const;
         })),
         root?.naming ? probe(`${root.naming}/api/health`) : null,
         probe(fed.kms.probe),
         Promise.all(fed.doors.map(async (d) => [d.estate, (await probe(`${d.url}/health`)).ok] as const)),
       ]);
-      const signals = { towns: Object.fromEntries(towns), townEstates: Object.fromEntries(townEstates.filter((x): x is readonly [string, string[]] => x[1] !== null)), estateHomes, naming: naming ? naming.ok : null, kms: kms.ok, doors: Object.fromEntries(doors) };
+      // Preserve the original flat API only for unambiguous ids. The scene always looks up Homes by town.
+      const estateHomes: Record<string, string> = Object.create(null);
+      const seen = new Set<string>();
+      for (const [town, ids] of townEstates) {
+        for (const id of ids ?? []) {
+          const home = townEstateHomes[town]?.[id];
+          if (seen.has(id)) delete estateHomes[id];
+          else if (home) estateHomes[id] = home;
+          seen.add(id);
+        }
+      }
+      const signals = {
+        towns: Object.fromEntries(towns),
+        townEstates: Object.fromEntries(townEstates.filter((x): x is readonly [string, string[]] => x[1] !== null)),
+        townEstateHomes, estateHomes, naming: naming ? naming.ok : null, kms: kms.ok, doors: Object.fromEntries(doors),
+      };
       const scene = groundScene(all, signals, env.PUBLIC_ORIGIN ?? url.origin);
       if (p === '/api/scene') return json({ scene, signals, at: new Date().toISOString() }, 200, 30);
       return new Response(sceneSvg(scene), { headers: { ...CORS, 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=30', 'content-security-policy': SVG_CSP } });
@@ -330,6 +370,12 @@ export default {
     if (p === '/api/health') return json({ ok: true, service: 'ap-federation-site', federation: fed.federation, towns: fed.towns.length, registerErrors: errors.length }, 200, 5);
     if (p.startsWith('/api/')) return json({ error: 'not_found' }, 404);
     const html = page(fed, errors, env.PUBLIC_ORIGIN ?? url.origin, (await directoryTowns(env, fed)).towns.length);
-    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=60', 'content-security-policy': await htmlCsp(html) } });
+    // Keep the response identical to the page we hashed. In particular, Cloudflare's
+    // automatic Web Analytics beacon cannot run under this page's script policy.
+    return new Response(html, { headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'public, max-age=60, no-transform',
+      'content-security-policy': await htmlCsp(html),
+    } });
   },
 };

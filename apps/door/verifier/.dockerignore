@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!THIRD_PARTY_NOTICES.md
+!server.mjs
+!keys.sha256
+!keys/
+keys/*
+!keys/1k_prepare_verifying.key
+!keys/1k_show_verifying.key

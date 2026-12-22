@@ -69,10 +69,23 @@ describe('the register', () => {
     expect(validateFederation(both)).toEqual([]);
   });
 
-  it('refuses a workers.dev town surface (CF-1042)', () => {
+  it('requires custom domains for live towns', () => {
     const fed = parseFederation(text);
-    fed.towns[0]!.naming = 'https://x.richardpedersen3.workers.dev';
-    expect(validateFederation(fed).some((e) => e.includes('CF-1042'))).toBe(true);
+    fed.towns[0]!.naming = 'https://x.example.WORKERS.dev:443';
+    expect(validateFederation(fed).some((e) => e.includes('workers.dev'))).toBe(true);
+  });
+
+  it('reads a demo on workers.dev only with its own descriptor and public routing', () => {
+    const fed = parseFederation(text);
+    const agent = 'https://example-town.example.workers.dev';
+    const demo = { id: 'test-demo', status: 'demo' as const, chainId: 123456789, agent,
+      naming: 'https://example-names.example.workers.dev', manifest: agent + '/.well-known/ap-town.json' };
+    fed.towns.push(demo);
+    expect(validateFederation(fed)).toEqual([]);
+    const config = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+    expect(config).toMatch(/^compatibility_flags\s*=.*"global_fetch_strictly_public"/m);
+    demo.manifest = 'https://different.example/.well-known/ap-town.json';
+    expect(validateFederation(fed).some((e) => e.includes('workers.dev'))).toBe(true);
   });
 });
 
