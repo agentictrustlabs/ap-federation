@@ -46,18 +46,10 @@ jobs:
         run: |
           set -o pipefail
           node scripts/run-live-gates.mjs | tee live-gates-report.json
-      # Gates that need an operator's keys or credentials print `⊘ skipped:` and exit 0 when those files are absent
-      # (scripts/lib/skip-if-absent.mts). SKIPPED is its own status in the report, never a pass; this lists them by
-      # name so the green run still shows what it did not run. A gate whose files ARE present and fails stays red.
-      - name: summary (passed, failed, skipped by name)
+      # F1 may run its public checks only. List it separately from full passes and whole skips.
+      - name: summary (passed, failed, skipped and partial)
         if: always()
-        run: |
-          node -e '
-            const r = JSON.parse(require("fs").readFileSync("live-gates-report.json","utf8")).result.results ?? [];
-            const by = (s) => r.filter((x) => (x.status ?? (x.ok ? "passed" : "failed")) === s).map((x) => x.id);
-            const out = ["## live gates", "", "passed: " + (by("passed").join(", ") || "none"), "", "failed: " + (by("failed").concat(by("timed out")).join(", ") || "none"), "", "SKIPPED-operator-only (not run, not passed): " + (by("skipped").join(", ") || "none"), "", "partly SKIPPED-operator-only (public checks ran): " + (r.filter((x) => x.status === "passed" && (x.tail ?? []).some((l) => /^SKIPPED-operator-only/.test(l))).map((x) => x.id + " (" + x.tail.find((l) => /^SKIPPED-operator-only/.test(l)).replace(/^SKIPPED-operator-only[^:]*: /, "") + ")").join("; ") || "none")].join("\n");
-            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, out + "\n"); console.log(out);
-          '
+        run: node scripts/run-live-gates.mjs --summary < live-gates-report.json
       - name: A2A conformance of the deployment
         if: env.A2A_URL != ''
         env:

@@ -154,8 +154,10 @@ pnpm doctor:rules · pnpm upgrade:canary · pnpm upgrade:pin <v> · pnpm conform
 The operator command `pnpm live-gates` runs the same local runner as the nightly workflow.
 It executes live operations. For offline validation use `node --test checks/live-gates.test.mjs`.
 The runner takes `HOME_URL` (HTTPS, default from the ledger), `FEDERATION_RPC_URL` and
-`HOPECHAIN_RPC_URL`. It records missing operator files as skipped, fails on errors and
-timeouts, and excludes child output from the JSON report. Run an individual gate directly
+`HOPECHAIN_RPC_URL`. Missing operator inputs mark a gate as
+`skipped` or, for F1 when its public checks ran, `partial`. Both have `ok: false` in the gate
+report. The nightly job tolerates these coverage gaps and fails on errors and timeouts.
+Child output stays out of the report and summary. Run an individual gate directly
 for local troubleshooting or operator-specific settings.
 
 ## Rules that bind every change
