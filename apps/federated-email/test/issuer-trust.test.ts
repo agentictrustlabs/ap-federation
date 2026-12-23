@@ -5,7 +5,7 @@ import {expect,it} from 'vitest';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import {zeroAddress,zeroHash,keccak256,toBytes,type Hex} from 'viem';
 import {emailResources} from '../src/email-resources.js';
-import {createIssuerTrust,type Core,type Pins,type Client,type GrantStatus} from '../src/issuer-trust.js';
+import {createIssuerTrust,RecentEndorsements,type Core,type Pins,type Client,type GrantStatus} from '../src/issuer-trust.js';
 import type {Services} from '../src/worker.js';
 
 import {checkpoint,profile} from '../src/commons-qbft.js';
@@ -163,6 +163,41 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
       expect(result.freshUntil).toBe(at+20);
       expect(result.leafDigest).toBe(credentialDigestOf(granted));
     }
+  }
+  if(qbft){
+    let rechecks=0,issued=0,t=at;
+    const source:GrantStatus={
+      async read(q){issued++;return status.read(q);},
+      async recheck(pair){
+        rechecks++;
+        expect(pair.map(r=>r.record.query.at)).toEqual([at,at]);
+        expect(pair.map(r=>r.record.status)).toEqual(['valid','valid']);
+        return mode!=='changed';
+      },
+    };
+    const live=createIssuerTrust(configured,core,source,{...options(client),commons,now:()=>t,recent:new RecentEndorsements()});
+    const resolve=()=>live.resolveProtectedRole('EmailVerified',{...query,now:t});
+    mode='active';observations=0;
+    const original=await resolve();
+    expect(original).toMatchObject({decision:'match',freshUntil:at+20});
+    t=at+1;
+    reads={};observations=0;
+    expect(await resolve()).toMatchObject({decision:'match',checkedAt:t,freshUntil:at+20});
+    expect(reads).toMatchObject({getAttestation:2,isValidSignature:4,isCustodian:2});
+    expect(observations).toBe(2);
+    expect([issued,rechecks]).toEqual([2,1]);
+    mode='signature';
+    expect((await resolve()).decision).not.toBe('match');
+    mode='advanced';observations=0;
+    expect((await resolve()).decision).not.toBe('match');
+    mode='changed';observations=0;
+    const fresh=source.read;
+    source.read=async q=>{mode='suspended';return fresh(q);};
+    expect((await resolve()).decision).not.toBe('match');
+    expect(issued).toBeGreaterThan(2);
+    mode='unavailable';t=at+20;
+    source.read=async()=>null;
+    expect((await resolve()).decision).toBe('indeterminate');
   }
   expect(mismatched).toBe(false);
 });
