@@ -27,8 +27,8 @@ export interface Services {
   EMAIL_ISSUER:string;
   AUTHORITY:{
     redeem(proof:string,action:Action):Promise<EmailRequest|null>;
-    current(request:EmailRequest,action:Action,profile:IssuerProfile):Promise<boolean>;
-    mailbox(request:EmailRequest):Promise<{request:string;mailboxVersion:string;address:string}>;
+    current(request:EmailRequest,action:Action,profile:IssuerProfile,proof:string):Promise<boolean>;
+    mailbox(request:EmailRequest,proof:string):Promise<{request:string;mailboxVersion:string;address:string}>;
   };
   TRUST:Pick<IssuerCore,'resolveProtectedRole'|'checkIssuanceProfile'>;
   ISSUER_VAULT:IssuerVault & {createCredentialStatusHistory(origin:SlotOrigin):Promise<object>};
@@ -95,36 +95,41 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
   const pins=operatorPins(env);
   const {profile,receipt}=pins;
   const challenges=new MailboxChallenges(storage);
-  const binding=createEmailIssuerBinding<string>({
-    now,challenges,profiles:{EmailVerified:profile},emailReceipt:receipt,
-    custody:custodyFor(env,pins,now),vaults:{EmailVerified:env.ISSUER_VAULT},
-    core:{
-      credentialDigestOf, issueVcJwt, parseIssuerDidWeb, bitstringStatusEntries,
-      checkIssuanceProfile:(...args)=>env.TRUST.checkIssuanceProfile(...args),
-      resolveProtectedRole:(...args)=>env.TRUST.resolveProtectedRole(...args),
-      createCredentialStatusHistory:origin=>env.ISSUER_VAULT.createCredentialStatusHistory(origin),
-    },
-    async authorize(proof,action) {
-      ensure(typeof proof==='string' && proof.length>0 && proof.length<=16_384 && !/\s/.test(proof));
-      const request=await env.AUTHORITY.redeem(proof,action);
-      if (!request) return null;
-      ensure(Object.keys(request).sort().join(' ')==='audience estate holder limits mailboxVersion origin request subject validUntil' &&
-        Object.keys(request.limits).sort().join(' ')==='destination holder source' &&
-        new Set([request.request,request.mailboxVersion,request.holder]).size===3);
-      return request;
-    },
-    current:(request,action,p)=>'mailboxVersion' in request
-      ? env.AUTHORITY.current(request,action,p) : Promise.resolve(false),
-    async sendCode(version,code,request) {
-      const recipient=await env.AUTHORITY.mailbox(request);
-      ensure(request.request===recipient.request && recipient.mailboxVersion===version &&
-        version===request.mailboxVersion && request.validUntil>now() && mailbox(recipient.address) &&
-        /^[0-9]{8}$/.test(code));
-      await env.MAIL.send({
-        from:pins.from,to:recipient.address,subject:'Your email verification code',
-        text:'Enter '+code+' in Home to verify your email. It expires in five minutes. If you did not request this, ignore this email.',
-      });
-    },
-  });
-  return binding;
+  // Never share a holder proof between concurrent or retried requests.
+  const forRequest=()=>{
+    let redeemed='';
+    return createEmailIssuerBinding<string>({
+      now,challenges,profiles:{EmailVerified:profile},emailReceipt:receipt,
+      custody:custodyFor(env,pins,now),vaults:{EmailVerified:env.ISSUER_VAULT},
+      core:{
+        credentialDigestOf, issueVcJwt, parseIssuerDidWeb, bitstringStatusEntries,
+        checkIssuanceProfile:(...args)=>env.TRUST.checkIssuanceProfile(...args),
+        resolveProtectedRole:(...args)=>env.TRUST.resolveProtectedRole(...args),
+        createCredentialStatusHistory:origin=>env.ISSUER_VAULT.createCredentialStatusHistory(origin),
+      },
+      async authorize(proof,action) {
+        ensure(typeof proof==='string' && proof.length>0 && proof.length<=16_384 && !/\s/.test(proof));
+        const request=await env.AUTHORITY.redeem(proof,action);
+        if (!request) return null;
+        ensure(Object.keys(request).sort().join(' ')==='audience estate holder limits mailboxVersion origin request subject validUntil' &&
+          Object.keys(request.limits).sort().join(' ')==='destination holder source' &&
+          new Set([request.request,request.mailboxVersion,request.holder]).size===3);
+        redeemed=proof;
+        return request;
+      },
+      current:(request,action,p)=>'mailboxVersion' in request
+        ? env.AUTHORITY.current(request,action,p,redeemed) : Promise.resolve(false),
+      async sendCode(version,code,request) {
+        const recipient=await env.AUTHORITY.mailbox(request,redeemed);
+        ensure(request.request===recipient.request && recipient.mailboxVersion===version &&
+          version===request.mailboxVersion && request.validUntil>now() && mailbox(recipient.address) &&
+          /^[0-9]{8}$/.test(code));
+        await env.MAIL.send({
+          from:pins.from,to:recipient.address,subject:'Your email verification code',
+          text:'Enter '+code+' in Home to verify your email. It expires in five minutes. If you did not request this, ignore this email.',
+        });
+      },
+    });
+  };
+  return {fetch:(request:Request)=>forRequest().fetch(request)};
 }

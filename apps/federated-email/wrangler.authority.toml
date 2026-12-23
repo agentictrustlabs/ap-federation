@@ -1,0 +1,26 @@
+name = "ap-federation-connect-authority"
+main = "src/authority-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+# No default holder or key. Pin HOLDER_APPROVAL to one independently
+# authorized estate, custodian verification key and email issuer profile.
+[env.split]
+name = "ap-federation-connect-authority-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[env.split.durable_objects.bindings]]
+name = "PROOFS"
+class_name = "ProofLedger"
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProofLedger"]
+
+[[env.split.services]]
+binding = "HOLDER_RELEASE"
+service = "ap-estate-email-holder-release-split"
