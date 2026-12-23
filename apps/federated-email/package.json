@@ -12,12 +12,12 @@
     "@agenticprimitives/key-custody": "1.0.0-alpha.50",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.49",
     "@ap-federation/federated-email": "workspace:*",
+    "jose": "6.3.1",
     "viem": "2.52.2"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260605.1",
     "@types/node": "^22.10.0",
-    "jose": "6.3.1",
     "typescript": "^5.7.3",
     "vitest": "^4.1.8",
     "wrangler": "4.93.0",

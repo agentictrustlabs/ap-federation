@@ -42,3 +42,23 @@ pnpm --filter @ap-federation/email-receipt run deploy --env split --dry-run
 The independent [catalog](https://email.agenticprimitives.net/.well-known/ap-email-resources.json) publishes the versioned definition, subject schema, policy and term mappings. Resolve each URI and verify its canonical digest against the independently approved grant before installation. Treat any change to the v1 data as a new version. The descriptor supplies no trust root or issuance rights.
 
 Deploy from `resources/` using `node ../../../scripts/wrangler-deploy.mjs --env split` after checking the configuration digest and tests. Attach only the dedicated catalog origin, with no DNS overrides. This read-only Worker has no credentials or service bindings. The issuer and its receipt verifier stay private.
+
+### Private holder verification
+
+Install `wrangler.authority.toml` as the issuer's private AUTHORITY binding. Set
+`HOLDER_APPROVAL` from independently approved release data. Include
+`origin`, `estate`, `chainId`, the Connect address as `audience`, the issuer
+CAIP-10 as `issuer`, the canonical issuer profile digest as `profileDigest`,
+and the estate holder custodian's `kid` and P-256 `publicKeyJwk`.
+Bind HOLDER_RELEASE to that estate's private consent and mailbox resolver.
+Use one instance per pinned estate and issuer. Bind no public routes.
+
+The signed compact ES256 JWT uses type `ap-email-holder+jwt`. Its claims are
+`iss` (canonical Home origin), `aud` (issuer CAIP-10), `sub` (holder CAIP-10),
+`jti` (request nonce), `iat` and `exp` (Unix seconds), and `request` (the exact
+Home HolderProofRequest). The signed request supplies the precise expiry in
+milliseconds, at most 30 seconds from issue. The issuer independently rebuilds
+the intent, checks the signature and active consent, and serializes redemption
+by nonce. Resuming, reading an offer and reading a receipt each need a new proof.
+Only an authorized send may resolve the immutable destination. The challenge code
+and address must never enter the ledger, release manifest or service logs.
