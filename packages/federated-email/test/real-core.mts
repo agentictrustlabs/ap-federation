@@ -120,8 +120,10 @@ export async function coreFixture(coreRoot:string,studioRoot:string) {
         if(vault.state.status===(purpose==='suspension'?'suspended':'revoked'))
           vc.setStatusBit(bits,(row as {slots:{index:number}[]}).slots[0]!.index,true);
       }
+      // Publish within the same whole-second window as the signed revision.
+      const second=Math.floor(f.state.time/1000)*1000;
       const value=vc.buildStatusListCredential({issuerDid:p.did,listId:url,purpose,
-        validFrom:new Date(f.state.time-1000).toISOString(),validUntil:new Date(f.state.time+60_000).toISOString(),
+        validFrom:new Date(second-1000).toISOString(),validUntil:new Date(second+60_000).toISOString(),
         encodedList:await vc.encodeStatusList(bits)});
       const grant={audience:'test-list',evidenceToken:'test-only'};
       return vc.issueVcJwt(value,{facet:facet(p),signer:{alg:'ES256',sign:(bytes:Uint8Array)=>
