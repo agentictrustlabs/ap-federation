@@ -77,6 +77,9 @@ function project(kind:Kind,query:TrustQuery,value:unknown) {
     return ok({...base,recognized:value.recognized,context:{...context,'ap:policy':policy,'ap:freshUntil':fresh}});
   }
   const path=ctx['ap:path'], root=ctx['ap:root'];
+  // Public callers may omit the AP locator. A successful response still
+  // carries a pointer which must exactly match the first verified link.
+  const locator=query.context?.locator ?? (value.authorized===true && token(ctx.locator) ? ctx.locator : undefined);
   if (!['accredited','not_accredited','indeterminate'].includes(decision) || value.authorized!==(decision==='accredited') ||
       !Array.isArray(path) || path.length>32 ||
       !path.every(link=>record(link) && hash(link.uid) && hash(link.digest) && Number.isSafeInteger(link.chainId) &&
@@ -84,8 +87,8 @@ function project(kind:Kind,query:TrustQuery,value:unknown) {
       (root!==undefined && (!record(root) || !hash(root.digest) || !token(root.issuer))) ||
       (value.authorized && (query.action!=='attest' || reason!==undefined || !record(root) ||
         String(root.digest).toLowerCase()!==query.authority_id.toLowerCase() || !path.length ||
-        query.context?.locator?.toLowerCase()!=='eip155:'+path[0].chainId+':'+path[0].uid.toLowerCase()))) return unavailable();
-  return ok({...base,authorized:value.authorized,context:{...query.context,...context,'ap:path':path,'ap:root':root}});
+        locator?.toLowerCase()!=='eip155:'+path[0].chainId+':'+path[0].uid.toLowerCase()))) return unavailable();
+  return ok({...base,authorized:value.authorized,context:{...query.context,locator,...context,'ap:path':path,'ap:root':root}});
 }
 
 /** Door route. The resolver is always a private Worker binding. No URL,
@@ -110,7 +113,14 @@ export function createTrqpBinding<Authorization,Recognition>(
     answerTrqp(query:TrustQuery,deps:Authorization):Promise<unknown>;
     answerTrqpRecognition(query:TrustQuery,trust:Recognition|null,now:number):unknown;
   },
-  readers:{ authorization():Promise<Authorization>; recognition():Promise<Recognition|null>; now?:()=>number },
+  readers:{
+    authorization():Promise<Authorization>;
+    recognition():Promise<Recognition|null>;
+    now?:()=>number;
+    /** An exact-tuple hint from a pinned local projection. Do not dereference
+     * the input or discover a root, policy, URL or chain from this index. */
+    locate?(tuple:Omit<TrustQuery,'context'>):Promise<string|null>;
+  },
 ):TrqpBinding {
   return {
     async fetch(req) {
@@ -120,6 +130,16 @@ export function createTrqpBinding<Authorization,Recognition>(
       let query:TrustQuery;
       try { query=await parse(req,kind); } catch { return ok({error:'invalid_query'},400); }
       try {
+        if (kind==='authorization' && readers.locate && query.action==='attest' &&
+            hash(query.authority_id) && query.context?.locator===undefined) {
+          const {entity_id,authority_id,action,resource}=query;
+          const locator=await readers.locate({entity_id,authority_id,action,resource});
+          if (locator!==null) {
+            const parts=typeof locator==='string' && /^eip155:([1-9][0-9]{0,15}):0x[0-9a-f]{64}$/i.exec(locator);
+            if (!parts || !Number.isSafeInteger(Number(parts[1]))) return unavailable();
+            query={...query,context:{...query.context,locator}};
+          }
+        }
         const result=kind==='authorization' ? await core.answerTrqp(query,await readers.authorization()) :
           core.answerTrqpRecognition(query,await readers.recognition(),readers.now?.() ?? Math.floor(Date.now()/1000));
         return project(kind,query,result);

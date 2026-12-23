@@ -32,3 +32,14 @@ pnpm --filter @ap-federation/door test
 pnpm exec tsx packages/federated-email/test/acceptance.mts
 pnpm exec tsx apps/door/test/trqp-acceptance.mts
 ```
+
+### Four-field authorization queries
+
+Clients can send just the TRQP entity, authority, action and resource. Configure
+the private reader’s optional `locate` function to obtain one public accreditation
+pointer from a local directory projection keyed by those four values. Return
+`null` if no record exists and throw if the index is unavailable or ambiguous.
+Treat every value as an identifier. Never fetch a caller’s URL. Core verifies
+the same live chain, root, scope and status for a supplied or discovered pointer.
+An explicit locator always takes precedence. The verified response includes it
+for independent resolution. Recognition uses its own local policy.
