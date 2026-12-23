@@ -1,0 +1,41 @@
+name = "ap-federation-email-vault"
+main = "dist/worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[build]
+command = "node bundle.mjs"
+
+[env.split]
+name = "ap-federation-email-vault-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[env.split.durable_objects.bindings]]
+name = "RECORDS"
+class_name = "IssuerRecords"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["IssuerRecords"]
+
+[[env.split.services]]
+binding = "TRUST"
+service = "ap-federation-issuer-trust-split"
+
+[[env.split.services]]
+binding = "VAULT_KEYS"
+service = "ap-federation-vault-keys-split"
+
+[[env.split.services]]
+binding = "CONFIRMED"
+service = "ap-federation-email-split"
+entrypoint = "VerifiedChallenge"
+
+[[env.split.services]]
+binding = "PUBLISHED"
+service = "ap-federation-email-publication-split"

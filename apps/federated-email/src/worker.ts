@@ -10,6 +10,8 @@ import {
   type IssuerVault, type IssuerCore, type TemporarySql,
 } from '@ap-federation/federated-email';
 
+import type {ChallengeRelease} from './challenge-release.js';
+
 type Custody = EmailIssuerConfig<string>['custody'];
 type Akcs = {baseUrl:string;tenantId:string;keyId:string};
 type KeyRequest = Akcs & {issuer:string;purpose:'ES256_ISSUE_SHA256'};
@@ -27,6 +29,7 @@ export interface Services {
   EMAIL_ISSUER:string;
   AUTHORITY:{
     redeem(proof:string,action:Action):Promise<EmailRequest|null>;
+    confirmedUntil?(request:EmailRequest,action:Action,profile:IssuerProfile,proof:string):Promise<number>;
     current(request:EmailRequest,action:Action,profile:IssuerProfile,proof:string):Promise<boolean>;
     mailbox(request:EmailRequest,proof:string):Promise<{request:string;mailboxVersion:string;address:string}>;
   };
@@ -91,16 +94,29 @@ function custodyFor(env:Services,pins:EmailPins,now:()=>number):Custody {
   };
 }
 
-export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=Date.now) {
+export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=Date.now,release?:ChallengeRelease) {
   const pins=operatorPins(env);
   const {profile,receipt}=pins;
   const challenges=new MailboxChallenges(storage);
   // Never share a holder proof between concurrent or retried requests.
   const forRequest=()=>{
     let redeemed='';
-    return createEmailIssuerBinding<string>({
+    let holder:{action:Action;request:EmailRequest}|undefined;
+    let clear:(()=>void)|undefined;
+    const store=env.ISSUER_VAULT;
+    const vault:IssuerVault={
+      read:key=>store.read(key),enroll:(...args)=>store.enroll(...args),status:key=>store.status(key),
+      async reserve(key,r) {
+        // The issuer reaches this call only after MailboxChallenges.consume
+        // committed the verified OTP, including the authorized resume path.
+        ensure(holder&&!clear);
+        clear=release?.enter(r,{...holder,proof:redeemed,profile});
+        return store.reserve(key,r);
+      },
+    };
+    const api=createEmailIssuerBinding<string>({
       now,challenges,profiles:{EmailVerified:profile},emailReceipt:receipt,
-      custody:custodyFor(env,pins,now),vaults:{EmailVerified:env.ISSUER_VAULT},
+      custody:custodyFor(env,pins,now),vaults:{EmailVerified:vault},
       core:{
         credentialDigestOf, issueVcJwt, parseIssuerDidWeb, bitstringStatusEntries,
         checkIssuanceProfile:(...args)=>env.TRUST.checkIssuanceProfile(...args),
@@ -114,6 +130,7 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
         ensure(Object.keys(request).sort().join(' ')==='audience estate holder limits mailboxVersion origin request subject validUntil' &&
           Object.keys(request.limits).sort().join(' ')==='destination holder source' &&
           new Set([request.request,request.mailboxVersion,request.holder]).size===3);
+        holder={action,request};
         redeemed=proof;
         return request;
       },
@@ -130,6 +147,9 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
         });
       },
     });
+    return {async fetch(request:Request){
+      try{return await api.fetch(request);}finally{clear?.();}
+    }};
   };
   return {fetch:(request:Request)=>forRequest().fetch(request)};
 }

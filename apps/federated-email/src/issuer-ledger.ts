@@ -1,0 +1,137 @@
+// Private SQLite-backed issuer transaction adapter. Await external envelope
+// custody outside the write transaction, then commit the immutable batch,
+// its lookup index and the encrypted status inventory in one guarded write.
+import {credentialDigestOf as digest} from '@agenticprimitives/verifiable-credentials';
+import type {Hex,IssuerTransaction,IssuerCore,Reservation,TemporarySql} from '@ap-federation/federated-email';
+import type {createCodec} from './issuer-envelopes.js';
+
+type Origin=Parameters<IssuerCore['createCredentialStatusHistory']>[0];
+type History=Origin & {type:'CredentialStatusHistoryV1';events:unknown[]};
+export interface Head {issuer:string;sequence:number;count:number;inventoryDigest:Hex}
+type Inventory=Head & {type:'CredentialStatusHeadV1'};
+export type Slot={list:string;index:number;status:'valid'|'revoked'|'suspended'};
+export interface StatusCore {
+  createCredentialStatusHistory(origin:Origin):History;
+  credentialStatusHead(issuer:string,sequence:number,histories:History[]):Inventory;
+  restoreCredentialStatusSlots(head:Inventory,histories:History[]):readonly Slot[];
+}
+type Index={tag:Hex;revision:number};
+type Meta={binding:Hex;index:Hex;batches:Hex[];head:Inventory;histories:History[]};
+const replay='credential.status:';
+const pending='credential.handoff:reserved:';
+const resource=(revision:number)=>'credential.handoff:batch:'+revision;
+const metaResource=(revision:number)=>'credential.publication:inventory:'+revision;
+const tag=(resource:string)=>digest({resource});
+const sorted=(rows:Index[])=>rows.sort((a,b)=>a.tag<b.tag?-1:a.tag>b.tag?1:0);
+const alias=(digest:string)=>'credential.handoff:release:'+digest;
+export function ensure(ok:unknown):asserts ok {if(!ok)throw Error('issuer_vault_unavailable');}
+
+export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:ReturnType<typeof createCodec>,core:StatusCore) {
+  const {sql}=db;
+  sql.exec('CREATE TABLE IF NOT EXISTS batches (revision INTEGER PRIMARY KEY, sealed TEXT NOT NULL)');
+  sql.exec('CREATE TABLE IF NOT EXISTS lookup (tag TEXT PRIMARY KEY, revision INTEGER NOT NULL REFERENCES batches(revision))');
+  sql.exec('CREATE TABLE IF NOT EXISTS inventory (singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, sealed TEXT NOT NULL)');
+  const current=()=>sql.exec('SELECT revision, sealed FROM inventory WHERE singleton=1').toArray()[0];
+  const revision=()=>Number(sql.exec('SELECT revision FROM inventory WHERE singleton=1').toArray()[0]?.revision??0);
+  async function open(){
+    const row=current();
+    const version=Number(row?.revision??0);
+    const keys=sql.exec('SELECT tag,revision FROM lookup ORDER BY tag').toArray() as Index[];
+    const size=Number(sql.exec('SELECT COUNT(*) AS n FROM batches').toArray()[0]?.n);
+    ensure(size===version && (version>0 || (!row&&!keys.length)));
+    const meta:Meta=row?await codec.open(metaResource(version),String(row.sealed)) as Meta:
+      {binding,index:digest({keys}),batches:[],head:core.credentialStatusHead(issuer,0,[]),histories:[]};
+    ensure(meta.binding===binding && meta.index===digest({keys}) && meta.head.issuer===issuer &&
+      meta.batches.length===version);
+    const verifyBatches=()=>{
+      // The inventory authenticates each ciphertext committed with a history.
+      // Check the full journal before releasing derived status slots, without
+      // reopening any sealed credential or asking custody for its data key.
+      for(let n=1;n<=version;n++){
+        const batch=sql.exec('SELECT sealed FROM batches WHERE revision=?',n).toArray()[0];
+        ensure(batch&&meta.batches[n-1]===digest({sealed:batch.sealed}));
+      }
+    };
+    const slots=core.restoreCredentialStatusSlots(meta.head,meta.histories);
+    const check=()=>ensure(revision()===version);
+    check();
+    return {version,keys,meta,slots,check,verifyBatches};
+  }
+
+  async function transaction<T>(work:(tx:IssuerTransaction)=>Promise<T>,guard?:()=>void) {
+    const {version,meta,keys,slots,check}=await open();
+    const byId=new Map(keys.map(x=>[x.tag,x.revision]));
+    const histories=new Map(meta.histories.map(h=>[replay+h.credentialDigest,h]));
+    const staged=new Map<string,object>();
+    const opened=new Map<number,Record<string,object>>();
+    const tx:IssuerTransaction={
+      async read(key) {
+        if(staged.has(key))return staged.get(key)!;
+        if(key.startsWith(replay))return histories.get(key)??null;
+        const n=byId.get(tag(key));
+        if(n===undefined)return null;
+        if(!opened.has(n)){
+          const row=sql.exec('SELECT sealed FROM batches WHERE revision=?',n).toArray()[0];
+          ensure(row&&meta.batches[n-1]===digest({sealed:row.sealed}));
+          const records=await codec.open(resource(n),String(row.sealed)) as Record<string,object>;
+          opened.set(n,records);
+        }
+        const records=opened.get(n)!;
+        ensure(Object.hasOwn(records,key)&&!!records[key]);
+        return records[key];
+      },
+      async create(key,value) {
+        ensure(!staged.has(key)&&!byId.has(tag(key))&&!histories.has(key));
+        staged.set(key,value);
+        if(key.startsWith(pending)){
+          const reservation=value as Reservation;
+          await tx.create(alias(digest(reservation)),{key:key.slice(pending.length)});
+        }
+      },
+      async allocated(list,index){return slots.some(s=>s.list===list&&s.index===index);},
+    };
+    const result=await work(tx);
+    check();
+    if(!staged.size)return result;
+    const next=version+1;
+    const added:Index[]=[];
+    for(const [key,value] of staged) {
+      if(key.startsWith(replay)){
+        const h=value as History;
+        const record=staged.get('credential.issued:'+h.credentialDigest);
+        ensure(key===replay+h.credentialDigest && record && digest(record)===h.issuanceDigest &&
+          h.issuer===issuer && h.events.length===0);
+        meta.histories.push(h);
+        meta.head=core.credentialStatusHead(issuer,meta.head.sequence+1,meta.histories);
+        // The only authoritative copy of each history is in the encrypted
+        // inventory. A status change cannot silently edit a sealed handoff.
+        staged.delete(key);
+      }else added.push({tag:tag(key),revision:next});
+    }
+    meta.index=digest({keys:sorted([...keys,...added])});
+    const batch=await codec.seal(resource(next),Object.fromEntries(staged));
+    meta.batches.push(digest({sealed:batch}));
+    const inventory=await codec.seal(metaResource(next),meta);
+    db.transactionSync(()=>{
+      check();
+      guard?.();
+      sql.exec('INSERT INTO batches VALUES (?,?)',next,batch);
+      for(const item of added)sql.exec('INSERT INTO lookup VALUES (?,?)',item.tag,next);
+      sql.exec('INSERT OR REPLACE INTO inventory VALUES (1,?,?)',next,inventory);
+    });
+    return result;
+  }
+  return {
+    transaction,open,
+    async lookup(reservationDigest:Hex){
+      const before=revision();
+      return transaction(async tx=>{
+        const row=await tx.read(alias(reservationDigest)) as {key:Hex}|null;
+        if(!row||await tx.read('credential.handoff:sealed:'+row.key))return null;
+        const reservation=await tx.read(pending+row.key) as Reservation|null;
+        ensure(reservation && digest(reservation)===reservationDigest);
+        return {key:row.key,reservation,unchanged:()=>ensure(before===revision())};
+      });
+    },
+  };
+}

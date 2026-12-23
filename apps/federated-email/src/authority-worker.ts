@@ -19,6 +19,7 @@ export class ProofLedger extends DurableObject<Env> {
     return port.redeem(...args);
   }
   async current(...args:Parameters<Port['current']>) {return this.port().current(...args);}
+  async confirmedUntil(...args:Parameters<Port['current']>) {return this.port().confirmedUntil!(...args);}
   async mailbox(...args:Parameters<Port['mailbox']>) {return this.port().mailbox(...args);}
   override async alarm() {
     const {storage}=this.ctx;
@@ -32,6 +33,7 @@ export default class ConnectAuthority extends WorkerEntrypoint<Env> {
   private ledger() {return this.env.PROOFS.get(this.env.PROOFS.idFromName('holder-proof-v1'));}
   async redeem(...args:Parameters<Port['redeem']>) {return this.ledger().redeem(...args);}
   async current(...args:Parameters<Port['current']>) {return this.ledger().current(...args);}
+  async confirmedUntil(...args:Parameters<Port['current']>) {return this.ledger().confirmedUntil!(...args);}
   async mailbox(...args:Parameters<Port['mailbox']>) {return this.ledger().mailbox(...args);}
   override async fetch() {return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
 }

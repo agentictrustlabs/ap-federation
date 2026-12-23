@@ -1,0 +1,93 @@
+import {base64url} from 'jose';
+// One per-issuer external KEK. Only transient record keys enter this vault.
+// There is no signing method or authority on this binding.
+import {akcsVaultKeyRef,selectVaultKeyProvider} from '@agenticprimitives/key-custody';
+
+export type Wrapper=Pick<ReturnType<typeof selectVaultKeyProvider>,'generateSessionDataKey'|'decryptSessionDataKey'>;
+export interface Envelope {
+  envelope:{owner:string;resource:string;classification:string;crypto:{dekKid:string;keyVersion:string;aadFormat?:number}};
+  ciphertext:Uint8Array;wrappedDek:Uint8Array;
+}
+export interface Envelopes {
+  sealEnvelope(input:{owner:string;resource:string;classification:'pii.sensitive';data:object;wrapper:Wrapper}):Promise<Envelope>;
+  openEnvelope(input:Envelope & {wrapper:Wrapper}):Promise<unknown>;
+}
+type Access={baseUrl:string;tenantId:string;keyId:string;purpose:string;operation:'data-key-generate'|'data-key-unwrap'};
+export interface VaultKeys {workload(access:Access):Promise<Access & {token:string;expiresAt:number}>}
+const baseUrl='https://email-kms.agenticprimitives.net';
+const tenantId='commons-email-vault-v1';
+function ensure(ok:unknown):asserts ok {if(!ok)throw Error('vault_unavailable');}
+
+export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,now=Date.now,send:typeof fetch=(url,opts)=>fetch(url,opts)):Wrapper {
+  const owner=account.split(':')[2]!;
+  ensure(/^eip155:[1-9]\d*:0x(?!0{40}$)[a-f0-9]{40}$/.test(account)&&
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(keyId));
+  const purpose='vault-kek:'+owner;
+  function provider(operation:Access['operation']){
+    const access={baseUrl,tenantId,keyId,purpose,operation};
+    const path='/v1/data-keys/'+(operation==='data-key-generate'?'generate':'unwrap');
+    return selectVaultKeyProvider({kmsKeyRef:akcsVaultKeyRef(owner),agenticKms:{
+      baseUrl,tenantId,acceptedProtectionLevels:['CVM_WRAPPED'],maxRetries:0,timeoutMs:4000,
+      tokenProvider:async()=>{
+        const lease=await keys.workload({...access});
+        const at=now();
+        ensure(Object.entries(access).every(([k,v])=>lease[k as keyof Access]===v)&&
+          typeof lease.token==='string'&&/^[^\s]{1,16384}$/.test(lease.token)&&
+          Number.isSafeInteger(lease.expiresAt)&&at<lease.expiresAt&&lease.expiresAt<=at+60000);
+        return lease.token;
+      },
+      fetch:(url,opts)=>{
+        ensure(url===baseUrl+path&&opts?.method==='POST'&&opts.redirect==='manual');
+        return send(url,opts);
+      },
+    }});
+  }
+  return {
+    async generateSessionDataKey(input) {
+      const dk=await provider('data-key-generate').generateSessionDataKey(input);
+      if(dk.keyId!==keyId||!dk.encryptedDataKey.length||!/^\d+$/.test(dk.keyVersion)||Number(dk.keyVersion)<1){
+        dk.plaintextDataKey.fill(0);
+        throw Error('vault_unavailable');
+      }
+      return dk;
+    },
+    async decryptSessionDataKey(input) {
+      ensure(input.keyId===keyId);
+      return provider('data-key-unwrap').decryptSessionDataKey(input);
+    },
+  };
+}
+
+// Keep ciphertext and wrapped bytes inside the encrypted repository adapter.
+// Wipe transient plaintext bytes even if AP's envelope operation fails.
+export function createCodec(account:string,core:Envelopes,provider:Wrapper) {
+  const classification='pii.sensitive';
+  async function use<T>(operation:(wrapper:Wrapper)=>Promise<T>) {
+    let clear:Uint8Array|undefined;
+    try {
+      return await operation({
+        async generateSessionDataKey(input) {
+          const dk=await provider.generateSessionDataKey(input);
+          clear=dk.plaintextDataKey;
+          return dk;
+        },
+        async decryptSessionDataKey(input) {
+          clear=await provider.decryptSessionDataKey(input);
+          return clear;
+        },
+      });
+    } finally {clear?.fill(0);}
+  }
+  return {
+    async seal(resource:string,data:object) {
+      const sealed=await use(wrapper=>core.sealEnvelope({owner:account,resource,classification,data,wrapper}));
+      return JSON.stringify({envelope:sealed.envelope,ciphertext:base64url.encode(sealed.ciphertext),wrappedDek:base64url.encode(sealed.wrappedDek)});
+    },
+    async open(resource:string,text:string) {
+      const {envelope,ciphertext,wrappedDek}=JSON.parse(text);
+      ensure(envelope.owner===account&&envelope.resource===resource&&envelope.classification===classification&&
+        envelope.deletedAt===null&&envelope.crypto.aadFormat===2&&typeof ciphertext==='string'&&typeof wrappedDek==='string');
+      return use(wrapper=>core.openEnvelope({envelope,ciphertext:base64url.decode(ciphertext),wrappedDek:base64url.decode(wrappedDek),wrapper}));
+    },
+  };
+}
