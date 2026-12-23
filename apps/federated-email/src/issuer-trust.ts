@@ -178,7 +178,9 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
     ]);
     return made===true && owned===true && owners===1n && keys===0n && epoch===0n;
   };
-  return {reader,blockHash:block.hash,checkedAt,freshUntil,accountMatches,
+  const point=qbft?{height:Number(blockNumber),timestamp:Number(block.timestamp),stateRoot:block.stateRoot,
+    hash:block.hash,epoch:profile.deploymentEpoch}:undefined;
+  return {reader,blockHash:block.hash,checkedAt,freshUntil,accountMatches,point,
     async recheck(){
       const next=await head();
       return next.number===blockNumber && next.hash===block.hash && next.stateRoot===block.stateRoot &&

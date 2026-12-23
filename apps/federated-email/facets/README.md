@@ -12,6 +12,12 @@ Supply the relying operator's own [EMAIL_TRUST_PINS](../trust/README.md) and rea
 
 For the facet reader, set `EMAIL_FACETS` to the JSON object containing only `did` and `facets` from the enrolled identity receipt. Each entry contains the suite, public key resource ID, attestation UID and signed facet document. The issuer must be a service agent from the pinned factory with the enrolled custodian. Both P-256 keys must be distinct and scoped to the exact EmailVerified definition. At one state the reader checks the issuer's smart account signatures, deterministic association UIDs, exact registry entries, revocation by content, current row validity and time bounds. It checks both facets again for expiry when it revalidates the finalized block. A changed or unavailable result yields no partial set.
 
+## Checking one status publication
+
+Open a publication with `publicationView()`. It checks the same two signed facets as `liveness()` and returns `{checked,point,freshUntil}`. The point includes the Commons height, hash, state root, timestamp and deployment epoch. Retain this view only within the current publication. Enforce its original Unix-seconds deadline, which is at most 30 seconds from the first read and ends earlier if either facet expires.
+
+Between steps, call `samePublicationHead(point)` with that exact point. This boolean compares the current signed QBFT header and tip, checks genesis and chain ID and rechecks both validity periods. It conveys no issuer authority and never extends the deadline. Stop on any failure or change. Before release call `publicationView()` again, require the same point and checked keys, and check the original deadline again.
+
 Use these checks from the repository root before the relying operator provisions the two services.
 
 ```sh

@@ -21,6 +21,15 @@ export function facetWorker(core:FacetCore):new(ctx:ExecutionContext,env:Env)=>W
       try{return await open(this.env).liveness();}
       catch{throw Error('issuer_facets_unavailable');}
     }
+    async publicationView(...args:unknown[]){
+      if(args.length)throw Error('arguments_refused');
+      try{return await open(this.env).publicationView();}
+      catch{throw Error('issuer_facets_unavailable');}
+    }
+    async samePublicationHead(...args:Parameters<ReturnType<typeof open>['samePublicationHead']>){
+      try{return args.length===1&&await open(this.env).samePublicationHead(...args);}
+      catch{return false;}
+    }
     override async fetch(){return new Response(null,{status:404});}
   };
 }

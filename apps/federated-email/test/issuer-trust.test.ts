@@ -3,12 +3,13 @@ import {testCustodian} from './test-custodian.js';
 import {loadCore as load} from './checked-core.js';
 import {expect,it} from 'vitest';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
-import {zeroAddress,zeroHash,keccak256,toBytes,type Hex} from 'viem';
+import {zeroAddress,zeroHash,keccak256,toBytes,numberToHex,type Hex} from 'viem';
 import {emailResources} from '../src/email-resources.js';
 import {createIssuerTrust,RecentEndorsements,type Core,type Pins,type Client,type GrantStatus} from '../src/issuer-trust.js';
 import type {Services} from '../src/worker.js';
 
 import {checkpoint,profile} from '../src/commons-qbft.js';
+import {genesis,checkpoint as checkpointHeader} from './commons-headers.json';
 
 const at=checkpoint.timestamp+10,chainId=3431798;
 const word=(n:number,size=32):Hex=>('0x'+n.toString(16).padStart(size*2,'0')) as Hex;
@@ -266,6 +267,39 @@ it('resolves both enrolled facets together on one canonical state, with separate
   expect(await live.liveness()).toEqual(facets.map(f=>({keyId:f.document.facet.keyId,live:true,facet:f.document.facet})));
   expect(count).toBe(2);
   expect(await live.resolveFacet(keyId,context)).toEqual({ok:true,facet:facets[0]!.document.facet});
+  // Publication rechecks compare the current signed tip only. The two
+  // actual facets still come from the full enrollment check at each end.
+  const headers={
+    chainId:async()=>numberToHex(profile.chainId),
+    height:async()=>numberToHex(checkpoint.height),
+    header:async(n:number)=>n===0?genesis:checkpointHeader,
+  };
+  const publish=createFacetReader(commonsPins,enrollment,core,{...options,headers});
+  const view=await publish.publicationView();
+  expect(view).toEqual({checked:facets.map(f=>({keyId:f.document.facet.keyId,live:true,facet:f.document.facet})),
+    point:checkpoint,freshUntil:at+10});
+  const before=watched.length;
+  expect(await publish.samePublicationHead(view.point)).toBe(true);
+  expect(watched).toHaveLength(before);
+  for(const patch of [{epoch:'another'},{height:checkpoint.height+1},{timestamp:at},
+    {stateRoot:word(5)},{hash:word(6)},{override:true}]){
+    expect(await publish.samePublicationHead({...view.point,...patch})).toBe(false);
+  }
+  for(const bad of [
+    {chainId:async()=>'0x1'},{height:async()=>numberToHex(checkpoint.height+1)},
+    {header:async()=>checkpointHeader},{header:async()=>genesis},
+    {header:async(n:number)=>n===0?genesis:{...checkpointHeader,stateRoot:word(5)}},
+    {height:async()=>{throw Error('no RPC');}},
+  ]){
+    const altered=createFacetReader(commonsPins,enrollment,core,{...options,headers:{...headers,...bad}});
+    expect(await altered.samePublicationHead(view.point)).toBe(false);
+  }
+  for(const now of [()=>at+10,()=>at+300]){
+    const expired=createFacetReader(commonsPins,enrollment,core,{...options,headers,now});
+    expect(await expired.samePublicationHead(view.point)).toBe(false);
+  }
+  mode='revoked';
+  await expect(publish.publicationView()).rejects.toThrow('issuer_facets_unavailable');
   for(const scenario of ['missing','movement','signature','invalid','alias','revoked','expired','substitution']){
     count=0;mode=scenario;
     expect((await live.resolveFacet(keyId,context)).ok,mode).toBe(false);
