@@ -1,0 +1,166 @@
+// AP Commons Besu 26.8 QBFT. Keep the pinned deployment and its continuity
+// separate from grant policy. Only Viem handles RLP, Keccak and ECDSA.
+import {fromRlp,toRlp,toHex,keccak256,recoverAddress,numberToHex,zeroHash,type Hex} from 'viem'
+export type RawHeader = Record<string,unknown>
+export type Checkpoint={height:number;hash:Hex;stateRoot:Hex;timestamp:number;epoch:string}
+export interface CommonsFinality { verifiedHead():Promise<Checkpoint|null> }
+
+export const profile = Object.freeze({
+  finality:'commons-qbft-v1',
+  rpc:'https://commons-rpc.agenticprimitives.foundation',
+  factory:'0x2550e528c5c5dc2a31238f4fee66e40d5f8a8b62',
+  agentProfileResolver:'0xc60da51509e9f4e6f68af14b18e4ee9158f881ad',
+  attestationRegistry:'0x6b5f0a544e48f4edb19f586e3eb5d3d2f6d0d193',
+  chainId: 3431798,
+  genesisHash: '0xa831d80e72f939a85ceb4f83e582b2214a832d182313c231bea448b79688a583',
+  deploymentEpoch: 'ep_cec0271ae98be2b6',
+  validatorSetDigest: '0xc7a09ac09bc6d9adbe36ef6a950db716398421781e53785d22e265098f3f3a00',
+  validatorCount: 2,
+  firstExcludedHeight: 30000,
+  maxAgeMs: 300000,
+})
+const MIX = '0x63746963616c2062797a616e74696e65206661756c7420746f6c6572616e6365'
+const zero = (n:number) => '0x'+'00'.repeat(n)
+const uint = (value:unknown) => {
+  check(typeof value === 'string' && /^0x(0|[1-9a-f][0-9a-f]{0,15})$/.test(value), 'malformed_quantity')
+  return BigInt(value)
+}
+const scalar = (value:unknown) => {
+  const n = uint(value)
+  return n === 0n ? '0x' : toHex(n, {size:Math.ceil((n.toString(16).length)/2)})
+}
+function bytes(value:unknown,n:number):Hex {
+  check(typeof value === 'string' && value.length===2+2*n && /^0x[0-9a-f]+$/.test(value), 'bad_header_bytes')
+  return value as Hex
+}
+function check(ok:unknown,message:string):asserts ok {
+  if (!ok) throw Error(message)
+}
+// This profile supports only the observed 21-field Commons header through requestsHash.
+// Besu 26.8.0 BlockHeader.writeTo, BftBlockHashing.serializeHeader and QbftExtraDataCodec.encode.
+function headerHash(h:RawHeader, extra:Hex) {
+  check(!Object.hasOwn(h,'blockAccessListHash') && !Object.hasOwn(h,'slotNumber'), 'unsupported_header_fork')
+  return keccak256(toRlp([
+    bytes(h.parentHash,32),bytes(h.sha3Uncles,32),bytes(h.miner,20),bytes(h.stateRoot,32),
+    bytes(h.transactionsRoot,32),bytes(h.receiptsRoot,32),bytes(h.logsBloom,256),
+    ...[h.difficulty,h.number,h.gasLimit,h.gasUsed,h.timestamp].map(scalar),extra,
+    bytes(h.mixHash,32),bytes(h.nonce,8),scalar(h.baseFeePerGas),bytes(h.withdrawalsRoot,32),
+    scalar(h.blobGasUsed),scalar(h.excessBlobGas),bytes(h.parentBeaconBlockRoot,32),bytes(h.requestsHash,32)
+  ]))
+}
+function decode(h:RawHeader, height:number) {
+  check(uint(h.number)===BigInt(height), 'unexpected_height')
+  check(height>=0 && height<profile.firstExcludedHeight,'unapproved_epoch')
+  check(h.mixHash===MIX && h.nonce===zero(8) && h.difficulty==='0x1' && h.baseFeePerGas===(height===0?'0x3b9aca00':'0x0')
+    && h.sha3Uncles===keccak256(toRlp([])) && uint(h.gasUsed)<=uint(h.gasLimit), 'unexpected_header_profile')
+  check(typeof h.extraData==='string' && h.extraData.length<=2048 && /^0x(?:[0-9a-f]{2})+$/.test(h.extraData),
+    'malformed_extra_data')
+  const raw=h.extraData as Hex
+  const extra = fromRlp(raw,'hex')
+  check(Array.isArray(extra) && extra.length===5 && toRlp(extra)===h.extraData,'not_canonical_qbft')
+  const [pad,validators,vote,round,seals] = extra
+  const vanity=bytes(pad,32)
+  check(Array.isArray(validators) && validators.length===profile.validatorCount &&
+        new Set(validators).size===validators.length &&
+        validators.every(v=>bytes(v,20) && v!==zero(20)) &&
+        keccak256(toRlp(validators))===profile.validatorSetDigest,'validator_roster_changed')
+  check(Array.isArray(vote) && vote.length===0,'validator_vote')
+  check(typeof round==='string' && /^0x(?:[0-9a-f]{2}){0,4}$/.test(round) && !round.startsWith('0x00') &&
+        (round==='0x'||Number(round)<=2147483647), 'bad_round')
+  check(Array.isArray(seals), 'bad_seal_list')
+  const onchain = headerHash(h,height===0?raw:toRlp([vanity,validators,[], '0x',[]]))
+  check(bytes(h.hash,32)===onchain, 'block_hash_mismatch')
+  const seconds=Number(uint(h.timestamp))
+  check(Number.isSafeInteger(seconds*1000+profile.maxAgeMs),'bad_time')
+  return { validators, seals, round, seconds, signingHash:headerHash(h,toRlp([vanity,validators,[],round as Hex,[]])) }
+}
+export function checkGenesis(g:RawHeader) {
+  const d=decode(g,0)
+  check(g.hash===profile.genesisHash && g.parentHash===zero(32) && d.seals.length===0 &&
+        d.round==='0x' && d.seconds===0,'genesis_pin_mismatch')
+  return d.validators as Hex[]
+}
+export async function checkBlock(h:RawHeader,n:number,validators:Hex[],now:number):Promise<Checkpoint> {
+  check(Number.isSafeInteger(n) && n>0, "bad_height")
+  const d=decode(h,n)
+  check(d.validators.every((v,i)=>v===validators[i]),'roster_mismatch')
+  const quorum=Math.ceil(2*validators.length/3)
+  check(d.seals.length>=quorum && d.seals.length<=validators.length,'insufficient_or_excess_seals')
+  const signers=new Set<string>()
+  for(const seal of d.seals) {
+    check(/^0[01]$/.test(bytes(seal,65).slice(-2)), 'bad_seal_recovery_id')
+    const address=(await recoverAddress({hash:d.signingHash,signature:bytes(seal,65)})).toLowerCase()
+    check(validators.some(v=>v===address) && !signers.has(address), 'unknown_or_duplicate_committer')
+    signers.add(address)
+  }
+  check(signers.size>=quorum,'insufficient_distinct_signers')
+  check(Number.isSafeInteger(now) && d.seconds<=now,'future_block')
+  return {height:n,hash:bytes(h.hash,32),stateRoot:bytes(h.stateRoot,32),timestamp:d.seconds,epoch:profile.deploymentEpoch}
+}
+
+// The release pin is the end of the fully replayed 4,542-block public archive.
+// Reconfirm its canonical header on first use. Never initialize from the RPC head.
+export const checkpoint:Readonly<Checkpoint>=Object.freeze({
+  height:4542,epoch:profile.deploymentEpoch,timestamp:1798037445,
+  hash:'0x2ab58348f00957b45c924a763ddb6222d6d655341d348d62d1b009cf79e688c8',
+  stateRoot:'0x68216ab081b3aadd11595b61bc17b46d4c5a1e3a90e9e435e6dec091d983c3dd',
+})
+export function samePoint(a:Checkpoint,b:Checkpoint) {
+  return a.height===b.height && a.hash===b.hash && a.stateRoot===b.stateRoot &&
+    a.timestamp===b.timestamp && a.epoch===b.epoch
+}
+export function requirePoint(p:Checkpoint) {
+  check(Number.isSafeInteger(p.height) && p.height>=checkpoint.height && p.height<profile.firstExcludedHeight &&
+    p.epoch===profile.deploymentEpoch && Number.isSafeInteger(p.timestamp) && p.timestamp>=checkpoint.timestamp &&
+    bytes(p.hash,32)!==zeroHash && bytes(p.stateRoot,32)!==zeroHash &&
+    (p.height!==checkpoint.height || samePoint(p,checkpoint)),'invalid_checkpoint')
+}
+export function requireFresh(p:Checkpoint,now:number) {
+  requirePoint(p)
+  check(Number.isSafeInteger(now) && now>=p.timestamp && now<p.timestamp+profile.maxAgeMs/1000,'expired_or_future')
+}
+export async function successor(previous:Checkpoint,h:RawHeader,validators:Hex[],now:number) {
+  check(h.parentHash===previous.hash,'parent_mismatch')
+  const next=await checkBlock(h,previous.height+1,validators,now)
+  check(next.timestamp>previous.timestamp,'nonincreasing_time')
+  return next
+}
+
+export interface HeaderReader {
+  header(n:number):Promise<RawHeader>
+  chainId():Promise<unknown>
+  height():Promise<unknown>
+}
+export interface Progress {
+  load():Promise<Checkpoint|undefined>
+  save(p:Checkpoint):Promise<void>
+}
+
+// Serial execution by the deployment's one Durable Object. Block number is
+// only an upper bound for fetching numbered headers. Every skipped observation
+// is filled with an actual successor. A partial catch-up never serves a head.
+export async function advance(read:HeaderReader,store:Progress,clock:()=>number):Promise<Checkpoint|null>{
+  const prior=(await store.load())??checkpoint
+  requirePoint(prior)
+  check(await read.chainId()===numberToHex(profile.chainId),'wrong_chain')
+  const validators=checkGenesis(await read.header(0))
+  const confirm=async(p:Checkpoint)=>{
+    const observed=await checkBlock(await read.header(p.height),p.height,validators,clock())
+    check(samePoint(p,observed),'checkpoint_replaced')
+  }
+  await confirm(prior)
+  const count=async()=>Number(uint(await read.height()))
+  const target=await count()
+  check(target>=prior.height && target<profile.firstExcludedHeight,'rollback_or_epoch_change')
+  const end=Math.min(target,prior.height+12)
+  const headers=await Promise.all(Array.from({length:end-prior.height},(_,i)=>read.header(prior.height+i+1)))
+  let point=prior
+  for(const h of headers)point=await successor(point,h,validators,clock())
+  await confirm(point)
+  const after=await count()
+  check(after>=target && after<profile.firstExcludedHeight,'rollback_or_epoch_change')
+  if(end>prior.height)await store.save(point)
+  if(target!==after || end!==target)return null
+  requireFresh(point,clock())
+  return point
+}

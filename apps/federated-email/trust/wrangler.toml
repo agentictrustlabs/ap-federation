@@ -16,3 +16,8 @@ preview_urls = false
 [[env.split.services]]
 binding = "ROLE_STATUS"
 service = "ap-federation-email-grant-status-split"
+
+# Explicit Commons mode also requires the private COMMONS_RPC_TOKEN.
+[[env.split.services]]
+binding = "COMMONS_QBFT"
+service = "ap-federation-commons-qbft-split"

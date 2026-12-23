@@ -5,12 +5,14 @@ import {classifiedIsValidSig} from '../../../scripts/lib/authority-checks.mjs';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {GrantQuery,Grant,IssuerCore} from '@ap-federation/federated-email';
 import {emailResources} from './email-resources.js';
+import {profile,requireFresh,type CommonsFinality} from './commons-qbft.js';
+import {commonsClient} from './commons-reader.js';
 
 type Trust = Pick<IssuerCore,'resolveProtectedRole'|'checkIssuanceProfile'>;
 type Verdict = Awaited<ReturnType<Trust['resolveProtectedRole']>>;
 type Profile = Parameters<Trust['checkIssuanceProfile']>;
 type Resources = ReturnType<typeof emailResources>;
-type Block = {number:bigint;hash:Hex;timestamp:bigint};
+type Block = {number:bigint;hash:Hex;timestamp:bigint;stateRoot:Hex};
 type Binding = {authority:string;grantDigest:Hex;statusRef:Hex};
 type Challenge = Binding & {type:'ap.email.grant-status-query.v1';nonce:string;at:number;blockHash:Hex};
 type Status = {query:Challenge;revision:Hex;sequence:number;freshUntil:number;status:'valid'|'revoked'|'suspended'};
@@ -19,6 +21,7 @@ export interface GrantStatus {
 }
 type Link={grant:Record<string,unknown>;uid:Hex;signature:Hex};
 export interface Pins {
+  finality?:'rpc-finalized'|'commons-qbft-v1'; deploymentEpoch?:string;
   rpc:string; chainId:number; genesis:Hex; attestationRegistry:Address; agentProfileResolver:Address;
   factory:Address; root:string; rootCustodian:Address; issuer:string; issuerCustodian:Address;
   audience:Address; rootDigest:Hex; frameworkDigest:Hex; resourceOrigin:string; resourceDigest:Hex;
@@ -49,16 +52,23 @@ const equal=(a:object,b:object)=>credentialDigestOf(a)===credentialDigestOf(b);
 const requireThat=(ok:unknown)=>{if(!ok)throw Error('trust_unavailable');};
 const digest=credentialDigestOf;
 const clock=()=>Math.floor(Date.now()/1000);
-const publicClient=(rpc:string)=>createPublicClient({cacheTime:0,transport:http(rpc,{
+const publicClient=(rpc:string)=>createPublicClient({cacheTime:0,ccipRead:false,transport:http(rpc,{
   retryCount:0,timeout:7000,fetchOptions:{redirect:'manual',credentials:'omit',cache:'no-store'},
 })});
-export type Client=Pick<ReturnType<typeof publicClient>,'getChainId'|'getBlock'|'readContract'|'getCode'>;
+export type Client=Pick<ReturnType<typeof publicClient>,'getChainId'|'getBlock'|'getBlockNumber'|'readContract'|'getCode'>;
 function agent(account:string,chain:number):Address {
   const parts=account.split(':');
   requireThat(parts.length===3 && parts[0]==='eip155' && parts[1]===String(chain) && address(parts[2]));
   return parts[2] as Address;
 }
 function settings(p:Pins){
+  if(p.finality===profile.finality) {
+    requireThat(p.rpc===profile.rpc && p.chainId===profile.chainId && p.genesis===profile.genesisHash &&
+      p.deploymentEpoch===profile.deploymentEpoch && p.factory===profile.factory &&
+      p.attestationRegistry===profile.attestationRegistry && p.agentProfileResolver===profile.agentProfileResolver);
+  } else {
+    requireThat((p.finality===undefined||p.finality==='rpc-finalized') && p.deploymentEpoch===undefined);
+  }
   const root=agent(p.root,p.chainId),issuer=agent(p.issuer,p.chainId);
   const addresses=[root,issuer,p.audience,p.rootCustodian,p.issuerCustodian,p.factory,p.agentProfileResolver,p.attestationRegistry];
   requireThat(https(p.rpc) && https(p.resourceOrigin) && Number.isSafeInteger(p.chainId) && p.chainId>0 &&
@@ -79,21 +89,41 @@ function settings(p:Pins){
   return {root,issuer,resources,expected:{...scope,rootDigest:p.rootDigest,subject:p.issuer,role:'issuer'}};
 }
 
-async function finalizedSnapshot(client:Client,p:Pins,query:GrantQuery,at:number) {
+async function finalizedSnapshot(client:Client,p:Pins,query:GrantQuery,now:()=>number,commons?:CommonsFinality) {
+  const qbft=p.finality===profile.finality;
   const head=async():Promise<Block>=>{
+    if(qbft) {
+      // The private verifier checks every successor and both seals. Require
+      // our own gateway view to match that exact signed state commitment.
+      const point=await commons?.verifiedHead();
+      if(!point)throw Error('missing_finality');
+      requireFresh(point,now());
+      const number=BigInt(point.height);
+      const b=await client.getBlock({blockNumber:number});
+      requireThat(b.number===number && b.hash===point.hash && b.stateRoot===point.stateRoot &&
+        b.timestamp===BigInt(point.timestamp) && await client.getBlockNumber({cacheTime:0})===number);
+      requireFresh(point,now());
+      return {number,hash:b.hash,timestamp:b.timestamp,stateRoot:b.stateRoot};
+    }
     const b=await client.getBlock({blockTag:'finalized'});
+    const at=now();
     requireThat(hash(b.hash) && typeof b.number==='bigint' && b.number>0n && typeof b.timestamp==='bigint' &&
       b.timestamp<=BigInt(at) && b.timestamp+300n>BigInt(at));
-    return {number:b.number,hash:b.hash,timestamp:b.timestamp};
+    return {number:b.number,hash:b.hash,timestamp:b.timestamp,stateRoot:b.stateRoot};
   };
   requireThat(await client.getChainId()===p.chainId && (await client.getBlock({blockNumber:0n})).hash===p.genesis);
   const block=await head();
   const blockNumber=block.number;
-  // All RPC reads, including ERC-1271 classification and signature checks,
-  // target the same height. Recheck its hash and the finalized head at exit.
+  // Commons supports EIP-1898. Bind even ERC-1271 classification, status
+  // signatures and contract calls to the exact canonical block hash.
+  const selector=qbft?{blockHash:block.hash,requireCanonical:true as const}:{blockNumber};
   const pinned={
-    readContract:(args:object)=>client.readContract({...args,blockNumber} as Parameters<Client['readContract']>[0]),
-    getCode:({address}:{address:Address})=>client.getCode({address,blockNumber}),
+    readContract:(args:object)=>{
+      for(const key of ['blockTag','blockNumber','blockHash','requireCanonical','stateOverride','blockOverrides'])
+        requireThat(!Object.hasOwn(args,key));
+      return client.readContract({...args,...selector} as Parameters<Client['readContract']>[0]);
+    },
+    getCode:({address}:{address:Address})=>client.getCode({address,...selector}),
   };
   const isValid=classifiedIsValidSig(pinned as Parameters<typeof classifiedIsValidSig>[0]);
   const verifier={verifyHash:({address,hash,signature}:{address:Address;hash:Hex;signature:Hex})=>isValid(address,hash,signature)};
@@ -110,17 +140,19 @@ async function finalizedSnapshot(client:Client,p:Pins,query:GrantQuery,at:number
   return {reader,blockHash:block.hash,checkedAt,freshUntil,accountMatches,
     async recheck(){
       const next=await head();
-      return next.number===blockNumber && next.hash===block.hash &&
-        (await client.getBlock({blockNumber})).hash===block.hash;
+      return next.number===blockNumber && next.hash===block.hash && next.stateRoot===block.stateRoot &&
+        next.timestamp===block.timestamp && (qbft || (await client.getBlock({blockNumber})).hash===block.hash);
     }};
 }
 
 export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
-  options:{now?:()=>number;client?:Client}={}):Trust {
+  options:{now?:()=>number;client?:Client;commons?:CommonsFinality;readToken?:string}={}):Trust {
   const p=structuredClone(input);
   const {root,issuer,resources,expected}=settings(p);
   const now=options.now??clock;
-  const client=options.client??publicClient(p.rpc);
+  const qbft=p.finality===profile.finality;
+  if(qbft)requireThat(typeof options.commons?.verifiedHead==='function');
+  const client=options.client??(qbft?commonsClient(options.readToken):publicClient(p.rpc));
   return {
     checkIssuanceProfile(type,pins,facts) {
       try {
@@ -138,7 +170,7 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
         const at=now();
         if(type!=='EmailVerified'|| !Number.isSafeInteger(q.now)||q.now>at || at-q.now>15 ||
           !equal(q,{...expected,now:q.now})) return {decision:'deny'};
-        const snap=await finalizedSnapshot(client,p,q,at);
+        const snap=await finalizedSnapshot(client,p,q,now,options.commons);
         if(!await snap.accountMatches(issuer,p.issuerCustodian)||!await snap.accountMatches(root,p.rootCustodian)||
           (await core.readAgentType(snap.reader.client,p.agentProfileResolver,issuer)).type!=='service'||
           (await core.readAgentType(snap.reader.client,p.agentProfileResolver,root)).type!=='org')
@@ -175,7 +207,7 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
         });
         if(result.decision!=='match')return {decision:result.decision};
         if(result.checkedAt!==q.now || result.path.length!==2 || result.leafDigest!==digest(p.links[1]!.grant) ||
-          !await snap.recheck() || result.freshUntil<=now() || result.freshUntil>snap.freshUntil)
+          !await snap.recheck() || now()<at || result.freshUntil<=now() || result.freshUntil>snap.freshUntil)
           return {decision:'indeterminate'};
         return {decision:'match',checkedAt:q.now,freshUntil:result.freshUntil,leafDigest:result.leafDigest,
           path:result.path.map(({role,subject})=>({role,subject}))} satisfies Grant;

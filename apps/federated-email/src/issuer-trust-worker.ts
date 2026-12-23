@@ -2,7 +2,11 @@ import {WorkerEntrypoint} from 'cloudflare:workers';
 import {createIssuerTrust,type Core,type GrantStatus,type Pins} from './issuer-trust.js';
 import type {IssuerCore} from '@ap-federation/federated-email';
 
+import type {CommonsFinality} from './commons-qbft.js';
+
 interface Environment {
+  COMMONS_QBFT?:CommonsFinality;
+  COMMONS_RPC_TOKEN?:string;
   EMAIL_TRUST_PINS:string;
   ROLE_STATUS:GrantStatus;
 }
@@ -16,13 +20,17 @@ export function issuerTrustWorker(core:Core):new(ctx:ExecutionContext,env:Enviro
     async checkIssuanceProfile(...args:Parameters<IssuerCore['checkIssuanceProfile']>) {
       try {
         const pins:Pins=JSON.parse(this.env.EMAIL_TRUST_PINS);
-        return await createIssuerTrust(pins,core,this.env.ROLE_STATUS).checkIssuanceProfile(...args);
+        return await createIssuerTrust(pins,core,this.env.ROLE_STATUS,{
+          commons:this.env.COMMONS_QBFT,readToken:this.env.COMMONS_RPC_TOKEN,
+        }).checkIssuanceProfile(...args);
       }catch{return {decision:'deny' as const};}
     }
     async resolveProtectedRole(...args:Parameters<IssuerCore['resolveProtectedRole']>) {
       try {
         const pins:Pins=JSON.parse(this.env.EMAIL_TRUST_PINS);
-        return await createIssuerTrust(pins,core,this.env.ROLE_STATUS).resolveProtectedRole(...args);
+        return await createIssuerTrust(pins,core,this.env.ROLE_STATUS,{
+          commons:this.env.COMMONS_QBFT,readToken:this.env.COMMONS_RPC_TOKEN,
+        }).resolveProtectedRole(...args);
       }catch{return {decision:'indeterminate' as const};}
     }
   };
