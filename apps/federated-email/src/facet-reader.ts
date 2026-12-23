@@ -66,9 +66,17 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
   ensure(seen.size===2&&points.size===2&&ids.size===2);
   const client=options.client??commonsClient(options.readToken);
   const clock=options.now??(()=>Math.floor(Date.now()/1000));
-  async function publicationView() {
+  const newer=(next:Checkpoint,prior:Checkpoint)=>next.height>prior.height&&next.timestamp>prior.timestamp&&
+    next.epoch===prior.epoch&&next.hash!==prior.hash;
+  async function readView(floor?:Checkpoint) {
     const at=clock();
-    const snap=await finalizedSnapshot(client,p,{now:at},clock,options.commons);
+    const heads:Checkpoint[]=[];
+    const snap=await finalizedSnapshot(client,p,{now:at},clock,{async verifiedHead(){
+      const point=await options.commons.verifiedHead();
+      if(point)heads.push({...point});
+      return point;
+    }});
+    ensure(snap.point&&(!floor||samePoint(snap.point,floor)||newer(snap.point,floor)));
     const chain=snap.reader.client;
     const [owned,kind]=await Promise.all([
       snap.accountMatches(issuer,p.issuerCustodian),core.readAgentType(chain,p.agentProfileResolver,issuer),
@@ -98,15 +106,34 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
       ensure(binding.ok&&core.issuerKeyFacetValidAt(binding.facet,at));
       return {keyId:binding.facet.keyId,live:true as const,facet:binding.facet};
     }));
-    ensure(await snap.recheck());
+    const stable=await snap.recheck();
     const exit=clock();
     ensure(exit>=at&&exit<snap.freshUntil&&checked.every(row=>core.issuerKeyFacetValidAt(row.facet,exit)));
     const freshUntil=Math.min(snap.freshUntil,...checked.map(({facet})=>facet.validUntil?
       Math.floor(Date.parse(facet.validUntil)/1000):snap.freshUntil));
-    ensure(snap.point&&exit<freshUntil);
-    return structuredClone({checked,point:snap.point,freshUntil});
+    ensure(exit<freshUntil);
+    if(!stable){
+      // Both points passed QBFT continuity and exact gateway readback.
+      // Report only a forward transition. No earlier facet is reusable.
+      const next=heads[1];
+      ensure(next&&newer(next,snap.point));
+      return {moved:next} as const;
+    }
+    return {moved:undefined,view:structuredClone({checked,point:snap.point,freshUntil})} as const;
   }
-  async function liveness(){return (await publicationView()).checked;}
+  async function publicationView(){
+    const result=await readView();
+    ensure(!result.moved);
+    return result.view;
+  }
+  async function liveness(){
+    // The independent public DID read may restart once on a verified
+    // transition. Any refusal, missing proof or second change fails closed.
+    const first=await readView();
+    const result=first.moved?await readView(first.moved):first;
+    ensure(!result.moved);
+    return result.view.checked;
+  }
 
   // Equality only. No facet data, approval or new deadline is returned.
   // The publisher must retain its original verified view, enforce the
@@ -136,7 +163,7 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
       try {
         ensure(fields(context,'issuerAddress issuerDid kid')&&context.issuerDid===did&&
           context.issuerAddress===issuer&&context.kid===did+'#'+keyId&&keyId===keys['es256-vc-jose']);
-        const vc=(await liveness()).find(entry=>entry.keyId===keyId);
+        const vc=(await publicationView()).checked.find(entry=>entry.keyId===keyId);
         ensure(vc);
         return {ok:true as const,facet:vc.facet};
       }catch{return {ok:false as const,reason:'issuer_key_unresolved' as const};}

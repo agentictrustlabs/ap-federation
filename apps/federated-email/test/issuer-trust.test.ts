@@ -315,6 +315,44 @@ it('resolves both enrolled facets together on one canonical state, with separate
     expect(read).toMatchObject({blockHash:checkpoint.hash,requireCanonical:true});
     expect(read).not.toHaveProperty('blockNumber');
   }
+  // Only a completed, verified forward transition permits a fresh
+  // public read. Keep holder resolution and bounded publication strict.
+  const next={...checkpoint,height:checkpoint.height+1,timestamp:checkpoint.timestamp+1,
+    hash:word(101),stateRoot:word(102)};
+  const later={...next,height:next.height+1,timestamp:next.timestamp+1,hash:word(103)};
+  const sequence=(points:typeof checkpoint[])=>{
+    count=0;mode='ok';
+    let tip=checkpoint;
+    const gateway={...client,
+      getBlockNumber:async()=>BigInt(tip.height),
+      async getBlock({blockNumber:n}:{blockNumber:bigint}){
+        if(n===0n)return {hash:profile.genesisHash};
+        if(n!==BigInt(tip.height))throw Error('unknown height');
+        return {number:n,hash:tip.hash,stateRoot:tip.stateRoot,timestamp:BigInt(tip.timestamp)};
+      },
+    };
+    return createFacetReader(commonsPins,enrollment,core,{...options,client:gateway as unknown as Client,
+      commons:{async verifiedHead(){tip=points[count++]!;return tip;}}});
+  };
+  watched.length=0;
+  expect((await sequence([checkpoint,next,next,next]).liveness()).length).toBe(2);
+  expect(count).toBe(4);
+  for(const blockHash of [checkpoint.hash,next.hash])
+    expect(watched.filter(read=>(read as Selector).blockHash===blockHash)).toHaveLength(watched.length/2);
+  await expect(sequence([checkpoint,next,next,later]).liveness()).rejects.toThrow();
+  expect(count).toBe(4);
+  await expect(sequence([checkpoint,next,checkpoint]).liveness()).rejects.toThrow();
+  expect(count).toBe(3);
+  await expect(sequence([checkpoint,next]).publicationView()).rejects.toThrow();
+  expect(count).toBe(2);
+  expect((await sequence([checkpoint,next]).resolveFacet(keyId,context)).ok).toBe(false);
+  expect(count).toBe(2);
+  for(const fail of ['signature','invalid','alias','revoked','expired','substitution']){
+    const reader=sequence([checkpoint,next,next,next]);
+    mode=fail;
+    await expect(reader.liveness()).rejects.toThrow();
+    expect(count).toBeLessThanOrEqual(2);
+  }
   mode='ok';
   const tampered=structuredClone(enrollment);
   tampered.facets[1]!.document.facet.publicKeyJwk=facets[0]!.document.facet.publicKeyJwk;
