@@ -55,7 +55,17 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Ret
     const slots=core.restoreCredentialStatusSlots(meta.head,meta.histories);
     const check=()=>ensure(revision()===version);
     check();
-    return {version,keys,meta,slots,check,verifyBatches};
+    // Bind a short publication to the exact inventory, index and ciphertexts.
+    // Recheck even same-revision storage damage without asking the custodian
+    // to unwrap the same inventory at each step of a single publication.
+    const intact=()=>{
+      check();
+      ensure(current()?.sealed===row?.sealed&&
+        Number(sql.exec('SELECT COUNT(*) AS n FROM batches').toArray()[0]?.n)===version&&
+        digest({keys:sql.exec('SELECT tag,revision FROM lookup ORDER BY tag').toArray()})===meta.index);
+      verifyBatches();
+    };
+    return {version,keys,meta,slots,check,verifyBatches,intact};
   }
 
   async function transaction<T>(work:(tx:IssuerTransaction)=>Promise<T>,guard?:()=>void) {

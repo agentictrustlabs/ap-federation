@@ -266,17 +266,22 @@ it('binds one verified challenge to an encrypted reservation, released inventory
   expect((await open().source.restore(head!)).map(s=>s.list)).toEqual([pins.profile.keyId,pins.profile.tokenList]);
   expect(await open().source.authorizeRelease({...head!,sequence:2})).toBe(false);
   await expect(open().source.restore({...head!,inventoryDigest:word('9')})).rejects.toThrow();
+  const projection=await open().source.projection();
+  expect(projection.head).toEqual(head);
+  projection.check();
   published=true;
   const offered=await offer();
   expect(offered.format).toBe('vc+jwt');
   state.grant=false;
   expect(await open().source.current()).toBeNull();
-  expect(await open().source.authorizeRelease(head!)).toBe(false);
+  // A valid head alone never authorizes a final release after withdrawal.
+  expect(await open().source.authorizeRelease(projection.head)).toBe(false);
   state.grant=true;
   const stored=JSON.stringify(['batches','lookup','inventory'].map(t=>db.prepare('SELECT * FROM '+t).all()));
   for(const secret of [offered.credential!,approved.subject,approved.mailboxVersion,approved.request,reservation,state.mailbox])
     expect(stored).not.toContain(secret);
   db.exec('DELETE FROM lookup WHERE tag=(SELECT tag FROM lookup LIMIT 1)');
+  expect(()=>projection.check()).toThrow();
   expect(await open().source.current()).toBeNull();
   expect((await offer()).state).toBe('refused');
 });

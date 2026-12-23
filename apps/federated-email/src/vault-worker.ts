@@ -1,3 +1,4 @@
+import {PublicationWindows} from './publication-window.js';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {issuerWrapper,type VaultKeys} from './issuer-envelopes.js';
 import {createPrivateVault,type Ports,type VaultCore,type VaultPins,type VerifiedStatusHead} from './issuer-vault.js';
@@ -15,6 +16,18 @@ let core:VaultCore;
 export function useCore(locked:VaultCore){core=Object.freeze(locked);}
 
 export class IssuerRecords extends DurableObject<Environment> {
+  #publications=new PublicationWindows();
+  async openPublication(){return this.#publications.open(()=>this.#vault().source.projection());}
+  async guardPublication(id:string,action:'current'|'restore'){
+    if(action!=='current'&&action!=='restore')throw Error('invalid_publication_read');
+    return this.#publications.check(id,action);
+  }
+  async finishPublication(id:string) {
+    const head=this.#publications.check(id,'finish');
+    if(Array.isArray(head))return false;
+    return this.#vault().source.authorizeRelease(head);
+  }
+  async closePublication(id:string){this.#publications.close(id);}
   #vault(){
     const pins:VaultPins=JSON.parse(this.env.EMAIL_VAULT);
     const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS,this.env.AKCS);
@@ -59,6 +72,14 @@ export class IssuerState extends WorkerEntrypoint<Environment> {
 }
 
 export class StatusSource extends WorkerEntrypoint<Environment> {
+  async openPublication(){return confined(()=>records(this.env).openPublication());}
+  async guardPublication(id:string,action:'current'|'restore'){
+    return confined(async()=>({value:await records(this.env).guardPublication(id,action)}));
+  }
+  async finishPublication(id:string){
+    try{return await records(this.env).finishPublication(id);}catch{return false;}
+  }
+  async closePublication(id:string){await records(this.env).closePublication(id);}
   async current(){try{return await records(this.env).candidate();}catch{return null;}}
   async restore(head:VerifiedStatusHead){return confined(()=>records(this.env).restore(head));}
   async authorizeRelease(head:VerifiedStatusHead){
