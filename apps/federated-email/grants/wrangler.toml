@@ -1,0 +1,26 @@
+name = "ap-home-trust-grants"
+main = "../trust/dist/worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[build]
+command = "node ../trust/bundle.mjs"
+
+# Relying operator supplies its own EMAIL_TRUST_PINS and COMMONS_RPC_TOKEN.
+# Never delegate an issuer decision to the issuer's TRUST service.
+[env.split]
+name = "ap-home-trust-grants-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[env.split.services]]
+binding = "ROLE_STATUS"
+service = "ap-federation-email-grant-status-split"
+
+[[env.split.services]]
+binding = "COMMONS_QBFT"
+service = "ap-federation-commons-qbft-split"

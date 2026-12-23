@@ -1,3 +1,5 @@
+import {createFacetReader,type FacetCore,type Enrolled} from '../src/facet-reader.js';
+import {testCustodian} from './test-custodian.js';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {expect,it} from 'vitest';
@@ -162,4 +164,86 @@ it.runIf(!!checkout).each([false,true])('authenticates the current role at one b
     }
   }
   expect(mismatched).toBe(false);
+});
+
+it.runIf(!!checkout)('resolves both enrolled facets together on one canonical state, with separate grant and reader decisions',async()=>{
+  const load=(pkg:string)=>import(pathToFileURL(resolve(checkout!,'packages',pkg,'dist/index.js')).href);
+  const privacy=await load('privacy-credentials'),attestations=await load('attestations'),trust=await load('issuer-trust');
+  const core:FacetCore={...privacy,...attestations,readAgentType:trust.readAgentType};
+  const enrollment:Enrolled={did:'did:web:mail.example.invalid:a:'+issuerAddress,facets:[]};
+  const rows=new Map<Hex,Record<string,unknown>>(),signatures=new Map<Hex,Hex>();
+  for(const suite of ['es256-vc-jose','es256-sd-jwt'] as const){
+    const keyId='issuer-key:'+suite.slice(6)+':email-verified-v1';
+    const facet={type:'IssuerKeyFacetV1' as const,subjectAgent:issuerAddress,suite,keyId,credentialTypes:[definition.id],
+      publicKeyJwk:{...testCustodian().jwk,kty:'EC' as const,crv:'P-256' as const},
+      validFrom:new Date(1000*(at-1)).toISOString(),validUntil:new Date(1000*(at+10)).toISOString()};
+    const facetHash=await privacy.computeFacetHash(facet);
+    const credentialHash=('0x'+facetHash.slice(7)) as Hex;
+    const fields={credentialHash,subject:issuerAddress,issuer:issuerAddress,party2:zeroAddress,refUID:zeroHash,
+      credentialType:keccak256(toBytes('issuer-key-facet')),schemaId:keccak256(toBytes('ap.issuer-key-facet.v1'))};
+    const attestation=core.computeAttestationUid({...fields,salt:BigInt(credentialHash)});
+    const signature=word(rows.size+1,65);
+    signatures.set(credentialHash,signature);
+    rows.set(attestation,{...fields,uid:attestation,bilateralConsentRef:zeroHash,offchainCredentialStatusList:zeroHash,
+      epochBucket:1n,revocationEpochBucket:0n});
+    enrollment.facets.push({suite,attestation,akcsKeyId:crypto.randomUUID(),document:{facet,facetHash,signature}});
+  }
+  let mode='ok',count=0;
+  const {did,facets}=enrollment;
+  const {keyId}=facets[0]!.document.facet;
+  const context={issuerDid:did,issuerAddress,kid:did+'#'+keyId};
+  const watched:unknown[]=[];
+  type Selector={blockNumber?:bigint;blockHash?:Hex;requireCanonical?:boolean};
+  const client={
+    async getChainId(){return profile.chainId;},
+    async getBlockNumber(){return BigInt(checkpoint.height);},
+    async getBlock(args:{blockNumber:bigint}){
+      if(args.blockNumber===0n)return {hash:profile.genesisHash};
+      if(args.blockNumber!==BigInt(checkpoint.height))throw Error('unapproved block');
+      return {number:args.blockNumber,hash:checkpoint.hash,timestamp:BigInt(checkpoint.timestamp),
+        stateRoot:mode==='movement'&&count===2?word(101):checkpoint.stateRoot};
+    },
+    async getCode(s:Selector){watched.push(s);return '0x6080';},
+    async readContract(s:Selector & {address:Hex;args:Hex[];functionName:string}){
+      watched.push(s);
+      switch(s.functionName){
+        case 'isAccountFromFactory':return mode!=='substitution';
+        case 'isCustodian':return s.args[0]===commonsPins.issuerCustodian;
+        case 'custodianCount':return 1n;
+        case 'passkeyCount':case 'custodyEpoch':return 0n;
+        case 'getBytes32Property':return keccak256(toBytes('service'));
+        case 'isValidSignature':return s.address===issuerAddress&&signatures.get(s.args[0]!)===s.args[1]&&mode!=='signature'?'0x1626ba7e':'0xffffffff';
+        case 'getAttestation':{
+          const row=rows.get(s.args[0]!);
+          return mode==='alias'?{...row,uid:word(29)}:row;
+        }
+        case 'isValid':return mode!=='invalid'||s.args[0]!==facets[1]!.attestation;
+        case 'isContentRevoked':return mode==='revoked';
+        default:throw Error('unapproved operation');
+      }
+    },
+  };
+  const options={client:client as unknown as Client,commons:{async verifiedHead(){count++;return mode==='missing'?null:checkpoint;}},
+    now:()=>mode==='expired'&&count===2?at+10:at};
+  const live=createFacetReader(commonsPins,enrollment,core,options);
+  expect(await live.resolveFacet(keyId,{...context,kid:'mismatch'})).toEqual({ok:false,reason:'issuer_key_unresolved'});
+  expect(count).toBe(0);
+  expect(await live.liveness()).toEqual(facets.map(f=>({keyId:f.document.facet.keyId,live:true,facet:f.document.facet})));
+  expect(count).toBe(2);
+  expect(await live.resolveFacet(keyId,context)).toEqual({ok:true,facet:facets[0]!.document.facet});
+  for(const scenario of ['missing','movement','signature','invalid','alias','revoked','expired','substitution']){
+    count=0;mode=scenario;
+    expect((await live.resolveFacet(keyId,context)).ok,mode).toBe(false);
+  }
+  expect(watched.length).toBeGreaterThan(20);
+  for(const read of watched){
+    expect(read).toMatchObject({blockHash:checkpoint.hash,requireCanonical:true});
+    expect(read).not.toHaveProperty('blockNumber');
+  }
+  mode='ok';
+  const tampered=structuredClone(enrollment);
+  tampered.facets[1]!.document.facet.publicKeyJwk=facets[0]!.document.facet.publicKeyJwk;
+  expect(()=>createFacetReader(commonsPins,tampered,core,options)).toThrow();
+  tampered.facets[1]!.document.facet.publicKeyJwk=testCustodian().jwk as typeof tampered.facets[1]['document']['facet']['publicKeyJwk'];
+  await expect(createFacetReader(commonsPins,tampered,core,options).liveness()).rejects.toThrow();
 });

@@ -1,0 +1,22 @@
+name = "ap-home-trust-facets"
+main = "dist/worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[build]
+command = "node bundle.mjs"
+
+# Relying operator supplies its own EMAIL_TRUST_PINS, EMAIL_FACETS and
+# COMMONS_RPC_TOKEN. The publisher can read both facets in one RPC.
+[env.split]
+name = "ap-home-trust-facets-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[env.split.services]]
+binding = "COMMONS_QBFT"
+service = "ap-federation-commons-qbft-split"

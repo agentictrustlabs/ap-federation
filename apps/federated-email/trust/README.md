@@ -42,3 +42,5 @@ By default the reader requires the RPC finalized tag. For AP Commons install the
 ```
 
 Use the same read-only gateway subscription for the two Workers, installed separately through their private `COMMONS_RPC_TOKEN` secret bindings. An unavailable proof, changed block or expired grant status stops authorization. No mode retries another finality source.
+
+For a separate relying deployment, use the [private facet and grant readers](../facets/README.md).
