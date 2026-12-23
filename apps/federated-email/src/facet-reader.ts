@@ -1,11 +1,11 @@
 import {importJWK} from 'jose';
 // Private relying-side reader. The caller selects neither an account,
 // contract, JWK, grant nor block. Both suites share a single QBFT snapshot.
-import {keccak256,toBytes,zeroHash,zeroAddress,type Address,type Hex} from 'viem';
+import {keccak256,numberToHex,toBytes,zeroHash,zeroAddress,type Address,type Hex} from 'viem';
 import {parseIssuerDidWeb} from '@agenticprimitives/verifiable-credentials';
-import {profile,type CommonsFinality} from './commons-qbft.js';
+import {checkBlock,checkGenesis,profile,requireFresh,samePoint,type Checkpoint,type CommonsFinality,type HeaderReader} from './commons-qbft.js';
 import {emailFacetKeys as keys} from './email-resources.js';
-import {commonsClient} from './commons-reader.js';
+import {commonsClient,commonsHeaders} from './commons-reader.js';
 import {finalizedSnapshot,issuerSettings,type Client,type Core,type Pins} from './issuer-trust.js';
 
 type Suite='es256-vc-jose'|'es256-sd-jwt';
@@ -40,7 +40,7 @@ function ensure(ok:unknown):asserts ok {if(!ok)throw Error('issuer_facets_unavai
 const fields=(x:object,expected:string)=>Object.keys(x).sort().join(' ')===expected;
 
 export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,options:{
-  commons:CommonsFinality;readToken?:string;client?:Client;now?:()=>number;
+  commons:CommonsFinality;headers?:HeaderReader;readToken?:string;client?:Client;now?:()=>number;
 }) {
   const p=structuredClone(input),{did,facets}=structuredClone(enrollment);
   const {issuer,resources}=issuerSettings(p);
@@ -66,7 +66,7 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
   ensure(seen.size===2&&points.size===2&&ids.size===2);
   const client=options.client??commonsClient(options.readToken);
   const clock=options.now??(()=>Math.floor(Date.now()/1000));
-  async function liveness() {
+  async function publicationView() {
     const at=clock();
     const snap=await finalizedSnapshot(client,p,{now:at},clock,options.commons);
     const chain=snap.reader.client;
@@ -101,10 +101,37 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
     ensure(await snap.recheck());
     const exit=clock();
     ensure(exit>=at&&exit<snap.freshUntil&&checked.every(row=>core.issuerKeyFacetValidAt(row.facet,exit)));
-    return structuredClone(checked);
+    const freshUntil=Math.min(snap.freshUntil,...checked.map(({facet})=>facet.validUntil?
+      Math.floor(Date.parse(facet.validUntil)/1000):snap.freshUntil));
+    ensure(snap.point&&exit<freshUntil);
+    return structuredClone({checked,point:snap.point,freshUntil});
+  }
+  async function liveness(){return (await publicationView()).checked;}
+
+  // Equality only. No facet data, approval or new deadline is returned.
+  // The publisher must retain its original verified view, enforce the
+  // shorter publication deadline and repeat the full check at release.
+  async function samePublicationHead(input:Checkpoint) {
+    try{
+      const point=structuredClone(input);
+      ensure(fields(point,'epoch hash height stateRoot timestamp'));
+      const start=clock();
+      requireFresh(point,start);
+      const valid=(at:number)=>facets.every(f=>core.issuerKeyFacetValidAt(f.document.facet,at));
+      ensure(valid(start));
+      const read=options.headers??commonsHeaders(options.readToken!);
+      const [chain,genesis,header,height]=await Promise.all([
+        read.chainId(),read.header(0),read.header(point.height),read.height(),
+      ]);
+      ensure(chain===numberToHex(profile.chainId)&&height===numberToHex(point.height));
+      const observed=await checkBlock(header,point.height,checkGenesis(genesis),clock());
+      const end=clock();
+      requireFresh(observed,end);
+      return end>=start&&valid(end)&&samePoint(point,observed);
+    }catch{return false;}
   }
   return {
-    liveness,
+    liveness,publicationView,samePublicationHead,
     async resolveFacet(keyId:string,context:{issuerDid:string;issuerAddress:Address;kid:string}){
       try {
         ensure(fields(context,'issuerAddress issuerDid kid')&&context.issuerDid===did&&
