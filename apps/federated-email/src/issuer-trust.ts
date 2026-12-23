@@ -6,7 +6,7 @@ import {readAttestation,isAttestationValid,isAttestationContentRevoked,contentId
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {GrantQuery,Grant,IssuerCore} from '@ap-federation/federated-email';
 import {emailResources} from './email-resources.js';
-import {profile,requireFresh,type CommonsFinality} from './commons-qbft.js';
+import {profile,requireFresh,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
 import {commonsClient} from './commons-reader.js';
 
 type Trust = Pick<IssuerCore,'resolveProtectedRole'|'checkIssuanceProfile'>;
@@ -26,18 +26,23 @@ export interface GrantStatus {
 // credential across calls. Every use requires a new authenticated check by
 // the standing authority, matching the live chain and the active revision.
 export class RecentEndorsements {
-  #pair?:{scope:Hex;until:number;records:SignedStatus[]};
-  remember(scope:Hex,until:number,records:SignedStatus[]){
+  #pair?:{scope:Hex;until:number;records:SignedStatus[];point:Checkpoint};
+  point(scope:Hex,when:number,now:()=>number){
+    const p=this.#pair;
+    if(p&&p.scope===scope&&p.until>now()+6&&p.records.every(({record})=>record.query.at<=when))
+      return structuredClone(p.point);
+  }
+  remember(scope:Hex,until:number,records:SignedStatus[],point?:Checkpoint){
     const [a,b]=records.map(r=>r.record);
-    if(records.length!==2||!a||!b||a.status!=='valid'||b.status!=='valid'||
+    if(!point||point.hash!==a?.query.blockHash||records.length!==2||!a||!b||a.status!=='valid'||b.status!=='valid'||
       a.query.nonce===b.query.nonce||a.query.grantDigest===b.query.grantDigest||
       a.query.at!==b.query.at||a.query.blockHash!==b.query.blockHash||
       a.sequence!==b.sequence||a.revision!==b.revision)return;
-    this.#pair={scope,until:Math.min(until,a.freshUntil,b.freshUntil,a.query.at+30),records:structuredClone(records)};
+    this.#pair={scope,point:structuredClone(point),until:Math.min(until,a.freshUntil,b.freshUntil,a.query.at+30),records:structuredClone(records)};
   }
   async current(scope:Hex,block:Hex,when:number,now:()=>number,source:GrantStatus){
     const pair=this.#pair;
-    if(!pair||scope!==pair.scope||!source.recheck||pair.until<=now()+10||
+    if(!pair||scope!==pair.scope||!source.recheck||pair.until<=now()+6||
       !pair.records.every(({record:r})=>r.query.blockHash===block&&r.query.at<=when))return;
     if(await source.recheck(structuredClone(pair.records))!==true){
       if(pair===this.#pair)this.#pair=undefined;
@@ -117,12 +122,25 @@ export function issuerSettings(p:Pins){
   return {root,issuer,resources,expected:{...scope,rootDigest:p.rootDigest,subject:p.issuer,role:'issuer'}};
 }
 
-export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQuery,'now'>,now:()=>number,commons?:CommonsFinality) {
+export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQuery,'now'>,now:()=>number,commons?:CommonsFinality,previous?:Checkpoint) {
   const qbft=p.finality===profile.finality;
   const head=async():Promise<Block>=>{
     if(qbft) {
       // The private verifier checks every successor and both seals. Require
       // our own gateway view to match that exact signed state commitment.
+      // A short-lived endorsement supplies only a proposed checkpoint.
+      // Check it at both boundaries. No cached head can establish finality.
+      if(previous&&commons?.sameLiveHead){
+        const number=BigInt(previous.height);
+        const [same,b,height]=await Promise.all([commons.sameLiveHead(previous),
+          client.getBlock({blockNumber:number}),client.getBlockNumber({cacheTime:0})]);
+        if(same===true){
+          requireFresh(previous,now());
+          requireThat(height===number&&b.number===number&&b.hash===previous.hash&&b.stateRoot===previous.stateRoot&&
+            b.timestamp===BigInt(previous.timestamp));
+          return {number,hash:b.hash,timestamp:b.timestamp,stateRoot:b.stateRoot};
+        }
+      }
       const point=await commons?.verifiedHead();
       if(!point)throw Error('missing_finality');
       requireFresh(point,now());
@@ -213,7 +231,9 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
         const at=now();
         if(type!=='EmailVerified'|| !Number.isSafeInteger(q.now)||q.now>at || at-q.now>15 ||
           !equal(q,{...expected,now:q.now})) return {decision:'deny'};
-        const snap=await finalizedSnapshot(client,p,q,now,options.commons);
+        const recent=qbft?options.recent:undefined;
+        const scope=digest(p);
+        const snap=await finalizedSnapshot(client,p,q,now,options.commons,recent?.point(scope,q.now,now));
         // Core authenticates links in order. Prefetch only the immutable
         // chain reads for the two operator-pinned links, never a status.
         // Core still checks every proof, in order, against those responses.
@@ -233,8 +253,6 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
           ...(qbft?p.links.map(prepare):[]),
         ] as const);
         if(!service||!authority||subject.type!=='service'||parent.type!=='org')return {decision:'deny'};
-        const recent=qbft?options.recent:undefined;
-        const scope=digest(p);
         const pair=await recent?.current(scope,snap.blockHash,q.now,now,status);
         const signed:SignedStatus[]=[];
         const result=await core.resolveProtectedRole(q,p.links,{
@@ -275,7 +293,7 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
         if(result.checkedAt!==q.now || result.path.length!==2 || result.leafDigest!==digest(p.links[1]!.grant) ||
           !await snap.recheck() || now()<at || result.freshUntil<=now() || result.freshUntil>snap.freshUntil)
           return {decision:'indeterminate'};
-        if(!pair)recent?.remember(scope,result.freshUntil,signed);
+        if(!pair)recent?.remember(scope,result.freshUntil,signed,snap.point);
         return {decision:'match',checkedAt:q.now,freshUntil:result.freshUntil,leafDigest:result.leafDigest,
           path:result.path.map(({role,subject})=>({role,subject}))} satisfies Grant;
       }catch{return {decision:'indeterminate'};}
