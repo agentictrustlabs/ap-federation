@@ -323,6 +323,10 @@ importers:
         version: 4.93.0(@cloudflare/workers-types@4.20260605.1)
 
   packages/federated-email:
+    dependencies:
+      jose:
+        specifier: 6.3.1
+        version: 6.3.1
     devDependencies:
       '@types/node':
         specifier: ^22.10.0
@@ -1362,6 +1366,9 @@ packages:
     resolution: {integrity: sha512-I1fSfDCZL5P0v33sVqeTDSpcstAg/N+wF5HS033mogOVIp4B+oHC7oOCsA3axAbBSGTJ8QubbNmnIRN/h8U7hg==}
     peerDependencies:
       ws: '*'
+
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
   kleur@4.1.5:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
@@ -2454,6 +2461,8 @@ snapshots:
   isows@1.0.7(ws@8.20.1):
     dependencies:
       ws: 8.20.1
+
+  jose@6.3.1: {}
 
   kleur@4.1.5: {}
 

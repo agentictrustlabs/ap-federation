@@ -33,6 +33,8 @@ export const CLIENT_KEY_BINDING_HEADER = 'x-ap-client-key-binding';
 export const PUBLIC_ROUTES: ReadonlyArray<{ method: string; path: string | RegExp; why: string }> = [
   { method: 'OPTIONS', path: /.*/, why: 'CORS preflight' },
   { method: 'GET', path: '/', why: 'health' },
+  { method: 'POST', path: '/trqp/authorization', why: 'read-only public accreditation evidence' },
+  { method: 'POST', path: '/trqp/recognition', why: 'read-only public recognition policy evidence' },
   { method: 'GET', path: '/health', why: 'health' },
   { method: 'POST', path: '/federation/challenge', why: 'a stateless nonce for a named subject; no row, no decision' },
   { method: 'GET', path: '/federation/challenge', why: 'answers 405 with how to ask (a subject never rides in a URL)' },
