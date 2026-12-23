@@ -17,8 +17,35 @@ type Block = {number:bigint;hash:Hex;timestamp:bigint;stateRoot:Hex};
 type Binding = {authority:string;grantDigest:Hex;statusRef:Hex};
 type Challenge = Binding & {type:'ap.email.grant-status-query.v1';nonce:string;at:number;blockHash:Hex};
 type Status = {query:Challenge;revision:Hex;sequence:number;freshUntil:number;status:'valid'|'revoked'|'suspended'};
+type SignedStatus={record:Status;signature:Hex};
 export interface GrantStatus {
-  read(query:Challenge):Promise<{record:Status;signature:Hex}|null>;
+  read(query:Challenge):Promise<SignedStatus|null>;
+  recheck?(pair:SignedStatus[]):Promise<boolean>;
+}
+// Public endorsements only. Never carry a verdict, session, client or
+// credential across calls. Every use requires a new authenticated check by
+// the standing authority, matching the live chain and the active revision.
+export class RecentEndorsements {
+  #pair?:{scope:Hex;until:number;records:SignedStatus[]};
+  remember(scope:Hex,until:number,records:SignedStatus[]){
+    const [a,b]=records.map(r=>r.record);
+    if(records.length!==2||!a||!b||a.status!=='valid'||b.status!=='valid'||
+      a.query.nonce===b.query.nonce||a.query.grantDigest===b.query.grantDigest||
+      a.query.at!==b.query.at||a.query.blockHash!==b.query.blockHash||
+      a.sequence!==b.sequence||a.revision!==b.revision)return;
+    this.#pair={scope,until:Math.min(until,a.freshUntil,b.freshUntil,a.query.at+30),records:structuredClone(records)};
+  }
+  async current(scope:Hex,block:Hex,when:number,now:()=>number,source:GrantStatus){
+    const pair=this.#pair;
+    if(!pair||scope!==pair.scope||!source.recheck||pair.until<=now()+10||
+      !pair.records.every(({record:r})=>r.query.blockHash===block&&r.query.at<=when))return;
+    if(await source.recheck(structuredClone(pair.records))!==true){
+      if(pair===this.#pair)this.#pair=undefined;
+      return;
+    }
+    if(now()>=pair.until)throw Error('expired_endorsement');
+    return structuredClone(pair);
+  }
 }
 type Link={grant:Record<string,unknown>;uid:Hex;signature:Hex};
 export interface Pins {
@@ -160,7 +187,7 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
 }
 
 export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
-  options:{now?:()=>number;client?:Client;commons?:CommonsFinality;readToken?:string}={}):Trust {
+  options:{now?:()=>number;client?:Client;commons?:CommonsFinality;readToken?:string;recent?:RecentEndorsements}={}):Trust {
   const p=structuredClone(input);
   const {root,issuer,resources,expected}=issuerSettings(p);
   const now=options.now??clock;
@@ -204,6 +231,10 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
           ...(qbft?p.links.map(prepare):[]),
         ] as const);
         if(!service||!authority||subject.type!=='service'||parent.type!=='org')return {decision:'deny'};
+        const recent=qbft?options.recent:undefined;
+        const scope=digest(p);
+        const pair=await recent?.current(scope,snap.blockHash,q.now,now,status);
+        const signed:SignedStatus[]=[];
         const result=await core.resolveProtectedRole(q,p.links,{
           async finalized(id,when) {
             if(id!==p.chainId || when!==q.now)return null;
@@ -221,23 +252,28 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
           },
           async status(binding,when) {
             if(binding.authority!==p.root || when!==q.now)return null;
-            const query:Challenge={type:'ap.email.grant-status-query.v1',nonce:crypto.randomUUID(),
-              ...binding,at:when,blockHash:snap.blockHash};
-            const result=await status.read({...query});
+            const prior=pair?.records[signed.length];
+            if(pair&&!prior)return null;
+            const query:Challenge={type:'ap.email.grant-status-query.v1',nonce:prior?.record.query.nonce??crypto.randomUUID(),
+              ...binding,at:prior?.record.query.at??when,blockHash:snap.blockHash};
+            const result=prior??await status.read({...query});
             if(!result)return null;
             const record=result.record;
             if(!equal(record.query,query)||!hash(record.revision)||!Number.isSafeInteger(record.sequence)||
               record.sequence<1 || !Number.isSafeInteger(record.freshUntil)||record.freshUntil<=now()||
-              record.freshUntil>when+60 || !['valid','suspended','revoked'].includes(record.status) ||
+              record.freshUntil>query.at+60 || !['valid','suspended','revoked'].includes(record.status) ||
               !/^0x[0-9a-fA-F]{130}$/.test(result.signature) ||
               !await snap.reader.verifier.verifyHash({address:root,hash:digest(record),signature:result.signature}))return null;
-            return {...binding,status:record.status,checkedAt:when,freshUntil:record.freshUntil};
+            signed.push(result);
+            return {...binding,status:record.status,checkedAt:when,
+              freshUntil:Math.min(record.freshUntil,pair?.until??record.freshUntil)};
           },
         });
         if(result.decision!=='match')return {decision:result.decision};
         if(result.checkedAt!==q.now || result.path.length!==2 || result.leafDigest!==digest(p.links[1]!.grant) ||
           !await snap.recheck() || now()<at || result.freshUntil<=now() || result.freshUntil>snap.freshUntil)
           return {decision:'indeterminate'};
+        if(!pair)recent?.remember(scope,result.freshUntil,signed);
         return {decision:'match',checkedAt:q.now,freshUntil:result.freshUntil,leafDigest:result.leafDigest,
           path:result.path.map(({role,subject})=>({role,subject}))} satisfies Grant;
       }catch{return {decision:'indeterminate'};}
