@@ -4,6 +4,7 @@ import {importJWK} from 'jose';
 import {keccak256,toBytes,zeroHash,zeroAddress,type Address,type Hex} from 'viem';
 import {parseIssuerDidWeb} from '@agenticprimitives/verifiable-credentials';
 import {profile,type CommonsFinality} from './commons-qbft.js';
+import {emailFacetKeys as keys} from './email-resources.js';
 import {commonsClient} from './commons-reader.js';
 import {finalizedSnapshot,issuerSettings,type Client,type Core,type Pins} from './issuer-trust.js';
 
@@ -35,10 +36,6 @@ export interface FacetCore extends Pick<Core,'readAgentType'> {
 }
 const credentialType=keccak256(toBytes('issuer-key-facet'));
 const schemaId=keccak256(toBytes('ap.issuer-key-facet.v1'));
-const keys={
-  'es256-vc-jose':'issuer-key:vc-jose:email-verified-v1',
-  'es256-sd-jwt':'issuer-key:sd-jwt:email-verified-v1',
-};
 function ensure(ok:unknown):asserts ok {if(!ok)throw Error('issuer_facets_unavailable');}
 const fields=(x:object,expected:string)=>Object.keys(x).sort().join(' ')===expected;
 

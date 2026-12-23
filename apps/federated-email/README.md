@@ -41,7 +41,19 @@ pnpm --filter @ap-federation/email-receipt run deploy --env split --dry-run
 
 The independent [catalog](https://email.agenticprimitives.net/.well-known/ap-email-resources.json) publishes the versioned definition, subject schema, policy and term mappings. Resolve each URI and verify its canonical digest against the independently approved grant before installation. Treat any change to the v1 data as a new version. The descriptor supplies no trust root or issuance rights.
 
-Deploy from `resources/` using `node ../../../scripts/wrangler-deploy.mjs --env split` after checking the configuration digest and tests. Attach only the dedicated catalog origin, with no DNS overrides. This read-only Worker has no credentials or service bindings. The issuer and its receipt verifier stay private.
+The catalog keeps its five static URLs available independently of enrollment. For a live issuer, set `EMAIL_ISSUER_ADDRESS` to the lowercase, nonzero Commons address from the approved enrollment. Leave the pin unset to serve only the static documents. Bind `TRUST_FACETS` to the independently installed [facet reader](facets/README.md) and `PUBLICATION` to the private publication reader. Keep mail, vault access, custody and signing off the public Worker.
+
+The public surface accepts GET and HEAD only. It builds `/a/<address>/did.json` with registry-kit from both live facets. It asks `PUBLICATION.serve(url)` for the verified current revision and the three approved status lists. The publisher returns `{body,contentType}` for the exact absolute URL, or `null` if the approved set is unavailable. No live response is cached. A failed check returns 503 without operator details.
+
+| Path | Media type |
+| --- | --- |
+| `/a/<address>/did.json` | `application/did+json` |
+| `/status/revision` | `application/ap-status-revision+jwt` |
+| `/status/issuer-key%3Avc-jose%3Aemail-verified-v1/revocation/0` | `application/vc+jwt` |
+| `/status/issuer-key%3Avc-jose%3Aemail-verified-v1/suspension/0` | `application/vc+jwt` |
+| `/status/issuer-key%3Asd-jwt%3Aemail-verified-v1/token/0` | `application/statuslist+jwt` |
+
+Deploy from `resources/` using `node ../../../scripts/wrangler-deploy.mjs --env split` after checking the pins, bindings and tests. Attach only the dedicated catalog origin, with no DNS overrides. The issuer and its receipt verifier stay private.
 
 ### Private holder verification
 
