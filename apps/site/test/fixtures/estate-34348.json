@@ -1,0 +1,14 @@
+{
+  "chainId": 34348,
+  "contractsGeneration": 4,
+  "agentAccountFactory": "0xAa0a4B69702145Eb5BBaA3ED3c66919aA1fa7C5c",
+  "agentAccountImplementation": "0x9773d1703125956c49BF125633017BD5b4178bAe",
+  "delegationManager": "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490",
+  "timestampEnforcer": "0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293",
+  "valueEnforcer": "0x147Bfc8736cC01566896442dac46499987C21E0d",
+  "allowedTargetsEnforcer": "0x8421F81d4F5f7f64F2e518d8b2a12ef4C1d11088",
+  "allowedMethodsEnforcer": "0x2d1C7730D29Ba8aEE1D02f59eF0BBE88b439560e",
+  "digestBindingEnforcer": "0x67A707EeAf1bCF0d529ee66E648fD15Dee8bB69E",
+  "paymentEnforcer": "0x17DD386Ecd2844494F96C8829685E4ffde0DF9fd",
+  "universalSignatureValidator": "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"
+}

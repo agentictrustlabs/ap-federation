@@ -29,7 +29,7 @@ AP_ISSUER_CORE=/path/to/core pnpm --filter @ap-federation/email-worker test
 node apps/federated-email/trust/bundle.mjs --check-core /path/to/core
 ```
 
-The release build checks the approved product lock, exact app dependencies, installed versions and exported functions before emitting the private Worker. The current product lock lacks issuer-trust and its VC package lacks the issuance profile API. After publication, use the repository's `ap upgrade` workflow and add the exact approved issuer-trust pin to the email Worker. Recheck the Foundation lock digest. Run the repository deployment wrapper from this directory with `--env split --dry-run` before release.
+The release build checks the approved product lock, exact app dependencies, installed versions and exported functions before emitting the private Worker. The email suite runs the installed Core checks and verifies every private bundle against that lock. Use the repository’s `ap upgrade` workflow to advance the pin set together. Recheck the Foundation lock digest. Run the repository deployment wrapper from this directory with `--env split --dry-run` before release.
 
 By default the reader requires the RPC finalized tag. For AP Commons install the [private QBFT reader](../qbft/README.md) and set these additional public pins in the JSON configuration. Other deployment and registry pins must also match the compiled profile.
 

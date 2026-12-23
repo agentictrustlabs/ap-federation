@@ -1,13 +1,13 @@
-// The four ops scripts that name contracts read the estate's CURRENT deployment (the pinned @agenticprimitives/contracts
-// manifest) instead of carrying generation-1 addresses.
+// Existing development records must match both the operator pins and the federation register.
 import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
 const root = new URL('../../../', import.meta.url);
 // The scripts are not part of this workspace's compilation (rootDir), so the helper is loaded by URL, not imported.
 const { deploymentFor, parseDeployment } = (await import(new URL('scripts/lib/estate-deployment.mts', root).href)) as {
-  deploymentFor: (chainId: number) => { generation: number; delegationManager: string };
+  deploymentFor: (chainId: number, file?: string) => { generation: number; delegationManager: string };
   parseDeployment: (m: Record<string, unknown>, chainId: number) => unknown;
 };
 const fed = parse(readFileSync(new URL('federation.yaml', root), 'utf8')) as { estates: Array<{ id: string; chainId: number; homeChainId?: number; delegationManager?: string }> };
@@ -16,10 +16,19 @@ describe('the deployment the scripts read', () => {
   it('is generation 4 on both chains, and agrees with the DelegationManager federation.yaml names', () => {
     for (const e of fed.estates) {
       if (!e.delegationManager) continue;
-      const home = deploymentFor(e.homeChainId ?? e.chainId);
+      const chainId = e.homeChainId ?? e.chainId;
+      const home = deploymentFor(chainId, fileURLToPath(new URL(`./fixtures/estate-${chainId}.json`, import.meta.url)));
       expect(home.generation).toBe(4);
       expect(home.delegationManager.toLowerCase(), `${e.id} on its home chain`).toBe(e.delegationManager.toLowerCase());
     }
+  });
+  it('requires an explicit manifest and pins both account authority and enforcers', () => {
+    expect(() => deploymentFor(34348, '')).toThrow(/AP_FEDERATION_DEPLOYMENT_34348/);
+    const current = JSON.parse(readFileSync(new URL('./fixtures/estate-34348.json', import.meta.url),'utf8'));
+    for (const change of [
+      {contractsGeneration: 5}, {agentAccountFactory: current.paymentEnforcer},
+      {paymentEnforcer: current.timestampEnforcer}, {allowedMethodsEnforcer: '0x' + '0'.repeat(40)},
+    ]) expect(() => parseDeployment({...current,...change}, 34348)).toThrow();
   });
   it('refuses a chain with no manifest and a manifest with a missing address', () => {
     expect(() => deploymentFor(1)).toThrow(/no deployment manifest/);

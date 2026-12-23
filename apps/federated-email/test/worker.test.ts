@@ -1,5 +1,4 @@
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {loadCore as load} from './checked-core.js';
 import {credentialDigestOf as digest} from '@agenticprimitives/verifiable-credentials';
 import {dataKeys} from './vault-custody.js';
 import {ChallengeRelease} from '../src/challenge-release.js';
@@ -215,9 +214,7 @@ it('never echoes a service error or routes to a caller-selected challenge object
   expect(await res.json()).toEqual({state:'unavailable'});
 });
 
-const checkout=process.env.AP_ISSUER_CORE;
-it.runIf(!!checkout)('binds one verified challenge to an encrypted reservation, released inventory and signed handoff',async()=>{
-  const load=(name:string)=>import(pathToFileURL(resolve(checkout!,'packages',name,'dist/index.js')).href);
+it('binds one verified challenge to an encrypted reservation, released inventory and signed handoff',async()=>{
   const vc=await load('verifiable-credentials'),envelopes=await load('vault');
   const release=new ChallengeRelease();
   const {env,approved,pins,db,post,state,storage}=await setup(release);

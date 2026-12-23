@@ -1,6 +1,6 @@
 ap-federation | Dependency licenses
 
-Dependency lock SHA-256 008f34dac8bb574e7c84218faadf02be70655aea1ad6dcab14a3798be282f21a
+Dependency lock SHA-256 dd1cf2cd1c77fb540004cafbfba19717966366ff56a5d61358d69b29a0438bd9
 
 This appendix includes notices from installed production dependencies. Some components are server-only or optional.
 
@@ -70,33 +70,32 @@ SOFTWARE.
 
 ======================================================================
 
-@agenticprimitives/a2a@0.0.0-alpha.52
-@agenticprimitives/admission@0.0.0-alpha.24
-@agenticprimitives/agent-account@1.0.0-alpha.50
-@agenticprimitives/agent-profile@1.0.0-alpha.50
-@agenticprimitives/agreements@0.0.0-alpha.47
-@agenticprimitives/attestations@0.0.0-alpha.46
-@agenticprimitives/audit@1.0.0-alpha.34
-@agenticprimitives/capability-claims@0.0.0-alpha.50
-@agenticprimitives/chain-state-viem@0.0.0-alpha.8
-@agenticprimitives/chain-state@0.0.0-alpha.6
-@agenticprimitives/connect-auth@1.0.0-alpha.34
-@agenticprimitives/content-primitives@1.0.0-alpha.44
-@agenticprimitives/delegation@1.0.0-alpha.50
-@agenticprimitives/estate-projection@0.0.0-alpha.25
-@agenticprimitives/fulfillment@0.0.0-alpha.47
-@agenticprimitives/intent-engagement@0.0.0-alpha.29
-@agenticprimitives/key-custody@1.0.0-alpha.50
-@agenticprimitives/ontology@1.0.0-alpha.34
-@agenticprimitives/privacy-credentials@0.0.0-alpha.24
-@agenticprimitives/registry-kit@0.0.0-alpha.31
-@agenticprimitives/situations@0.0.0-alpha.34
-@agenticprimitives/situations@0.0.0-alpha.36
-@agenticprimitives/types@1.0.0-alpha.50
-@agenticprimitives/types@1.0.0-alpha.52
-@agenticprimitives/verifiable-credentials@0.0.0-alpha.47
-@agenticprimitives/verifiable-credentials@0.0.0-alpha.49
-@agenticprimitives/verification-receipts@0.0.0-alpha.24
+@agenticprimitives/a2a@0.0.0-alpha.55
+@agenticprimitives/admission@0.0.0-alpha.27
+@agenticprimitives/agent-account@1.0.0-alpha.53
+@agenticprimitives/agent-profile@1.0.0-alpha.53
+@agenticprimitives/agreements@0.0.0-alpha.50
+@agenticprimitives/attestations@0.0.0-alpha.49
+@agenticprimitives/audit@1.0.0-alpha.53
+@agenticprimitives/capability-claims@0.0.0-alpha.53
+@agenticprimitives/chain-state-viem@0.0.0-alpha.11
+@agenticprimitives/chain-state@0.0.0-alpha.7
+@agenticprimitives/connect-auth@1.0.0-alpha.53
+@agenticprimitives/content-primitives@1.0.0-alpha.47
+@agenticprimitives/delegation@1.0.0-alpha.53
+@agenticprimitives/estate-projection@0.0.0-alpha.28
+@agenticprimitives/fulfillment@0.0.0-alpha.50
+@agenticprimitives/intent-engagement@0.0.0-alpha.32
+@agenticprimitives/issuer-trust@0.0.0-alpha.2
+@agenticprimitives/key-custody@1.0.0-alpha.53
+@agenticprimitives/ontology@1.0.0-alpha.53
+@agenticprimitives/privacy-credentials@0.0.0-alpha.27
+@agenticprimitives/registry-kit@0.0.0-alpha.34
+@agenticprimitives/situations@0.0.0-alpha.37
+@agenticprimitives/types@1.0.0-alpha.53
+@agenticprimitives/vault@0.0.0-alpha.7
+@agenticprimitives/verifiable-credentials@0.0.0-alpha.50
+@agenticprimitives/verification-receipts@0.0.0-alpha.27
 
 
 
@@ -308,6 +307,35 @@ SOFTWARE.
 
 ======================================================================
 
+jose@6.3.1
+
+
+
+The MIT License (MIT)
+
+Copyright (c) 2018 Filip Skokan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+======================================================================
+
 ox@0.14.29
 
 
@@ -445,29 +473,3 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
 OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
-
-======================================================================
-
-jose@6.3.1
-
-The MIT License (MIT)
-
-Copyright (c) 2018 Filip Skokan
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.

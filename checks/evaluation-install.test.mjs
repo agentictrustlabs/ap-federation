@@ -11,9 +11,14 @@ const kit = JSON.parse(readFileSync('agentic.lock.json', 'utf8')).packages['@age
 
 test('only optional devkit peer metadata is allowed', () => {
   checkLock(lock, kit);
+  // The current devkit removed the historical peer. Exercise the lock
+  // scanner with an explicit record so each negative case mutates real text.
   const peer = "      '" + name + "':\n        optional: true";
-  assert.throws(() => checkLock(lock.replace(peer, peer.replace('true', 'false')), kit));
-  assert.throws(() => checkLock(lock, 'other-kit'));
+  const fixture = "packages:\n  '@agenticprimitives/devkit@" + kit + "':\n    peerDependencies:\n"
+    + "      '" + name + "': ^0.0.0-alpha.13\n    peerDependenciesMeta:\n" + peer + "\n";
+  checkLock(fixture, kit);
+  assert.throws(() => checkLock(fixture.replace(peer, peer.replace('true', 'false')), kit));
+  assert.throws(() => checkLock(fixture, 'other-kit'));
   for (const version of ['0.0.0-alpha.13', '0.0.0-alpha.13.review.fixture']) {
     for (const section of ['importers', 'packages', 'snapshots']) {
       assert.throws(() => checkLock(lock + '\n' + section + ":\n  '" + name + '@' + version + "': {}\n", kit));

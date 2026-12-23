@@ -12,9 +12,11 @@ export async function bundlePrivate(location,name,source){
   const json=path=>JSON.parse(readFileSync(path,'utf8'));
   const args=process.argv.slice(2);
   const candidate=args.length===2&&args[0]==='--check-core'&&args[1];
-  if(!candidate&&args.length)throw Error('Pass no arguments or --check-core <built checkout>');
+  const checkLock=args.length===1&&args[0]==='--check-lock';
+  if(!candidate&&!checkLock&&args.length)throw Error('Pass no arguments, --check-lock or --check-core <built checkout>');
+  const emit=!candidate&&!checkLock;
   const out=join(here,'dist/worker.mjs');
-  if(!candidate)rmSync(out,{force:true});
+  if(emit)rmSync(out,{force:true});
   const modulePath=async(name,expected)=>{
     const id='@agenticprimitives/'+name;
     let source;
@@ -33,9 +35,9 @@ export async function bundlePrivate(location,name,source){
   const contents=await source(modulePath);
   const result=await build({stdin:{contents,resolveDir:here,loader:'ts'},external:['cloudflare:workers','node:*'],
     write:false,bundle:true,format:'esm',platform:'browser',target:'es2022',minify:true});
-  if(!candidate) {
+  if(emit) {
     mkdirSync(dirname(out),{recursive:true});
     writeFileSync(out,result.outputFiles[0].contents,{flag:'wx'});
   }
-  console.log('Private '+name+' Worker',candidate?'checked in memory':'built from lock',result.outputFiles[0].contents.length,'bytes');
+  console.log('Private '+name+' Worker',candidate?'checked in memory':checkLock?'verified from lock':'built from lock',result.outputFiles[0].contents.length,'bytes');
 }
