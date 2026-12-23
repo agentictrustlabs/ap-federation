@@ -1,6 +1,6 @@
 ap-federation | Dependency licenses
 
-Dependency lock SHA-256 656562520ccf1abe61d0d74857b79f0e4ce571518a9383f4574a85942e6ec3d0
+Dependency lock SHA-256 008f34dac8bb574e7c84218faadf02be70655aea1ad6dcab14a3798be282f21a
 
 This appendix includes notices from installed production dependencies. Some components are server-only or optional.
 
