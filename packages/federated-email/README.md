@@ -1,5 +1,7 @@
 # Independent email and name issuers
 
+For email alone, use the [private issuer Worker and separate receipt verifier](../../apps/federated-email/README.md). This path requires no naming issuer.
+
 The authenticated service agent installs `createIssuerBinding(config)` behind a private Cloudflare service binding. Keep routes, workers.dev and preview URLs disabled. The estate installs `createConnectReceiptBinding(pin)` on a **separate holder-side binding** with its independently resolved public receipt key. For both bindings use JSON POST requests to `https://issuers.internal`. All responses carry `Cache-Control: no-store`.
 
 | Path | Body | Success |

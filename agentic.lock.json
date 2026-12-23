@@ -21,7 +21,8 @@
     "@agenticprimitives/privacy-credentials-openac": "0.0.0-alpha.13",
     "@agenticprimitives/registry-kit": "0.0.0-alpha.31",
     "@agenticprimitives/types": "1.0.0-alpha.50",
-    "@agenticprimitives/verification-receipts": "0.0.0-alpha.24"
+    "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.49"
   },
   "rules": {
     "coordination-vs-orchestration": "sha256:f2754939240133643e020043fac5b7e97b2ca250e0824771d19ca578976defd6",

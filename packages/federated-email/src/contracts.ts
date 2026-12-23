@@ -117,7 +117,8 @@ export interface IssuerCore {
   credentialDigestOf(vc:object): Hex;
   bitstringStatusEntries(input:{ index:number; revocationList:string; suspensionList:string }): readonly object[];
   issueVcJwt(vc:object, opts:CredentialOptions): Promise<string>;
-  checkIssuanceProfile(type:Claim, pins:Pins, facts:IssuanceFacts): {decision:'match'|'deny'};
+  checkIssuanceProfile(type:Claim, pins:Pins, facts:IssuanceFacts):
+    {decision:'match'|'deny'} | Promise<{decision:'match'|'deny'}>;
   resolveProtectedRole(type:Claim, query:GrantQuery): Promise<Grant | {decision:'deny'|'indeterminate'}>;
   verifyNameRegistration(evidence:Registration, subject:{chainId:number;account:Hex}, nowSeconds:number):
     Promise<{ok:true; node:Hex; owner:Hex; epoch:bigint; binding:Hex; finalizedBlockHash:Hex; finalizedBlockNumber:bigint} | {ok:false}>;
@@ -177,7 +178,7 @@ export interface IssuerConfig<Proof> {
   /** Recheck consent, current request, delegated service wire and live facet.
    * Independent of proof consumption. Must compare the full request. */
   current(request:Authorized, action:Action, profile:IssuerProfile): Promise<boolean>;
-  sendCode(mailboxVersion:string, code:string): Promise<void>;
+  sendCode(mailboxVersion:string, code:string, request:EmailRequest): Promise<void>;
   /** Read a settled sponsorship/purchase from the authoritative private ledger.
    * The operation must commit to the exact registrar transaction and event. */
   settled(operationId:Hex): Promise<{
@@ -188,4 +189,12 @@ export interface IssuerConfig<Proof> {
     issuanceEvidence(reservation:Reservation, claims:Evidence): Promise<Release>;
     signCredential(issuer:string, keyId:string, message:Uint8Array, context:Release): Promise<Uint8Array>;
   };
+}
+
+/** An email-only station has no registrar, naming vault or naming signing authority. */
+export interface EmailIssuerConfig<Proof> extends Omit<IssuerConfig<Proof>,'profiles'|'vaults'|'settled'|'core'> {
+  profiles: { EmailVerified:IssuerProfile; NameRegistered?:never };
+  vaults: { EmailVerified:IssuerVault; NameRegistered?:never };
+  settled?:never;
+  core:Omit<IssuerCore,'verifyNameRegistration'> & {verifyNameRegistration?:never};
 }

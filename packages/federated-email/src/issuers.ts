@@ -2,7 +2,7 @@
 // calling estate supplies a holder proof. It never supplies the facts to sign.
 import { federationEmail, validConnection, type Observation } from './index.js';
 import { emailReceipt, verifyEmailReceipt } from './receipt.js';
-import type { Action, Authorized, Claim, EmailRequest, Entry, Hex, IssuerConfig, NameRequest, Reservation } from './contracts.js';
+import type { Action, Authorized, Claim, EmailIssuerConfig, EmailRequest, Entry, Hex, IssuerConfig, NameRequest, Reservation } from './contracts.js';
 export type * from './contracts.js';
 
 const email = 'EmailVerified';
@@ -33,18 +33,20 @@ function connection(request:Authorized) {
     { ...common, operationId:request.operationId, quoteDigest:request.quoteDigest, name:request.name };
 }
 
-export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
+export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIssuerConfig<Proof>) {
   const { core, custody, challenges, vaults } = cfg;
   const profiles = structuredClone(cfg.profiles);
   const pin = structuredClone(cfg.emailReceipt);
   const digest = core.credentialDigestOf;
   const now = cfg.now ?? Date.now;
-  const addresses = { [email]:account(profiles[email].account).account, [naming]:account(profiles[naming].account).account };
+  const addresses = { [email]:account(profiles[email].account).account, [naming]:profiles[naming] && account(profiles[naming].account).account };
   requireFact(addresses[email] !== addresses[naming] && profiles[email].did === pin.did &&
     pin.kid !== pin.did + '#' + profiles[email].keyId && !('d' in pin.publicKeyJwk) &&
     (pin.publicKeyJwk.x !== profiles[email].publicKeyJwk.x || pin.publicKeyJwk.y !== profiles[email].publicKeyJwk.y));
   for (const type of [email,naming] as const) {
     const profile = profiles[type];
+    if (!profile && type === naming && !vaults[naming]) continue;
+    requireFact(profile && vaults[type]);
     const did = core.parseIssuerDidWeb(profile.did);
     requireFact(did && did.address === addresses[type] && !('d' in profile.publicKeyJwk) &&
       Number.isSafeInteger(profile.lifetimeSeconds) && profile.lifetimeSeconds > 0 &&
@@ -55,7 +57,10 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
   }
 
   async function authorize(proof:Proof, type:Claim, op:Action['operation'], reference?:string) {
-    const action:Action = {operation:op, purpose:pinned[type].purpose, issuer:addresses[type]};
+    const selected = profiles[type], issuer = addresses[type], vault = vaults[type];
+    requireFact(selected && issuer && vault);
+    const profile = selected;
+    const action:Action = {operation:op, purpose:pinned[type].purpose, issuer};
     if (op === 'confirm' || op === 'resume') action.challenge = reference;
     else if (reference !== undefined) action.reference = reference;
     const request = structuredClone(await cfg.authorize(proof, {...action}));
@@ -67,7 +72,6 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
     if (type === email) requireFact('mailboxVersion' in request && !('operationId' in request) && validConnection(request, now()));
     else requireFact(!('mailboxVersion' in request) && hash(request.operationId) && hash(request.quoteDigest) &&
       /^[a-z0-9][a-z0-9-]{0,62}\.me$/.test(request.name) && (op !== 'registered' || request.operationId === reference));
-    const profile = profiles[type];
     const scope = pinned[type];
     const requestDigest = digest(connection(request));
     const key = digest({ issuer:profile.account, type, operation:'operationId' in request ? request.operationId : request.request });
@@ -89,11 +93,12 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
     }
 
     const grant = await standing();
-    return { request, type, profile, key, requestDigest, grant, standing };
+    return { request, type, profile, issuer, vault, key, requestDigest, grant, standing };
   }
   type Session = Awaited<ReturnType<typeof authorize>>;
 
   async function ownership(request:NameRequest) {
+    requireFact(cfg.settled && core.verifyNameRegistration);
     const payment = structuredClone(await cfg.settled(request.operationId));
     if (!payment) throw Error('pending_settlement');
     const reg = payment.registration;
@@ -137,17 +142,17 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
       receiptRef:r.receiptRef!};
   }
 
-  function documentFor(session:Session, r:Reservation) {
+  async function documentFor(session:Session, r:Reservation) {
     const { profile, type, request } = session;
     const scope = pinned[type];
     const start = seconds(r.observedAt);
     const expires = start + profile.lifetimeSeconds;
     requireFact(seconds(now()) < expires &&
-      core.checkIssuanceProfile(type,profile.pins,{
+      (await core.checkIssuanceProfile(type,profile.pins,{
         typeId:profile.typeId, issuerKind:'service', subjectKind:'person', assurance:scope.assurance,
         evidence:scope.evidence.map(kind => ({kind,observedAt:start})), suite:'es256-vc-jose',
         statusMethod:'BitstringStatusListEntry', issuedAt:start, expiresAt:expires,
-      }).decision === 'match');
+      })).decision === 'match');
     return {
       '@context':['https://www.w3.org/ns/credentials/v2', profile.context],
       id:'urn:uuid:' + r.offerRef, type:['VerifiableCredential',profile.typeId], issuer:profile.did,
@@ -162,11 +167,11 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
   async function seal(session:Session, r:Reservation) {
     const { profile, request, type } = session;
     requireFact(now() - r.observedAt < 300_000);
-    const document = documentFor(session,r);
+    const document = await documentFor(session,r);
     const credentialDigest = digest(document);
     await live(session,r);
     const credential = await core.issueVcJwt(document,{
-      facet:{subjectAgent:addresses[type], keyId:profile.keyId, suite:'es256-vc-jose',
+      facet:{subjectAgent:session.issuer, keyId:profile.keyId, suite:'es256-vc-jose',
         publicKeyJwk:profile.publicKeyJwk, credentialTypes:[profile.typeId]},
       async evidence(claims) {
         requireFact(claims.credential_digest === credentialDigest && claims.issuer_key_id === profile.keyId &&
@@ -190,12 +195,12 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
       credentialType:profile.typeId, issuedTo:account(request.subject).account, subject:request.subject,
       issuedAt:document.validFrom, ...profile.pins, observationDigest:r.evidenceDigest,
       reservationDigest:digest(r), grant:r.grant};
-    const history = core.createCredentialStatusHistory({issuer:profile.account, credentialDigest,
+    const history = await core.createCredentialStatusHistory({issuer:profile.account, credentialDigest,
       issuanceDigest:digest(issuance), policyDigest:profile.pins.policyDigest, issuedAt:seconds(r.observedAt),
       slots:[{list:'jose',index:r.slots.bitstring},{list:profile.tokenList,index:r.slots.token}]});
     await live(session,r);
     requireFact(now() - r.observedAt < 300_000);
-    return vaults[type].enroll(session.key,digest(r),{credential,digest:credentialDigest,issuance,history,...(receipt ? {receipt} : {})});
+    return session.vault.enroll(session.key,digest(r),{credential,digest:credentialDigest,issuance,history,...(receipt ? {receipt} : {})});
   }
 
   async function record(session:Session, observation:Record<string,unknown>, observedAt:number,
@@ -204,7 +209,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
     const evidenceDigest = digest(observation);
     // Route opaque offer handles to the correct issuer before any private read.
     const offerRef = (type === email ? 'e' : 'a') + crypto.randomUUID().slice(1);
-    const entry = await vaults[type].reserve(key,{
+    const entry = await session.vault.reserve(key,{
       type, issuer:profile.account, requestDigest, operationId, grant, observedAt, offerRef,
       ...(type === email ? {receiptRef:crypto.randomUUID()} : {}),
       profileDigest:digest(profile), evidenceDigest, observation:verification ? {...observation,verification} : observation,
@@ -212,7 +217,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
     const r = matches(session,entry);
     requireFact(r.operationId === operationId && r.evidenceDigest === evidenceDigest);
     const completed = entry.sealed ? entry : await seal(session,r);
-    requireFact(digest(matches(session,completed)) === digest(r) && completed.sealed?.digest === digest(documentFor(session,r)));
+    requireFact(digest(matches(session,completed)) === digest(r) && completed.sealed?.digest === digest(await documentFor(session,r)));
     return r;
   }
 
@@ -226,7 +231,11 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
         session = await authorize(proof,email,action.operation,action.challenge);
         return session.request as EmailRequest;
       },
-      sendCode:(version,code) => cfg.sendCode(version,code),
+      async sendCode(version,code) {
+        requireFact('mailboxVersion' in session.request && version === session.request.mailboxVersion);
+        await session.standing();
+        return cfg.sendCode(version,code,structuredClone(session.request));
+      },
       async recordOnce(value:Readonly<Observation>) {
         const r = await record(session,{...value},value.verifiedAt,value.operationId);
         return {receiptRef:r.receiptRef!, offerRef:r.offerRef};
@@ -236,12 +245,12 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
   async function read(proof:Proof, type:Claim, op:'receipt'|'offer', ref:string) {
     requireFact(typeof ref === 'string' && uuid.test(ref));
     const session = await authorize(proof,type,op,ref);
-    const entry = await vaults[type].read(session.key);
+    const entry = await session.vault.read(session.key);
     requireFact(entry?.sealed);
     const r = matches(session,entry);
     requireFact((op === 'receipt' ? r.receiptRef : r.offerRef) === ref &&
-      entry.sealed.digest === digest(documentFor(session,r)));
-    if (op === 'offer') requireFact(await vaults[type].status(entry.sealed.digest) === 'valid');
+      entry.sealed.digest === digest(await documentFor(session,r)));
+    if (op === 'offer') requireFact(await session.vault.status(entry.sealed.digest) === 'valid');
     await live(session,r);
     return { request:session.request, r, sealed:entry.sealed };
   }

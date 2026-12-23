@@ -1,0 +1,12 @@
+name = "ap-federation-email-receipt"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+workers_dev = false
+preview_urls = false
+
+# A separate deployment under the holder's account. Supply EMAIL_RECEIPT_PIN
+# from independently approved release data. No issuer or vault binding.
+[env.split]
+name = "ap-federation-email-receipt-split"
+workers_dev = false
+preview_urls = false
