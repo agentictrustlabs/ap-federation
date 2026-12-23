@@ -61,7 +61,7 @@ function agent(account:string,chain:number):Address {
   requireThat(parts.length===3 && parts[0]==='eip155' && parts[1]===String(chain) && address(parts[2]));
   return parts[2] as Address;
 }
-function settings(p:Pins){
+export function issuerSettings(p:Pins){
   if(p.finality===profile.finality) {
     requireThat(p.rpc===profile.rpc && p.chainId===profile.chainId && p.genesis===profile.genesisHash &&
       p.deploymentEpoch===profile.deploymentEpoch && p.factory===profile.factory &&
@@ -89,7 +89,7 @@ function settings(p:Pins){
   return {root,issuer,resources,expected:{...scope,rootDigest:p.rootDigest,subject:p.issuer,role:'issuer'}};
 }
 
-async function finalizedSnapshot(client:Client,p:Pins,query:GrantQuery,now:()=>number,commons?:CommonsFinality) {
+export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQuery,'now'>,now:()=>number,commons?:CommonsFinality) {
   const qbft=p.finality===profile.finality;
   const head=async():Promise<Block>=>{
     if(qbft) {
@@ -148,7 +148,7 @@ async function finalizedSnapshot(client:Client,p:Pins,query:GrantQuery,now:()=>n
 export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
   options:{now?:()=>number;client?:Client;commons?:CommonsFinality;readToken?:string}={}):Trust {
   const p=structuredClone(input);
-  const {root,issuer,resources,expected}=settings(p);
+  const {root,issuer,resources,expected}=issuerSettings(p);
   const now=options.now??clock;
   const qbft=p.finality===profile.finality;
   if(qbft)requireThat(typeof options.commons?.verifiedHead==='function');
