@@ -22,6 +22,20 @@ try {
   }
   const {credential}=await service.offer('offer',sent.offerRef);
   const expectedIssuerDid=f.config.profiles.EmailVerified.did;
+  // The signed revision and Token Status List use whole Unix seconds. Each
+  // Bitstring Status List must stay inside the same interval on any browser tick.
+  const initial=state.time, second=Math.floor(initial/1000)*1000;
+  const {revocationList,suspensionList}=f.config.profiles.EmailVerified;
+  for(const millis of [0,1,999]) {
+    state.time=second+millis;
+    for(const url of [revocationList,suspensionList]) {
+      const jwt=await readers.fetchStatusList(url);
+      const payload=JSON.parse(Buffer.from(jwt.split('.')[1]!,'base64url').toString('utf8'));
+      assert.equal(Date.parse(payload.validFrom),second-1000);
+      assert.equal(Date.parse(payload.validUntil),second+60_000);
+    }
+  }
+  state.time=initial;
   for(const status of ['suspended','valid','revoked'] as const) {
     mail.state.status=status;
     const checked=await vc.verifyVcJwt(credential,{...readers,expectedIssuerDid,nowMs:state.time});
