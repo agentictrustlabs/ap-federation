@@ -3,7 +3,10 @@
 import {fromRlp,toRlp,toHex,keccak256,recoverAddress,numberToHex,zeroHash,type Hex} from 'viem'
 export type RawHeader = Record<string,unknown>
 export type Checkpoint={height:number;hash:Hex;stateRoot:Hex;timestamp:number;epoch:string}
-export interface CommonsFinality { verifiedHead():Promise<Checkpoint|null> }
+export interface CommonsFinality {
+  verifiedHead():Promise<Checkpoint|null>
+  sameLiveHead?(point:Checkpoint):Promise<boolean>
+}
 
 export const profile = Object.freeze({
   finality:'commons-qbft-v1',
@@ -167,4 +170,23 @@ export async function advance(read:HeaderReader,store:Progress,clock:()=>number)
   if(target!==after || end!==target)return null
   requireFresh(point,clock())
   return point
+}
+
+// A repeat observation cannot advance the chain. It must agree with both
+// the durable high-water mark and the newly authenticated live header.
+// A forward step goes through advance(), including every intermediate seal.
+export async function sameLiveHead(read:HeaderReader,stored:Checkpoint|undefined,expected:Checkpoint,clock:()=>number) {
+  try {
+    if(!stored||!samePoint(stored,expected))return false;
+    const start=clock();
+    requireFresh(stored,start);
+    const [chain,genesis,header,height]=await Promise.all([
+      read.chainId(),read.header(0),read.header(stored.height),read.height(),
+    ]);
+    if(chain!==numberToHex(profile.chainId)||height!==numberToHex(stored.height))return false;
+    const observed=await checkBlock(header,stored.height,checkGenesis(genesis),clock());
+    const end=clock();
+    requireFresh(observed,end);
+    return end>=start&&samePoint(stored,observed);
+  } catch {return false;}
 }

@@ -1,6 +1,6 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {fromRlp,numberToHex,toRlp,zeroHash,type Hex} from 'viem';
-import {advance,checkBlock,checkGenesis,checkpoint,profile,requireFresh,successor,type Checkpoint,type HeaderReader} from '../src/commons-qbft.js';
+import {advance,sameLiveHead,checkBlock,checkGenesis,checkpoint,profile,requireFresh,successor,type Checkpoint,type HeaderReader} from '../src/commons-qbft.js';
 import {commonsClient,commonsHeaders} from '../src/commons-reader.js';
 import {genesis,roundOne,checkpoint as first,next} from './commons-headers.json';
 
@@ -102,4 +102,18 @@ it('refuses duplicate response ids before mapping a batch to authority checks',a
   const client=commonsClient('test-only');
   const results=await Promise.allSettled([client.getChainId(),client.getBlockNumber()]);
   expect(results.map(r=>r.status)).toEqual(['rejected','rejected']);
+});
+
+it('re-observes a durable point only with a matching freshly sealed tip and live chain',async()=>{
+  const read:HeaderReader={chainId:async()=>numberToHex(profile.chainId),height:async()=>first.number,
+    header:async n=>n===0?genesis:first};
+  const test=(patch:Partial<HeaderReader>={},clock=()=>now)=>sameLiveHead({...read,...patch},checkpoint,checkpoint,clock);
+  expect(await test()).toBe(true);
+  expect(await sameLiveHead(read,undefined,checkpoint,()=>now)).toBe(false);
+  expect(await sameLiveHead(read,checkpoint,{...checkpoint,stateRoot:zeroHash},()=>now)).toBe(false);
+  for(const patch of [{chainId:async()=>'0x1'},{height:async()=>next.number},
+    {header:async(n:number)=>n===0?genesis:next},{header:async()=>first},
+    {header:async(n:number)=>n===0?genesis:{...first,extraData:'0x'}},{height:async()=>{throw Error('offline');}}])
+    expect(await test(patch)).toBe(false);
+  expect(await test({},()=>checkpoint.timestamp+300)).toBe(false);
 });
