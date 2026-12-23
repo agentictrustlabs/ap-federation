@@ -43,3 +43,17 @@ describe('email key service',()=>{
     expect((await custody(request(await token()),env)).status).toBe(502);
   });
 });
+
+it('limits data-key operations to the separate vault identity over private transport',async()=>{
+  const who='commons-email-vault-v1';
+  const auth=await token(who+'-data');
+  fetcher.mockClear();
+  for(const operation of ['generate','unwrap']){
+    const path='/v1/data-keys/'+operation;
+    expect((await custody(request(auth,path,who),env)).ok).toBe(true);
+    expect((await custody(request(await token(),path,who),env)).ok).toBe(false);
+    expect((await custody(request(auth,path,tenant),env)).ok).toBe(false);
+  }
+  expect((await custody(request(auth,route,who),env)).ok).toBe(false);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

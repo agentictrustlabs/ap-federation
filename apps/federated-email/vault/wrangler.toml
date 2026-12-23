@@ -39,3 +39,7 @@ entrypoint = "VerifiedChallenge"
 [[env.split.services]]
 binding = "PUBLISHED"
 service = "ap-federation-email-publication-split"
+
+[[env.split.services]]
+binding = "AKCS"
+service = "ap-federation-email-custody-split"

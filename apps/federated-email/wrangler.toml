@@ -35,4 +35,4 @@ binding = "DELEGATION"
 service = "ap-federation-email-delegation-split"
 [[env.split.services]]
 binding = "AKCS"
-service = "ap-federation-email-akcs-split"
+service = "ap-federation-email-custody-split"

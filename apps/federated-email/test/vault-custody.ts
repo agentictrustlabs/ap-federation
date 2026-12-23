@@ -15,9 +15,8 @@ export function dataKeys(issuer:string,at:number) {
       expect(request.purpose).toBe('vault-kek:'+issuer.split(':')[2]);
       return {...request,token:'only-'+request.operation,expiresAt:state.tokenUntil};
     },
-  },()=>at,async(url,opts)=>{
+  },{async fetch(req){
     calls++;
-    const req=new Request(url,opts);
     expect(new URL(req.url).origin).toBe('https://email-kms.agenticprimitives.net');
     expect(req.redirect).toBe('manual');
     expect(req.headers.get('x-akcs-tenant-id')).toBe(tenantId);
@@ -38,6 +37,6 @@ export function dataKeys(issuer:string,at:number) {
     const entry=table.get(body.wrappedDataKey);
     if(!entry||entry.context!==context)return Response.json({},{status:403});
     return Response.json({...reply,plaintextDataKey:entry.key});
-  });
+  }},()=>at);
   return {state,keyId,provider,calls:()=>calls};
 }

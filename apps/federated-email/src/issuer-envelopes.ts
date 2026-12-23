@@ -18,9 +18,9 @@ const baseUrl='https://email-kms.agenticprimitives.net';
 const tenantId='commons-email-vault-v1';
 function ensure(ok:unknown):asserts ok {if(!ok)throw Error('vault_unavailable');}
 
-export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,now=Date.now,send:typeof fetch=(url,opts)=>fetch(url,opts)):Wrapper {
+export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,transport:{fetch(request:Request):Promise<Response>},now=Date.now):Wrapper {
   const owner=account.split(':')[2]!;
-  ensure(/^eip155:[1-9]\d*:0x(?!0{40}$)[a-f0-9]{40}$/.test(account)&&
+  ensure(typeof transport?.fetch==='function'&&/^eip155:[1-9]\d*:0x(?!0{40}$)[a-f0-9]{40}$/.test(account)&&
     /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(keyId));
   const purpose='vault-kek:'+owner;
   function provider(operation:Access['operation']){
@@ -38,7 +38,7 @@ export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,now=Dat
       },
       fetch:(url,opts)=>{
         ensure(url===baseUrl+path&&opts?.method==='POST'&&opts.redirect==='manual');
-        return send(url,opts);
+        return transport.fetch(new Request(url,opts));
       },
     }});
   }
