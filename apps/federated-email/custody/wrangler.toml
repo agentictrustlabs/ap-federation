@@ -1,0 +1,20 @@
+name = "ap-federation-email-custody"
+main = "../src/custody-gateway.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.split]
+name = "ap-federation-email-custody-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.split.vars]
+EMAIL_WORKLOAD_X = "w5J9taCtIYw4KS61pn61eixAenKzM0orljl3CDWNPK8"
+
+[[env.split.vpc_services]]
+binding = "EMAIL_TRANSPORT"
+service_id = "01a2a381-32c8-7593-96ea-8beda7bedf0f"
