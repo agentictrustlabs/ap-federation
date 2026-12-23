@@ -43,6 +43,7 @@ import { acceptBearerV1From, presentationVerifier } from './presentation';
 import { createPublicClient, formatUnits, hashMessage, http, keccak256, parseUnits, toHex, type Address, type Hex } from 'viem';
 import { proofKeyId, accountAddressOfKeyId, configuredValidator } from './proof-key';
 import { verifyAccountSignature } from './account-signature';
+import { trqpRoute, type TrqpBinding } from './trqp';
 import { issueChallenge, verifyChallengeHeader } from './challenge';
 import { verifyDoorSignature, isPublicRoute, nonceStoreOf, CLIENT_KEY_BINDING_HEADER, type DoorSignatureVerdict } from './http-signature';
 import { bindingVerifier } from './client-key';
@@ -54,6 +55,7 @@ export { DoorLedgerDO } from './ledger-do';
 export { VerifierContainer } from './verifier-container';
 
 interface Env {
+  TRQP?: TrqpBinding;
   /** Days a receipt keeps its parties before the ledger collapses it (receipt-retention.ts); default 30. */
   RECEIPT_FULL_RECORD_DAYS?: string;
   PUBLIC_ORIGIN: string; BOUNDARY_ID: string; RECEIVING_ESTATE: string; ORIGIN_A2A: string; TARGET_AGENT_ID: string; TARGET_RUNTIME_ID: string;
@@ -472,6 +474,8 @@ export default {
       req = new Request(req.url, { method: req.method, headers: req.headers, body: body.length ? body : null });
     }
 
+    if (req.method === 'POST' && p === '/trqp/authorization') return trqpRoute(req,'authorization',env.TRQP);
+    if (req.method === 'POST' && p === '/trqp/recognition') return trqpRoute(req,'recognition',env.TRQP);
     if (req.method === 'GET' && (p === '/' || p === '/health')) return json({ ok: true, service: 'ap-federation-door', boundaryId: env.BOUNDARY_ID, receivingEstate: env.RECEIVING_ESTATE, origin: env.ORIGIN_A2A, registry: env.REGISTRY_ADDRESS, chainId: Number(env.CHAIN_ID), configured: !!(env.FEDERATION_RPC_URL && env.DOOR_SECRET), presentations: { suite: 'merkle-membership-v2', subjectSignature: 'required', acceptsBearerV1: acceptBearerV1From(env.ACCEPT_BEARER_V1) }, says: 'it admits on evidence read from neutral ground; it never decides what the agent may do' });
     if (p === '/federation/challenge') {
       // THE SUBJECT NEVER RIDES IN A URL (spec 442 §7.6, finding P4): a query string lands in logs, referers and caches —

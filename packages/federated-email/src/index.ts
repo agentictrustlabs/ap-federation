@@ -7,6 +7,8 @@ export type Operation = 'send' | 'confirm' | 'resume';
 export interface Connection {
   // Opaque, independent references supplied by the authenticated vault lookup.
   request: string;
+  /** Authenticated CAIP-10 when this request also offers a portable credential. */
+  subject?: string;
   holder: string;
   mailboxVersion: string;
   estate: string;
@@ -62,7 +64,7 @@ async function digest(parts: string[]): Promise<string> {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(parts)));
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
 }
-function valid(c: Connection, now: number): boolean {
+export function validConnection(c: Connection, now: number): boolean {
   if (!Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(c.validUntil) || c.validUntil <= now ||
       ![c.request,c.holder,c.mailboxVersion,c.limits.destination,c.limits.holder,c.limits.source].every(opaque) ||
       !/^[a-z][a-z0-9-]{1,62}$/.test(c.estate) || !/^0x[0-9a-f]{40}$/.test(c.audience)) return false;
@@ -78,8 +80,8 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
     const resolved = await ports.authorize(proof, {operation, challenge, issuer, purpose});
     if (!resolved) return null;
     const c = structuredClone(resolved);
-    if (!valid(c, now())) return null;
-    const binding = await digest([purpose,issuer,c.request,c.holder,c.mailboxVersion,c.estate,c.origin,c.audience,String(c.validUntil)]);
+    if (!validConnection(c, now())) return null;
+    const binding = await digest([purpose,issuer,c.request,c.holder,c.mailboxVersion,c.estate,c.origin,c.audience,String(c.validUntil),...(c.subject === undefined ? [] : [c.subject])]);
     return {c, binding};
   }
   async function finish(proof: Proof, challenge: string, operation: 'confirm'|'resume', code?: string) {
@@ -92,7 +94,7 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
       const guess = operation === 'confirm' ? await digest([binding,challenge,
         typeof code === 'string' && /^[0-9]{8}$/.test(code) ? code : 'invalid']) : undefined;
       const at = now();
-      if (!valid(c,at)) return {state:'refused'} as const;
+      if (!validConnection(c,at)) return {state:'refused'} as const;
       const observation = ports.challenges.consume(c.request,binding,challenge,at,guess);
       if (observation === null) return {state:'refused'} as const;
       try {
@@ -117,7 +119,7 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
         const code = verificationCode();
         const check = await digest([binding,challenge,code]);
         const at = now();
-        if (!valid(c,at) || !ports.challenges.start(c,challenge,binding,check,at,Math.min(c.validUntil,at+ttl))) return response;
+        if (!validConnection(c,at) || !ports.challenges.start(c,challenge,binding,check,at,Math.min(c.validUntil,at+ttl))) return response;
         await ports.sendCode(c.mailboxVersion,code);
       } catch { /* uniform public result, including provider errors */ }
       return response;
@@ -126,3 +128,8 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
     resume: (proof: Proof, challenge: string) => finish(proof,challenge,'resume'),
   };
 }
+
+export { verifyEmailReceipt, type ReceiptPin, type ReceiptBinding, type EmailReceipt } from './receipt.js';
+export * from './issuers.js';
+export { createIssuerBinding, createConnectReceiptBinding } from './binding.js';
+export { createIssuerVault, type IssuerTransaction } from './vault.js';

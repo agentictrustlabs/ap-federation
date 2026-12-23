@@ -1,0 +1,277 @@
+// Private service bindings for the two independent Commons observers. The
+// calling estate supplies a holder proof. It never supplies the facts to sign.
+import { federationEmail, validConnection, type Observation } from './index.js';
+import { emailReceipt, verifyEmailReceipt } from './receipt.js';
+import type { Action, Authorized, Claim, EmailRequest, Entry, Hex, IssuerConfig, NameRequest, Reservation } from './contracts.js';
+export type * from './contracts.js';
+
+const email = 'EmailVerified';
+const naming = 'NameRegistered';
+const pinned = {
+  [email]: { purpose:'email.connect', assurance:'independent-mailbox-control',
+    selectors:['mailboxVerified'], evidence:['mailbox-challenge','holder-binding'] },
+  [naming]: { purpose:'name.register', assurance:'finalized-registry-ownership',
+    selectors:['name','epoch'], evidence:['finalized-owner','chain-bound-holder','registration-epoch'] },
+} as const;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const opaque = /^[A-Za-z0-9_-]{22,128}$/;
+const hash = (s: unknown):s is Hex => typeof s === 'string' && /^0x[0-9a-f]{64}$/.test(s) && !/^0x0+$/.test(s);
+const seconds = (ms:number) => Math.floor(ms / 1000);
+class Refusal extends Error {}
+function requireFact(x: unknown): asserts x {
+  if (!x) throw new Refusal('unavailable');
+}
+function account(value:string) {
+  const parts = /^eip155:([1-9][0-9]*):(0x[0-9a-f]{40})$/.exec(value);
+  requireFact(parts && Number.isSafeInteger(Number(parts[1])) && !/^0x0+$/.test(parts[2]!));
+  return { chainId:Number(parts[1]), account:parts[2] as Hex };
+}
+function connection(request:Authorized) {
+  const { subject, request:id, holder, origin, audience, estate, validUntil } = request;
+  const common = { subject, request:id, holder, origin, audience, estate, validUntil };
+  return 'mailboxVersion' in request ? { ...common, mailboxVersion:request.mailboxVersion } :
+    { ...common, operationId:request.operationId, quoteDigest:request.quoteDigest, name:request.name };
+}
+
+export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof>) {
+  const { core, custody, challenges, vaults } = cfg;
+  const profiles = structuredClone(cfg.profiles);
+  const pin = structuredClone(cfg.emailReceipt);
+  const digest = core.credentialDigestOf;
+  const now = cfg.now ?? Date.now;
+  const addresses = { [email]:account(profiles[email].account).account, [naming]:account(profiles[naming].account).account };
+  requireFact(addresses[email] !== addresses[naming] && profiles[email].did === pin.did &&
+    pin.kid !== pin.did + '#' + profiles[email].keyId && !('d' in pin.publicKeyJwk) &&
+    (pin.publicKeyJwk.x !== profiles[email].publicKeyJwk.x || pin.publicKeyJwk.y !== profiles[email].publicKeyJwk.y));
+  for (const type of [email,naming] as const) {
+    const profile = profiles[type];
+    const did = core.parseIssuerDidWeb(profile.did);
+    requireFact(did && did.address === addresses[type] && !('d' in profile.publicKeyJwk) &&
+      Number.isSafeInteger(profile.lifetimeSeconds) && profile.lifetimeSeconds > 0 &&
+      profile.revocationList !== profile.suspensionList && [profile.revocationList,profile.suspensionList].every(url => {
+        const list = new URL(url);
+        return list.origin === 'https://' + did.host && !list.username && !list.password && !list.hash && !list.search && list.href === url;
+      }));
+  }
+
+  async function authorize(proof:Proof, type:Claim, op:Action['operation'], reference?:string) {
+    const action:Action = {operation:op, purpose:pinned[type].purpose, issuer:addresses[type]};
+    if (op === 'confirm' || op === 'resume') action.challenge = reference;
+    else if (reference !== undefined) action.reference = reference;
+    const request = structuredClone(await cfg.authorize(proof, {...action}));
+    requireFact(request && Number.isSafeInteger(now()) && now() >= 0 && Number.isSafeInteger(request.validUntil) && request.validUntil > now() &&
+      opaque.test(request.request) && opaque.test(request.holder) && /^[a-z][a-z0-9-]{1,62}$/.test(request.estate) &&
+      /^0x[0-9a-f]{40}$/.test(request.audience) && !/^0x0+$/.test(request.audience) &&
+      new URL(request.origin).protocol === 'https:' && new URL(request.origin).origin === request.origin);
+    account(request.subject);
+    if (type === email) requireFact('mailboxVersion' in request && !('operationId' in request) && validConnection(request, now()));
+    else requireFact(!('mailboxVersion' in request) && hash(request.operationId) && hash(request.quoteDigest) &&
+      /^[a-z0-9][a-z0-9-]{0,62}\.me$/.test(request.name) && (op !== 'registered' || request.operationId === reference));
+    const profile = profiles[type];
+    const scope = pinned[type];
+    const requestDigest = digest(connection(request));
+    const key = digest({ issuer:profile.account, type, operation:'operationId' in request ? request.operationId : request.request });
+
+    async function standing() {
+      const at = seconds(now());
+      const grant = await core.resolveProtectedRole(type,{
+        subject:profile.account, role:'issuer', rootDigest:profile.rootDigest, frameworkDigest:profile.frameworkDigest,
+        ...profile.pins, now:at, assurance:scope.assurance, purpose:scope.purpose, audience:request!.audience,
+        selectors:[...scope.selectors], maxRetentionSeconds:0, onwardSharing:false,
+      });
+      if (grant.decision === 'indeterminate') throw Error('standing_unavailable');
+      requireFact(grant.decision === 'match' && hash(grant.leafDigest) && grant.checkedAt === at &&
+        Number.isSafeInteger(grant.freshUntil) && grant.path.length >= 2 &&
+        grant.path.at(-1)?.subject === profile.account && grant.path.at(-1)?.role === 'issuer' &&
+        await cfg.current(structuredClone(request!), {...action}, structuredClone(profile)) === true &&
+        seconds(now()) < grant.freshUntil && now() < request!.validUntil);
+      return grant;
+    }
+
+    const grant = await standing();
+    return { request, type, profile, key, requestDigest, grant, standing };
+  }
+  type Session = Awaited<ReturnType<typeof authorize>>;
+
+  async function ownership(request:NameRequest) {
+    const payment = structuredClone(await cfg.settled(request.operationId));
+    if (!payment) throw Error('pending_settlement');
+    const reg = payment.registration;
+    requireFact(payment.subject === request.subject && payment.operationId === request.operationId &&
+      payment.quoteDigest === request.quoteDigest && reg.name === request.name &&
+      reg.epoch >= 0n && reg.epoch <= BigInt(Number.MAX_SAFE_INTEGER));
+    const result = await core.verifyNameRegistration(reg, account(request.subject), seconds(now()));
+    requireFact(result.ok && result.owner === reg.owner && result.epoch === reg.epoch && hash(result.binding));
+    const observation = {
+      operationId:payment.operationId, quoteDigest:payment.quoteDigest, name:reg.name, registry:reg.registry,
+      chainId:reg.chainId, owner:reg.owner, epoch:Number(reg.epoch), blockNumber:reg.blockNumber.toString(),
+      blockHash:reg.blockHash, transactionHash:reg.transactionHash, logIndex:reg.logIndex, node:result.node,
+    };
+    return { observation, verification:{binding:result.binding, finalizedBlockHash:result.finalizedBlockHash,
+      finalizedBlockNumber:result.finalizedBlockNumber.toString()} };
+  }
+
+  async function live(session:Session, r:Reservation) {
+    if ('operationId' in session.request) {
+      const current = await ownership(session.request);
+      requireFact(digest(current.observation) === r.evidenceDigest);
+    }
+    const fresh = await session.standing();
+    requireFact(fresh.leafDigest === r.grant.leafDigest);
+  }
+
+  function matches(session:Session, entry:Entry) {
+    const r = entry.reservation;
+    requireFact(r.type === session.type && r.issuer === session.profile.account && r.requestDigest === session.requestDigest &&
+      r.profileDigest === digest(session.profile) && hash(r.evidenceDigest) && Number.isSafeInteger(r.observedAt) &&
+      r.observedAt <= now() && uuid.test(r.offerRef) && (r.offerRef.startsWith('e') === (session.type === email)) &&
+      (session.type !== email || (r.receiptRef && uuid.test(r.receiptRef))) &&
+      Number.isSafeInteger(r.slots.bitstring) && r.slots.bitstring >= 0 &&
+      Number.isSafeInteger(r.slots.token) && r.slots.token >= 0);
+    return r;
+  }
+
+  function binding(request:EmailRequest, r:Reservation) {
+    return {holder:request.holder, audience:request.audience, request:request.request, estate:request.estate,
+      origin:request.origin, mailboxVersion:request.mailboxVersion, challenge:r.operationId, offerRef:r.offerRef,
+      receiptRef:r.receiptRef!};
+  }
+
+  function documentFor(session:Session, r:Reservation) {
+    const { profile, type, request } = session;
+    const scope = pinned[type];
+    const start = seconds(r.observedAt);
+    const expires = start + profile.lifetimeSeconds;
+    requireFact(seconds(now()) < expires &&
+      core.checkIssuanceProfile(type,profile.pins,{
+        typeId:profile.typeId, issuerKind:'service', subjectKind:'person', assurance:scope.assurance,
+        evidence:scope.evidence.map(kind => ({kind,observedAt:start})), suite:'es256-vc-jose',
+        statusMethod:'BitstringStatusListEntry', issuedAt:start, expiresAt:expires,
+      }).decision === 'match');
+    return {
+      '@context':['https://www.w3.org/ns/credentials/v2', profile.context],
+      id:'urn:uuid:' + r.offerRef, type:['VerifiableCredential',profile.typeId], issuer:profile.did,
+      holder:request.subject, validFrom:new Date(start*1000).toISOString(), validUntil:new Date(expires*1000).toISOString(),
+      credentialSubject:type === email ? {mailboxVerified:true} : {name:r.observation.name,epoch:r.observation.epoch},
+      credentialProfile:profile.pins, credentialStatus:core.bitstringStatusEntries({
+        index:r.slots.bitstring, revocationList:profile.revocationList, suspensionList:profile.suspensionList,
+      }),
+    };
+  }
+
+  async function seal(session:Session, r:Reservation) {
+    const { profile, request, type } = session;
+    requireFact(now() - r.observedAt < 300_000);
+    const document = documentFor(session,r);
+    const credentialDigest = digest(document);
+    await live(session,r);
+    const credential = await core.issueVcJwt(document,{
+      facet:{subjectAgent:addresses[type], keyId:profile.keyId, suite:'es256-vc-jose',
+        publicKeyJwk:profile.publicKeyJwk, credentialTypes:[profile.typeId]},
+      async evidence(claims) {
+        requireFact(claims.credential_digest === credentialDigest && claims.issuer_key_id === profile.keyId &&
+          claims.credential_type === profile.typeId && claims.suite === 'es256-vc-jose');
+        return custody.issuanceEvidence(structuredClone(r),claims);
+      },
+      signer:{alg:'ES256', async sign(message,context) {
+        requireFact(context?.evidenceToken && context.audience);
+        return custody.signCredential(profile.account, profile.keyId, message, context);
+      }},
+    });
+    let receipt:string|undefined;
+    if ('mailboxVersion' in request) {
+      const expected = binding(request,r);
+      const unsigned = emailReceipt(pin,expected,r.observedAt,Math.min(r.observedAt+300_000,request.validUntil));
+      receipt = await custody.signConnection(unsigned, structuredClone(r));
+      const claims = await verifyEmailReceipt(receipt,pin,expected,now());
+      requireFact(claims.iat === seconds(r.observedAt) && claims.exp === seconds(Math.min(r.observedAt+300_000, request.validUntil)));
+    }
+    const issuance = {type:'ap.issuance.v1', digest:credentialDigest, issuerKeyId:profile.keyId,
+      credentialType:profile.typeId, issuedTo:account(request.subject).account, subject:request.subject,
+      issuedAt:document.validFrom, ...profile.pins, observationDigest:r.evidenceDigest,
+      reservationDigest:digest(r), grant:r.grant};
+    const history = core.createCredentialStatusHistory({issuer:profile.account, credentialDigest,
+      issuanceDigest:digest(issuance), policyDigest:profile.pins.policyDigest, issuedAt:seconds(r.observedAt),
+      slots:[{list:'jose',index:r.slots.bitstring},{list:profile.tokenList,index:r.slots.token}]});
+    await live(session,r);
+    requireFact(now() - r.observedAt < 300_000);
+    return vaults[type].enroll(session.key,digest(r),{credential,digest:credentialDigest,issuance,history,...(receipt ? {receipt} : {})});
+  }
+
+  async function record(session:Session, observation:Record<string,unknown>, observedAt:number,
+                        operationId:string, verification?:Record<string,unknown>) {
+    const { type, requestDigest, profile, grant, key } = session;
+    const evidenceDigest = digest(observation);
+    // Route opaque offer handles to the correct issuer before any private read.
+    const offerRef = (type === email ? 'e' : 'a') + crypto.randomUUID().slice(1);
+    const entry = await vaults[type].reserve(key,{
+      type, issuer:profile.account, requestDigest, operationId, grant, observedAt, offerRef,
+      ...(type === email ? {receiptRef:crypto.randomUUID()} : {}),
+      profileDigest:digest(profile), evidenceDigest, observation:verification ? {...observation,verification} : observation,
+    });
+    const r = matches(session,entry);
+    requireFact(r.operationId === operationId && r.evidenceDigest === evidenceDigest);
+    const completed = entry.sealed ? entry : await seal(session,r);
+    requireFact(digest(matches(session,completed)) === digest(r) && completed.sealed?.digest === digest(documentFor(session,r)));
+    return r;
+  }
+
+  function mailbox() {
+    // Each invocation owns its session. Concurrent callers cannot swap the
+    // authorized subject between consuming a challenge and recording the fact.
+    let session:Session;
+    return federationEmail<Proof>({
+      now, challenges, issuer:addresses[email],
+      async authorize(proof,action) {
+        session = await authorize(proof,email,action.operation,action.challenge);
+        return session.request as EmailRequest;
+      },
+      sendCode:(version,code) => cfg.sendCode(version,code),
+      async recordOnce(value:Readonly<Observation>) {
+        const r = await record(session,{...value},value.verifiedAt,value.operationId);
+        return {receiptRef:r.receiptRef!, offerRef:r.offerRef};
+      },
+    });
+  }
+  async function read(proof:Proof, type:Claim, op:'receipt'|'offer', ref:string) {
+    requireFact(typeof ref === 'string' && uuid.test(ref));
+    const session = await authorize(proof,type,op,ref);
+    const entry = await vaults[type].read(session.key);
+    requireFact(entry?.sealed);
+    const r = matches(session,entry);
+    requireFact((op === 'receipt' ? r.receiptRef : r.offerRef) === ref &&
+      entry.sealed.digest === digest(documentFor(session,r)));
+    if (op === 'offer') requireFact(await vaults[type].status(entry.sealed.digest) === 'valid');
+    await live(session,r);
+    return { request:session.request, r, sealed:entry.sealed };
+  }
+  return {
+    send:(proof:Proof) => mailbox().send(proof),
+    confirm:(proof:Proof,challenge:string,code:string) => mailbox().confirm(proof,challenge,code),
+    resume:(proof:Proof,challenge:string) => mailbox().resume(proof,challenge),
+    async registered(proof:Proof, operationId:string) {
+      try {
+        requireFact(hash(operationId));
+        const session = await authorize(proof,naming,'registered',operationId);
+        const { observation, verification } = await ownership(session.request as NameRequest);
+        const r = await record(session,observation,now(),operationId,verification);
+        return {state:'recorded',offerRef:r.offerRef} as const;
+      } catch (e) { return e instanceof Refusal ? {state:'refused'} as const : {state:'pending'} as const; }
+    },
+    async receipt(proof:Proof,receiptRef:string) {
+      try {
+        const {request,r,sealed} = await read(proof,email,'receipt',receiptRef);
+        requireFact(sealed.receipt && 'mailboxVersion' in request);
+        await verifyEmailReceipt(sealed.receipt,pin,binding(request,r),now());
+        return sealed.receipt;
+      } catch { throw Error('unavailable'); }
+    },
+    async offer(proof:Proof,offerRef:string) {
+      try {
+        const type = offerRef.startsWith('e') ? email : naming;
+        const {sealed} = await read(proof,type,'offer',offerRef);
+        return { type, format:'vc+jwt', credential:sealed.credential } as const;
+      } catch { throw Error('unavailable'); }
+    },
+  };
+}
