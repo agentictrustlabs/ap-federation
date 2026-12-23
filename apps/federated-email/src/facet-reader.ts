@@ -70,8 +70,10 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
     const at=clock();
     const snap=await finalizedSnapshot(client,p,{now:at},clock,options.commons);
     const chain=snap.reader.client;
-    ensure(await snap.accountMatches(issuer,p.issuerCustodian)&&
-      (await core.readAgentType(chain,p.agentProfileResolver,issuer)).type==='service');
+    const [owned,kind]=await Promise.all([
+      snap.accountMatches(issuer,p.issuerCustodian),core.readAgentType(chain,p.agentProfileResolver,issuer),
+    ]);
+    ensure(owned&&kind.type==='service');
     const checked=await Promise.all(facets.map(async({document,attestation})=>{
       await importJWK(document.facet.publicKeyJwk,'ES256');
       const credentialHash=('0x'+document.facetHash.slice(7)) as Hex;
