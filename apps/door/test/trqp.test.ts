@@ -59,3 +59,25 @@ describe('read-only public trust queries',()=>{
     expect(await result.json()).toEqual({error:'trust_unavailable'});
   });
 });
+
+it('a directory hint cannot change an explicit locator or contradict the checked path',async()=>{
+  const issuer='eip155:42:0x'+'1'.repeat(40);
+  const tuple={...query,entity_id:issuer,action:'attest'};
+  const locator='eip155:42:'+digest;
+  const leaf={chainId:42,uid:digest,digest,subject:issuer,accreditor:issuer,scope:{},governanceFramework:{}};
+  let hint=locator;
+  const binding=createTrqpBinding({
+    answerTrqp:async q=>({...q,authorized:true,time_evaluated:at,time_requested:at,context:{...q.context,
+      'ap:decision':'accredited','ap:trqpVersion':'ToIP TRQP v2.0','ap:path':[leaf],'ap:root':{digest,issuer}}}),
+    answerTrqpRecognition:recognized,
+  },{
+    authorization:async()=>null,recognition:async()=>null,
+    locate:async t=>{expect(t).toEqual(tuple);return hint;},
+  });
+  const ask=(q:object)=>post(q,binding,'authorization');
+  expect(await (await ask(tuple)).json()).toMatchObject({authorized:true,context:{locator}});
+  const wrong='eip155:43:'+digest;
+  expect((await ask({...tuple,context:{locator:wrong}})).status).toBe(503);
+  for (hint of [wrong,'https://example.invalid/', 'eip155:9999999999999999:'+digest])
+    expect((await ask(tuple)).status).toBe(503);
+});

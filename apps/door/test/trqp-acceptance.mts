@@ -19,7 +19,13 @@ const policy={ type:'RecognitionPolicyV1', localRoot:c.rootDigest, from:AT-10, u
   rules:[{effect:'recognize',remoteRoot:hash('3'),scope,from:AT-5,until:AT+50}] };
 const recognize={ entity_id:hash('3'), authority_id:c.rootDigest, action:'govern',resource:core.recognitionResource(scope) };
 let pinnedDigest=core.publicResourceDigest(policy);
+let lookups=0;
 const binding=createTrqpBinding(core,{
+  async locate(tuple){
+    lookups++;
+    assert.deepEqual(tuple,bare);
+    return query.context.locator;
+  },
   async authorization(){return {roots:[c.rootDoc],chains:i.chains,documents:i.documents,
     status:i.status,statusOrigins:i.statusOrigins,now:()=>AT};},
   async recognition(){return {policy,pinnedDigest,freshUntil:AT+80};},
@@ -35,10 +41,21 @@ async function request(kind:'authorization'|'recognition',body:object) {
   return value;
 }
 
+const {context,...bare}=query;
 const answer=await request('authorization',query);
 assert.equal(answer.authorized,true);
 assert.equal(answer.context['ap:path'].length,3);
+assert.equal(lookups,0);
+assert.equal((await request('authorization',{...query,context:{locator:'bad'}})).authorized,false);
+assert.equal(lookups,0);
+const indexed=await request('authorization',bare);
+assert.equal(indexed.authorized,true);
+assert.deepEqual(indexed.context['ap:path'],answer.context['ap:path']);
+assert.equal(indexed.context.locator,context.locator);
+assert.equal(lookups,1);
 c.world.setStatus(c.estateLink,'suspension');
+assert.equal((await request('authorization',bare)).authorized,false);
+assert.equal(lookups,2);
 const suspended=await request('authorization',query);
 assert.equal(suspended.authorized,false);
 assert.equal(suspended.context['ap:reason'],'suspended');
@@ -52,4 +69,4 @@ pinnedDigest=hash('4');
 const stale=await request('recognition',recognize);
 assert.equal(stale.recognized,false);
 assert.equal(stale.context['ap:decision'],'indeterminate');
-console.log('TRQP returned a three-link authorization, suspension, unavailable chain, direct recognition and policy-pin mismatch.');
+console.log('TRQP returned both explicit and directory-backed three-link authorizations, suspension, unavailable chain, direct recognition and policy-pin mismatch.');
