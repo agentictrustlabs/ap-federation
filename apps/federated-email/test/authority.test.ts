@@ -9,7 +9,7 @@ const dbs:DatabaseSync[]=[];
 afterEach(()=>{for(const d of dbs.splice(0)) d.close();});
 const addr=(c:string)=>'0x'+c.repeat(40);
 const id=()=>crypto.randomUUID();
-async function setup() {
+async function setup(operation:'send'|'confirm'|'resume'='send') {
   const db=new DatabaseSync(':memory:');dbs.push(db);
   const store:TemporarySql={
     sql:{exec(q,...args){const rows=db.prepare(q).all(...args);return {toArray:()=>rows};}},
@@ -23,7 +23,7 @@ async function setup() {
   const pins={estate:scope.estate,origin:scope.origin,audience:scope.audience,issuer:profile.account,chainId:11,
     kid:'email-holder:ap1-v1',publicKeyJwk:await exportJWK(publicKey),profileDigest:digest(profile)};
   const connection={holder:id(),request:id(),mailboxVersion:id()};
-  const action:Action={operation:'send',issuer,purpose:'email.connect'};
+  const action:Action={operation,issuer,purpose:'email.connect',...(operation==='send'?{}:{challenge:id()})};
   const intent={scope,action,connection,operation:'proof'};
   const req:HolderRequest={binding:{...scope,...connection,validUntil:state.at+3600000},
     action,nonce:id(),expiresAt:state.at+30000,authorization:{intentDigest:digest(intent),decision:'match',
@@ -96,4 +96,18 @@ it('stops on supersession, expiration or withdrawn consent before delivery',asyn
     await expect(open().mailbox(request!,token)).rejects.toThrow('holder_unavailable');
     if(reason!=='version') expect(state.deliveries).toBe(0);
   }
+});
+
+it.each(['confirm','resume'] as const)('bounds the post-code %s approval to redeemed live holder consent',async operation=>{
+  const {sign,action,open,state,profile,req}=await setup(operation);
+  const proof=await sign();
+  const request=await open().redeem(proof,action);
+  expect(request).toBeTruthy();
+  expect(await open().confirmedUntil!(request!,action,profile,proof)).toBe(req.expiresAt);
+  expect(await open().confirmedUntil!(request!,{...action,challenge:id()},profile,proof)).toBe(0);
+  state.approve=false;
+  expect(await open().confirmedUntil!(request!,action,profile,proof)).toBe(0);
+  state.approve=true;
+  state.at=req.expiresAt;
+  expect(await open().confirmedUntil!(request!,action,profile,proof)).toBe(0);
 });

@@ -1,0 +1,67 @@
+import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
+import {issuerWrapper,type VaultKeys} from './issuer-envelopes.js';
+import {createPrivateVault,type Ports,type VaultCore,type VaultPins,type VerifiedStatusHead} from './issuer-vault.js';
+import type {Services} from './worker.js';
+
+interface Environment extends Ports {
+  EMAIL_VAULT:string;
+  RECORDS:DurableObjectNamespace<IssuerRecords>;
+  VAULT_KEYS:VaultKeys;
+}
+type Vault=Services['ISSUER_VAULT'];
+let core:VaultCore;
+// Only the locked build entrypoint installs these exact Core exports.
+export function useCore(locked:VaultCore){core=Object.freeze(locked);}
+
+export class IssuerRecords extends DurableObject<Environment> {
+  #vault(){
+    const pins:VaultPins=JSON.parse(this.env.EMAIL_VAULT);
+    const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS);
+    return createPrivateVault(pins,this.ctx.storage,core,wrapper,this.env);
+  }
+  async read(...args:Parameters<Vault['read']>){return this.#vault().vault.read(...args);}
+  async status(...args:Parameters<Vault['status']>){return this.#vault().vault.status(...args);}
+  async reserve(...args:Parameters<Vault['reserve']>){return this.#vault().vault.reserve(...args);}
+  async enroll(...args:Parameters<Vault['enroll']>){return this.#vault().vault.enroll(...args);}
+  async initialize(...args:Parameters<Vault['createCredentialStatusHistory']>){
+    return this.#vault().vault.createCredentialStatusHistory(...args);
+  }
+  async approved(digest:string){return this.#vault().current(digest);}
+  async candidate(){return this.#vault().source.current();}
+  async restore(head:VerifiedStatusHead){return this.#vault().source.restore(head);}
+  async authorizeRelease(head:VerifiedStatusHead){return this.#vault().source.authorizeRelease(head);}
+}
+function records(env:Environment) {
+  // A changed config must fail against existing ciphertext and pins. Never
+  // silently create an empty second vault after a key or identity change.
+  return env.RECORDS.get(env.RECORDS.idFromName('email-issuer-v1'));
+}
+const unavailable=()=>new Response(null,{status:404});
+async function confined<T>(work:()=>Promise<T>) {
+  try{return await work();}catch{throw Error('vault_unavailable');}
+}
+
+export default class EmailVault extends WorkerEntrypoint<Environment> {
+  async read(...args:Parameters<Vault['read']>){return confined(()=>records(this.env).read(...args));}
+  async status(...args:Parameters<Vault['status']>){return confined(()=>records(this.env).status(...args));}
+  async reserve(...args:Parameters<Vault['reserve']>){return confined(()=>records(this.env).reserve(...args));}
+  async enroll(...args:Parameters<Vault['enroll']>){return confined(()=>records(this.env).enroll(...args));}
+  async createCredentialStatusHistory(...args:Parameters<Vault['createCredentialStatusHistory']>){
+    return confined(()=>records(this.env).initialize(...args));
+  }
+  override async fetch(){return unavailable();}
+}
+
+export class IssuerState extends WorkerEntrypoint<Environment> {
+  async current(digest:string){try{return await records(this.env).approved(digest);}catch{return null;}}
+  override async fetch(){return unavailable();}
+}
+
+export class StatusSource extends WorkerEntrypoint<Environment> {
+  async current(){try{return await records(this.env).candidate();}catch{return null;}}
+  async restore(head:VerifiedStatusHead){return confined(()=>records(this.env).restore(head));}
+  async authorizeRelease(head:VerifiedStatusHead){
+    try{return await records(this.env).authorizeRelease(head);}catch{return false;}
+  }
+  override async fetch(){return unavailable();}
+}

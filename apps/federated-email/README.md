@@ -19,7 +19,7 @@ The [private contract](../../packages/federated-email/README.md) uses POST with 
 | --- | --- |
 | `AUTHORITY` | `redeem` consumes a fresh holder proof bound to the operation, issuer, purpose, nonce and challenge or reference. Check expiry and consent. Resolve [EmailRequest](../../packages/federated-email/src/contracts.ts) from the current private record. Return only those fields with independently derived abuse buckets. `current` checks the entire request, service wire, mandate and signing facet on each release. `mailbox` rechecks permission and returns the address for the exact immutable version, request and holder. |
 | `TRUST` | Resolve pinned protected authority using Core `resolveProtectedRole`, finalized anchors and current signed status. Evaluate the exact approved definition and policy with Core `checkIssuanceProfile`. A mapped local mailbox or estate membership confers no issuer standing. |
-| `ISSUER_VAULT` | Mount [emailVaultOperator](src/vault.ts) in the agent's authorized encrypted vault. Provide serializable transactions with historical slot checks, an independently authenticated published status reader and Core `createCredentialStatusHistory`. Expose the five methods on this issuer's private RPC entrypoint. The publisher must reconcile newly enrolled histories, sign revisions through status custody and verify publication independently. An offer waits until status is valid. |
+| `ISSUER_VAULT` | Install the [private issuer vault](vault/README.md) using the named broker, status and issuance bindings. Provide serializable transactions with historical slot checks, an independently authenticated published status reader and Core `createCredentialStatusHistory`. Expose the five methods on this issuer's private RPC entrypoint. The publisher must reconcile newly enrolled histories, sign revisions through status custody and verify publication independently. An offer waits until status is valid. |
 | `DELEGATION` | Issue a workload grant for the named tenant, key, origin, agent and `ES256_ISSUE_SHA256` with `expiresAt` in milliseconds within sixty seconds. Issue a separate evidence token scoped to the exact reservation, credential, digest, type, suite and facet. Recheck standing at release. Sign only the typed connection receipt through a distinct delegated key. |
 | `AKCS` | Private fetch to the approved custody service. Pin its origin and restrict the worker to reading its public key and authorized signing. The pinned key-custody client refuses redirections and local protection, validates the returned public key and checks each ES256 result. |
 | `MAIL`, `CHALLENGES` | Email Sending delivers only fixed plain text to the authorized address. One SQLite Durable Object enforces shared abuse limits, one-time use and bounded recovery. It stores temporary challenge checks and counters. Long-lived observations, status history and the handoff remain in the issuer vault. |
@@ -45,7 +45,7 @@ Deploy from `resources/` using `node ../../../scripts/wrangler-deploy.mjs --env 
 
 ### Private holder verification
 
-Install `wrangler.authority.toml` as the issuer's private AUTHORITY binding. Set
+Install [the authority manifest](authority/wrangler.toml) as the issuer's private AUTHORITY binding. Set
 `HOLDER_APPROVAL` from independently approved release data. Include
 `origin`, `estate`, `chainId`, the Connect address as `audience`, the issuer
 CAIP-10 as `issuer`, the canonical issuer profile digest as `profileDigest`,

@@ -1,0 +1,188 @@
+// This issuer's only durable record host. External methods expose an issuer
+// operation, an active broker reservation, or a status projection, never SQL.
+import {compactVerify} from 'jose';
+import {credentialDigestOf as digest,bitstringStatusEntries} from '@agenticprimitives/verifiable-credentials';
+import {verifyEmailReceipt,type Hex,type TemporarySql,type Observation,type Reservation,type IssuerProfile,
+  type ReceiptPin,type Sealed} from '@ap-federation/federated-email';
+import {createCodec,type Envelopes,type Wrapper} from './issuer-envelopes.js';
+import {issuerLedger,ensure,type StatusCore,type Head} from './issuer-ledger.js';
+import type {Verified} from './challenge-release.js';
+import {emailVaultOperator} from './vault.js';
+import type {Services} from './worker.js';
+
+export type VaultCore=StatusCore & Envelopes;
+export interface VaultPins {profile:IssuerProfile;receipt:ReceiptPin;audience:string;grantDigest:Hex;keyId:string}
+export interface VerifiedStatusHead extends Head {freshUntilMs:number}
+export interface Ports {
+  CONFIRMED:Verified;
+  TRUST:Services['TRUST'];
+  PUBLISHED:{current(head:Head):Promise<VerifiedStatusHead|null>};
+}
+const hash=(s:unknown):s is Hex=>typeof s==='string'&&/^0x(?!0{64}$)[0-9a-f]{64}$/.test(s);
+const eq=(a:object,b:object)=>digest({value:a})===digest({value:b});
+const seconds=(t:number)=>Math.floor(t/1000);
+function same(a:Head,b:Head){
+  return a.issuer===b.issuer&&a.sequence===b.sequence&&a.count===b.count&&a.inventoryDigest===b.inventoryDigest;
+}
+
+export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCore,wrapper:Wrapper,ports:Ports,now=Date.now) {
+  const {profile,receipt,audience,grantDigest}=structuredClone(input);
+  const {account:issuer,keyId,tokenList,pins}=profile;
+  const account=issuer.split(':')[2]!;
+  ensure(/^eip155:[1-9]\d*:0x(?!0{40}$)[a-f0-9]{40}$/.test(issuer)&&
+    /^0x(?!0{40}$)[a-f0-9]{40}$/.test(audience)&&profile.did.endsWith(':a:'+account)&&
+    receipt.did===profile.did&&keyId!==tokenList&&hash(grantDigest)&&
+    !('d' in receipt.publicKeyJwk)&&!('d' in profile.publicKeyJwk));
+  const ledger=issuerLedger(db,issuer,digest(input),createCodec(issuer,core,wrapper),core);
+  async function standing(){
+    const at=seconds(now());
+    const grant=await ports.TRUST.resolveProtectedRole('EmailVerified',{
+      subject:issuer,role:'issuer',rootDigest:profile.rootDigest,frameworkDigest:profile.frameworkDigest,
+      ...pins,now:at,assurance:'independent-mailbox-control',purpose:'email.connect',audience,
+      selectors:['mailboxVerified'],maxRetentionSeconds:0,onwardSharing:false,
+    });
+    ensure(grant.decision==='match'&&grant.checkedAt===at&&grant.leafDigest===grantDigest&&
+      grant.path.length===2&&grant.path[0]?.role==='accreditor'&&grant.path[1]?.subject===issuer&&
+      grant.path[1]?.role==='issuer'&&Number.isSafeInteger(grant.freshUntil)&&
+      grant.freshUntil>seconds(now())&&at<=seconds(now()));
+    return grant;
+  }
+
+  // Challenge release exists only inside a current post-consumption issuer
+  // call. Rebuild the exact holder binding, without storing a bearer proof.
+  async function confirmed(key:Hex,r:Omit<Reservation,'slots'>) {
+    const o=r.observation as unknown as Observation;
+    ensure(r.issuer===issuer&&r.type==='EmailVerified'&&r.profileDigest===digest(profile)&&
+      o.issuer===account&&o.purpose==='email.connect'&&o.audience===audience&&
+      key===digest({issuer,type:r.type,operation:o.request})&&r.operationId===o.operationId&&
+      r.evidenceDigest===digest(o)&&r.observedAt===o.verifiedAt&&o.verifiedAt<=now()&&
+      now()<o.expiresAt&&o.expiresAt<=o.verifiedAt+300_000&&r.grant.leafDigest===grantDigest);
+    const release=await ports.CONFIRMED.current({requestDigest:r.requestDigest,evidenceDigest:r.evidenceDigest,operationId:r.operationId});
+    ensure(release&&Number.isSafeInteger(release.validUntil)&&Number.isSafeInteger(release.freshUntil));
+    const {subject,validUntil}=release;
+    const {request,holder,estate,origin,mailboxVersion}=o;
+    ensure(digest({subject,request,holder,origin,audience,estate,validUntil,mailboxVersion})===r.requestDigest&&
+      o.expiresAt===Math.min(o.verifiedAt+300_000,validUntil)&&now()<release.freshUntil);
+    return release;
+  }
+  async function authorize(key:Hex,r:Reservation){
+    const grant=await standing();
+    const release=await confirmed(key,r);
+    ensure(eq(r.grant.path,grant.path));
+    const freshUntil=Math.min(release.freshUntil,release.validUntil,grant.freshUntil*1000,r.observedAt+300_000,now()+30_000);
+    ensure(now()<freshUntil);
+    return {reservationDigest:digest(r),subject:release.subject,validUntil:release.validUntil,grantDigest,freshUntil};
+  }
+
+  async function snapshot(wanted?:VerifiedStatusHead) {
+    const grant=await standing();
+    const {meta,slots,check,verifyBatches}=await ledger.open();
+    verifyBatches();
+    const {sequence,count,inventoryDigest}=meta.head;
+    const head={issuer,sequence,count,inventoryDigest};
+    ensure(count>0&&sequence>=1&&slots.length===count*2&&(!wanted||(
+      same(head,wanted)&&Number.isSafeInteger(wanted.freshUntilMs)&&now()<wanted.freshUntilMs&&wanted.freshUntilMs<=now()+300_000)));
+    const freshUntilMs=Math.min(grant.freshUntil*1000,now()+30_000);
+    ensure(now()<freshUntilMs);
+    const projected=slots.map(slot=>{
+      ensure((slot.list==='jose'||slot.list===tokenList)&&slot.index>=0&&slot.index<131072);
+      return {...slot,list:slot.list==='jose'?keyId:tokenList};
+    });
+    check();
+    return {head,freshUntilMs,projected,meta,check};
+  }
+
+  const scopedStore=(until?:number)=>emailVaultOperator(profile,{
+    transaction:work=>ledger.transaction(work,()=>ensure(until===undefined||now()<until)),
+    async status(d){
+      try{
+        ensure(hash(d));
+        const {head,meta,projected,check,freshUntilMs}=await snapshot();
+        const h=meta.histories.find(item=>item.credentialDigest===d);
+        ensure(h&&h.slots.length===2);
+        const matched=h.slots.map(({list,index})=>projected.find(slot=>
+          slot.list===(list==='jose'?keyId:tokenList)&&slot.index===index)?.status);
+        ensure(matched[0]&&matched[0]===matched[1]);
+        if(matched[0]!=='valid')return matched[0];
+        // A private candidate head can initiate publication. It cannot
+        // release an offer until the separately verified lists are live.
+        const published=await ports.PUBLISHED.current({...head});
+        check();
+        ensure(published&&same(head,published)&&Number.isSafeInteger(published.freshUntilMs)&&
+          now()<published.freshUntilMs&&published.freshUntilMs<=now()+300_000&&now()<freshUntilMs);
+        return 'valid';
+      }catch{return 'unknown';}
+    },
+  },async origin=>core.createCredentialStatusHistory(origin));
+
+  const store=scopedStore();
+  async function verifyEnrollment(r:Reservation,subject:string,sealed:Sealed) {
+    const o=r.observation as unknown as Observation;
+    const {request,holder,estate,origin,mailboxVersion}=o;
+    ensure(sealed.receipt&&r.receiptRef&&hash(sealed.digest));
+    const receiptPayload=await verifyEmailReceipt(sealed.receipt,receipt,{request,holder,estate,origin,mailboxVersion,
+      challenge:o.operationId,audience,offerRef:r.offerRef,receiptRef:r.receiptRef},now());
+    ensure(receiptPayload.iat===seconds(r.observedAt)&&receiptPayload.exp===seconds(o.expiresAt));
+    // This is a pre-publication enrollment check. Full VC verification
+    // remains at the recipient after the signed lists have been released.
+    const {payload,protectedHeader}=await compactVerify(sealed.credential,profile.publicKeyJwk,{algorithms:['ES256']});
+    ensure(eq(protectedHeader,{alg:'ES256',typ:'vc+jwt',kid:profile.did+'#'+keyId}));
+    const issuedAt=seconds(r.observedAt);
+    const validFrom=new Date(issuedAt*1000).toISOString();
+    const document={'@context':['https://www.w3.org/ns/credentials/v2',profile.context],
+      id:'urn:uuid:'+r.offerRef,type:['VerifiableCredential',profile.typeId],issuer:profile.did,holder:subject,
+      validFrom,validUntil:new Date((issuedAt+profile.lifetimeSeconds)*1000).toISOString(),
+      credentialSubject:{mailboxVerified:true},credentialProfile:pins,credentialStatus:bitstringStatusEntries({
+        index:r.slots.bitstring,revocationList:profile.revocationList,suspensionList:profile.suspensionList,
+      })};
+    ensure(digest(document)===sealed.digest&&eq(document,JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(payload))));
+    ensure(eq(sealed.issuance,{type:'ap.issuance.v1',digest:sealed.digest,issuerKeyId:keyId,
+      credentialType:profile.typeId,issuedTo:subject.split(':')[2],subject,issuedAt:validFrom,...pins,
+      observationDigest:r.evidenceDigest,reservationDigest:digest(r),grant:r.grant}));
+    ensure(eq(sealed.history,core.createCredentialStatusHistory({issuer,credentialDigest:sealed.digest,
+      issuanceDigest:digest(sealed.issuance),policyDigest:pins.policyDigest,issuedAt,
+      slots:[{list:'jose',index:r.slots.bitstring},{list:tokenList,index:r.slots.token}]})));
+  }
+
+  const vault:Services['ISSUER_VAULT']={
+    ...store,
+    async read(key){ensure(hash(key));return store.read(key);},
+    async reserve(key,r){
+      const release=await confirmed(key,r);
+      return scopedStore(release.freshUntil).reserve(key,r);
+    },
+    async enroll(key,d,sealed){
+      ensure(hash(key)&&hash(d));
+      const entry=await store.read(key);
+      ensure(entry&&digest(entry.reservation)===d);
+      if(entry.sealed){ensure(entry.sealed.digest===sealed.digest);return entry;}
+      const release=await authorize(key,entry.reservation);
+      await verifyEnrollment(entry.reservation,release.subject,sealed);
+      ensure(now()<release.freshUntil);
+      return scopedStore(release.freshUntil).enroll(key,d,sealed);
+    },
+  };
+  return {
+    vault,
+    async current(d:string) {
+      try {
+        ensure(hash(d));
+        const entry=await ledger.lookup(d);
+        ensure(entry);
+        const approval=await authorize(entry.key,entry.reservation);
+        entry.unchanged();
+        ensure(approval.reservationDigest===d);
+        return approval;
+      }catch{return null;}
+    },
+    source:{
+      async current():Promise<VerifiedStatusHead|null> {
+        try {const {head,freshUntilMs}=await snapshot();return {...head,freshUntilMs};}catch{return null;}
+      },
+      async restore(head:VerifiedStatusHead){ensure(head);return (await snapshot(head)).projected;},
+      async authorizeRelease(head:VerifiedStatusHead){
+        try {ensure(head);await snapshot(head);return true;}catch{return false;}
+      },
+    },
+  };
+}

@@ -126,6 +126,13 @@ export function createEmailAuthority(pins:AuthorityPins,release:HolderRelease,db
     async redeem(token,action) {
       try{return (await check(token,action,'redeem')).request;}catch{return null;}
     },
+    async confirmedUntil(request,action,profile,token) {
+      try {
+        ensure((action.operation==='confirm'||action.operation==='resume')&&
+          profile.account===pins.issuer&&digest(profile)===pins.profileDigest);
+        return (await check(token,action,'current',request)).until;
+      }catch{return 0;}
+    },
     async current(request,action,profile,token) {
       try {
         ensure(profile.account===pins.issuer&&digest(profile)===pins.profileDigest);

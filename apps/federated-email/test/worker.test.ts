@@ -1,3 +1,9 @@
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {credentialDigestOf as digest} from '@agenticprimitives/verifiable-credentials';
+import {dataKeys} from './vault-custody.js';
+import {ChallengeRelease} from '../src/challenge-release.js';
+import {createPrivateVault} from '../src/issuer-vault.js';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {testCustodian} from './test-custodian.js';
@@ -8,7 +14,7 @@ import {
 } from '@ap-federation/federated-email';
 import {emailWorker, type EmailPins, type Services} from '../src/worker.js';
 import {emailVaultOperator} from '../src/vault.js';
-import front from '../src/index.js';
+import front from '../src/front.js';
 
 const databases:DatabaseSync[]=[];
 afterEach(()=>{for(const d of databases.splice(0)) d.close();});
@@ -16,7 +22,7 @@ const word=(c:string,n=64):Hex=>('0x'+c.repeat(n)) as Hex;
 const opaque=()=>crypto.randomUUID();
 const at=Date.now();
 
-async function setup() {
+async function setup(release?:ChallengeRelease) {
   const db=new DatabaseSync(':memory:');
   databases.push(db);
   const storage:TemporarySql={
@@ -135,13 +141,13 @@ async function setup() {
   }
   async function post(op:Action['operation'],input:Record<string,string>={},handle=proof(op,input)) {
     // Recreate the binding on every operation, keeping only the SQL and vault.
-    const binding=emailWorker(env,storage,()=>at);
+    const binding=emailWorker(env,storage,()=>at,release);
     const res=await binding.fetch(new Request('https://issuers.internal/'+op,{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({proof:handle,...input})}));
     expect(res.headers.get('cache-control')).toBe('no-store');
     return await res.json() as Record<string,string>;
   }
-  return {post,proof,state,approved,pins,env,row,db};
+  return {post,proof,state,approved,pins,env,row,db,storage};
 }
 
 it('one code links the exact mailbox and delivers a signed email credential after publication',async()=>{
@@ -207,4 +213,73 @@ it('never echoes a service error or routes to a caller-selected challenge object
   expect(id).toBe('email-verification-v1');
   expect(res.status).toBe(503);
   expect(await res.json()).toEqual({state:'unavailable'});
+});
+
+const checkout=process.env.AP_ISSUER_CORE;
+it.runIf(!!checkout)('binds one verified challenge to an encrypted reservation, released inventory and signed handoff',async()=>{
+  const load=(name:string)=>import(pathToFileURL(resolve(checkout!,'packages',name,'dist/index.js')).href);
+  const vc=await load('verifiable-credentials'),envelopes=await load('vault');
+  const release=new ChallengeRelease();
+  const {env,approved,pins,db,post,state,storage}=await setup(release);
+  const {keyId,provider}=dataKeys(pins.profile.account,at);
+  const config={profile:pins.profile,receipt:pins.receipt,audience:approved.audience,grantDigest:word('f'),keyId};
+  let published=false,holder=true;
+  env.AUTHORITY.confirmedUntil=async()=>holder?at+20_000:0;
+  const open=()=>createPrivateVault(config,storage,{...vc,...envelopes},provider,{
+    TRUST:env.TRUST,
+    CONFIRMED:{current:ref=>release.current(ref,env.AUTHORITY,()=>at)},
+    PUBLISHED:{async current(head){
+      return published?{...head,freshUntilMs:at+10_000}:null;
+    }},
+  },()=>at);
+  const port=open();
+  env.ISSUER_VAULT=port.vault;
+  const evidence=env.DELEGATION.issuanceEvidence;
+  let reservation='',approvals=0;
+  env.DELEGATION.issuanceEvidence=async(r,claims)=>{
+    reservation=digest(r);
+    expect(await open().current(word('b'))).toBeNull();
+    holder=false;
+    expect(await open().current(reservation)).toBeNull();
+    holder=true;
+    state.grant=false;
+    expect(await open().current(reservation)).toBeNull();
+    state.grant=true;
+    expect(await open().current(reservation)).toEqual({reservationDigest:reservation,subject:approved.subject,
+      validUntil:approved.validUntil,grantDigest:config.grantDigest,freshUntil:at+20_000});
+    approvals++;
+    return evidence(r,claims);
+  };
+  expect(await open().source.current()).toBeNull();
+  const send=await post('send');
+  const challenge=send.challenge!;
+  expect((await post('confirm',{challenge,code:'invalid'})).state).toBe('refused');
+  expect(approvals).toBe(0);
+  const result=await post('confirm',{challenge,code:state.code});
+  expect(approvals).toBe(1);
+  expect(result.state).toBe('recorded');
+  expect(await open().current(reservation)).toBeNull();
+  expect(await post('resume',{challenge})).toEqual(result);
+  expect(state.signatures).toBe(1);
+  const offer=()=>post('offer',{offerRef:result.offerRef!});
+  expect((await offer()).state).toBe('refused');
+  const head=await open().source.current();
+  expect(head).toMatchObject({issuer:config.profile.account,count:1,sequence:1});
+  expect(await open().source.authorizeRelease(head!)).toBe(true);
+  expect((await open().source.restore(head!)).map(s=>s.list)).toEqual([pins.profile.keyId,pins.profile.tokenList]);
+  expect(await open().source.authorizeRelease({...head!,sequence:2})).toBe(false);
+  await expect(open().source.restore({...head!,inventoryDigest:word('9')})).rejects.toThrow();
+  published=true;
+  const offered=await offer();
+  expect(offered.format).toBe('vc+jwt');
+  state.grant=false;
+  expect(await open().source.current()).toBeNull();
+  expect(await open().source.authorizeRelease(head!)).toBe(false);
+  state.grant=true;
+  const stored=JSON.stringify(['batches','lookup','inventory'].map(t=>db.prepare('SELECT * FROM '+t).all()));
+  for(const secret of [offered.credential!,approved.subject,approved.mailboxVersion,approved.request,reservation,state.mailbox])
+    expect(stored).not.toContain(secret);
+  db.exec('DELETE FROM lookup WHERE tag=(SELECT tag FROM lookup LIMIT 1)');
+  expect(await open().source.current()).toBeNull();
+  expect((await offer()).state).toBe('refused');
 });
