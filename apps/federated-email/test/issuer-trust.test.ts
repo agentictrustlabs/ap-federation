@@ -7,7 +7,9 @@ import {emailResources} from '../src/email-resources.js';
 import {createIssuerTrust,type Core,type Pins,type Client,type GrantStatus} from '../src/issuer-trust.js';
 import type {Services} from '../src/worker.js';
 
-const at=1798027200,chainId=3431798;
+import {checkpoint,profile} from '../src/commons-qbft.js';
+
+const at=checkpoint.timestamp+10,chainId=3431798;
 const word=(n:number,size=32):Hex=>('0x'+n.toString(16).padStart(size*2,'0')) as Hex;
 const rootAddress=word(11,20),issuerAddress=word(12,20);
 const root='eip155:'+chainId+':'+rootAddress,issuer='eip155:'+chainId+':'+issuerAddress;
@@ -25,6 +27,9 @@ const setup:Pins={chainId,root,issuer,rootDigest,resourceOrigin,resourceDigest:c
   rootCustodian:word(14,20),issuerCustodian:word(15,20),frameworkDigest:scope.frameworkDigest,
   audience:scope.audience,rpc:'https://chain.example.invalid',
   links:[authority,granted].map((grant,i)=>({grant,signature:word(20+i,65),uid:word(30+i)}))};
+const commonsPins:Pins={...setup,genesis:profile.genesisHash,finality:profile.finality,
+  deploymentEpoch:profile.deploymentEpoch,rpc:profile.rpc,factory:profile.factory,
+  agentProfileResolver:profile.agentProfileResolver,attestationRegistry:profile.attestationRegistry};
 const facts={typeId:definition.id,issuerKind:'service' as const,subjectKind:'person' as const,
   assurance:policy.assurance,evidence:policy.requiredEvidence.map(kind=>({kind,observedAt:at-10})),
   suite:'es256-vc-jose' as const,statusMethod:'BitstringStatusListEntry' as const,issuedAt:at-2,expiresAt:at+1200};
@@ -43,6 +48,15 @@ it('pins operator identities, definition and disclosure scope before any chain a
   expect(await service.checkIssuanceProfile('EmailVerified',pins,facts)).toEqual({decision:'deny'});
 });
 
+it('refuses partial Commons settings before any reads',()=>{
+  const commons={verifiedHead:async()=>checkpoint};
+  for(const patch of [{rpc:setup.rpc},{deploymentEpoch:'rebuild'},{factory:setup.factory},{genesis:setup.genesis},
+    {finality:undefined},{attestationRegistry:setup.attestationRegistry}])
+    expect(()=>createIssuerTrust({...commonsPins,...patch},blocked,unavailable,{...options({}),commons})).toThrow();
+  expect(()=>createIssuerTrust(commonsPins,blocked,unavailable,options({}))).toThrow();
+  expect(()=>createIssuerTrust(commonsPins,blocked,unavailable,{commons})).toThrow();
+});
+
 it('never substitutes the latest block for unavailable finality',async()=>{
   const tags:string[]=[];
   const service=createIssuerTrust(setup,blocked,unavailable,options({
@@ -57,7 +71,8 @@ it('never substitutes the latest block for unavailable finality',async()=>{
 // The product lock may predate either new Core export. The integration suite
 // explicitly takes the built Core checkout, like packages/federated-email/test.
 const checkout=process.env.AP_ISSUER_CORE;
-it.runIf(!!checkout)('uses both real Core checks and authenticates the current role at one block',async()=>{
+it.runIf(!!checkout).each([false,true])('authenticates the current role at one block with Core (QBFT %s)',async qbft=>{
+  const configured=qbft?commonsPins:setup;
   const load=(pkg:string)=>import(pathToFileURL(resolve(checkout!,'packages',pkg,'dist/index.js')).href);
   const vc=await load('verifiable-credentials'),trust=await load('issuer-trust');
   const core:Core={protectedRoleAnchor:trust.protectedRoleAnchor,readAgentType:trust.readAgentType,resolveProtectedRole:trust.resolveProtectedRole,
@@ -65,7 +80,7 @@ it.runIf(!!checkout)('uses both real Core checks and authenticates the current r
   const approved=new Map<string,string>();
   const rows=new Map();
   for(const link of setup.links) {
-    const {digest,fields}=trust.protectedRoleAnchor(link.grant,setup.attestationRegistry);
+    const {digest,fields}=trust.protectedRoleAnchor(link.grant,configured.attestationRegistry);
     approved.set(digest,link.signature);
     rows.set(link.uid,{...fields,uid:link.uid,refUID:zeroHash,party2:zeroAddress,bilateralConsentRef:zeroHash,
       epochBucket:1n,revocationEpochBucket:0n});
@@ -73,19 +88,36 @@ it.runIf(!!checkout)('uses both real Core checks and authenticates the current r
   let mode='active';
   let prior:Parameters<GrantStatus['read']>[0]|undefined;
   let mismatched=false;
-  const checkBlock=(v:bigint)=>{if(v!==42n)mismatched=true;};
+  let observations=0;
+  const commons={async verifiedHead(){
+    observations++;
+    return mode==='unproven'||(mode==='moved'&&observations===2)?null:checkpoint;
+  }};
+  type Selector={blockNumber?:bigint;blockHash?:Hex;requireCanonical?:boolean};
+  const checkBlock=(s:Selector)=>{
+    if(qbft ? s.blockHash!==checkpoint.hash || s.requireCanonical!==true || s.blockNumber!==undefined :
+      s.blockNumber!==42n)mismatched=true;
+  };
   // Controlled RPC responses only. No signer or private key is used.
   const client={
     async getChainId(){return chainId;},
+    async getBlockNumber(){
+      return BigInt(checkpoint.height+(mode==='advanced'&&observations===2?1:0));
+    },
     async getBlock({blockTag,blockNumber}:{blockTag?:string;blockNumber?:bigint}){
-      if(blockNumber===0n)return {hash:mode==='genesis'?word(700):setup.genesis};
-      if(blockTag!=='finalized')checkBlock(blockNumber!);
+      if(blockNumber===0n)return {hash:mode==='genesis'?word(700):configured.genesis};
+      if(qbft) {
+        if(blockTag!==undefined||blockNumber!==BigInt(checkpoint.height))mismatched=true;
+        return {number:blockNumber,hash:checkpoint.hash,timestamp:BigInt(checkpoint.timestamp-(mode==='old'?301:0)),
+          stateRoot:(mode==='state'&&observations===2)?word(66):checkpoint.stateRoot};
+      }
+      if(blockTag!=='finalized')checkBlock({blockNumber});
       return {hash:mode==='moved'&&blockNumber===42n?word(82):word(81),number:42n,timestamp:BigInt(at-(mode==='old'?301:4))};
     },
-    async getCode({blockNumber}:{blockNumber:bigint}){checkBlock(blockNumber);return '0x6080';},
-    async readContract({functionName:f,args,blockNumber,address}:{
-      functionName:string;args:string[];blockNumber:bigint;address:string}){
-      checkBlock(blockNumber);
+    async getCode(sel:Selector){checkBlock(sel);return '0x6080';},
+    async readContract({functionName:f,args,address,...sel}:Selector & {
+      functionName:string;args:string[];address:string}){
+      checkBlock(sel);
       if(f==='getAttestation')return rows.get(args[0]);
       if(f==='isContentRevoked')return mode==='revoked';
       if(f==='isValid')return mode!=='invalid';
@@ -100,6 +132,7 @@ it.runIf(!!checkout)('uses both real Core checks and authenticates the current r
     },
   };
   const status:GrantStatus={async read(q) {
+    if(qbft && q.blockHash!==checkpoint.hash)mismatched=true;
     if(mode==='unavailable')throw Error('unavailable');
     const record={query:mode==='replay'?prior!:q,revision:word(500),sequence:5,
       freshUntil:at+(mode==='stale'?0:20),status:mode==='suspended'?'suspended' as const:'valid' as const};
@@ -108,7 +141,8 @@ it.runIf(!!checkout)('uses both real Core checks and authenticates the current r
     approved.set(credentialDigestOf(record),signature);
     return {record,signature:mode==='forged'?word(401,65):signature};
   }};
-  const service:Services['TRUST']=createIssuerTrust(setup,core,status,options(client));
+  const service:Services['TRUST']=createIssuerTrust(configured,core,status,{...options(client),commons,
+    now:()=>mode==='late'&&observations>=2?at+20:at});
   expect(await service.checkIssuanceProfile('EmailVerified',pins,facts)).toEqual({decision:'match'});
   for(const patch of [{evidence:[facts.evidence[0]!,facts.evidence[0]!]},{expiresAt:at+86401},{assurance:'local'}])
     expect(await service.checkIssuanceProfile('EmailVerified',pins,{...facts,...patch})).toEqual({decision:'deny'});
@@ -116,11 +150,13 @@ it.runIf(!!checkout)('uses both real Core checks and authenticates the current r
     active:'match',revoked:'deny',org:'deny',suspended:'deny',invalid:'deny',foreign:'deny',signature:'deny',
     forged:'indeterminate',stale:'indeterminate',moved:'indeterminate',old:'indeterminate',genesis:'indeterminate',
     replay:'indeterminate',unavailable:'indeterminate',reinstated:'match',
+    ...(qbft?{advanced:'indeterminate',state:'indeterminate',unproven:'indeterminate',late:'indeterminate'}:{}),
   })) {
-    mode=condition;
+    mode=condition;observations=0;
     const result=await service.resolveProtectedRole('EmailVerified',query);
     expect(result.decision,condition).toBe(decision);
     if(result.decision==='match') {
+      expect(observations).toBe(qbft?2:0);
       expect(result.freshUntil).toBe(at+20);
       expect(result.leafDigest).toBe(credentialDigestOf(granted));
     }

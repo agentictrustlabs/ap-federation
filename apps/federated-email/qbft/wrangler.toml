@@ -1,0 +1,25 @@
+name = "ap-federation-commons-qbft"
+main = "../src/commons-finality-worker.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+# COMMONS_RPC_TOKEN is a read-only application secret, never a variable.
+[env.split]
+name = "ap-federation-commons-qbft-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[env.split.durable_objects.bindings]]
+name = "CONTINUITY"
+class_name = "CommonsCheckpoint"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["CommonsCheckpoint"]
+
+[env.split.triggers]
+crons = ["*/2 * * * *"]

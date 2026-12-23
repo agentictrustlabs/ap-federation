@@ -31,4 +31,14 @@ node apps/federated-email/trust/bundle.mjs --check-core /path/to/core
 
 The release build checks the approved product lock, exact app dependencies, installed versions and exported functions before emitting the private Worker. The current product lock lacks issuer-trust and its VC package lacks the issuance profile API. After publication, use the repository's `ap upgrade` workflow and add the exact approved issuer-trust pin to the email Worker. Recheck the Foundation lock digest. Run the repository deployment wrapper from this directory with `--env split --dry-run` before release.
 
-The public Commons node returned JSON-RPC error -39001 for the finalized block tag in the December 23 read. This reader follows Studio's finalized checkpoint rule. A transaction receipt or the latest block cannot substitute for that result. Activation requires a verified finality source and the operator's grant status service in addition to the enrolled agents and anchors.
+By default the reader requires the RPC finalized tag. For AP Commons install the [private QBFT reader](../qbft/README.md) and set these additional public pins in the JSON configuration. Other deployment and registry pins must also match the compiled profile.
+
+```json
+{
+  "finality": "commons-qbft-v1",
+  "deploymentEpoch": "ep_cec0271ae98be2b6",
+  "rpc": "https://commons-rpc.agenticprimitives.foundation"
+}
+```
+
+Use the same read-only gateway subscription for the two Workers, installed separately through their private `COMMONS_RPC_TOKEN` secret bindings. An unavailable proof, changed block or expired grant status stops authorization. No mode retries another finality source.
