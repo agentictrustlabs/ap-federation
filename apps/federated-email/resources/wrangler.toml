@@ -1,0 +1,14 @@
+name = "ap-federation-email-resources-split"
+main = "../src/email-resources.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+# Publish only the immutable definition and policy. No issuer bindings here.
+[env.split]
+name = "ap-federation-email-resources-split"
+workers_dev = false
+preview_urls = false
+[env.split.vars]
+PUBLIC_ORIGIN = "https://email.agenticprimitives.net"
+RESOURCE_DIGEST = "0xc84b81df7df880250743bc7b42588460af3616bf8f0d984d3353ff543a519e70"
