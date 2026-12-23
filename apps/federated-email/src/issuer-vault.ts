@@ -76,7 +76,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
 
   async function snapshot(wanted?:VerifiedStatusHead) {
     const grant=await standing();
-    const {meta,slots,check,verifyBatches}=await ledger.open();
+    const {meta,slots,check,verifyBatches,intact}=await ledger.open();
     verifyBatches();
     const {sequence,count,inventoryDigest}=meta.head;
     const head={issuer,sequence,count,inventoryDigest};
@@ -89,7 +89,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       return {...slot,list:slot.list==='jose'?keyId:tokenList};
     });
     check();
-    return {head,freshUntilMs,projected,meta,check};
+    return {head,freshUntilMs,projected,meta,check,intact};
   }
 
   const scopedStore=(until?:number)=>emailVaultOperator(profile,{
@@ -176,6 +176,14 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       }catch{return null;}
     },
     source:{
+      async projection(){
+        const started=now();
+        const {head,freshUntilMs,projected,intact}=await snapshot();
+        return {head:{...head,freshUntilMs},slots:projected,check(){
+          ensure(started<=now()&&now()<freshUntilMs);
+          intact();
+        }};
+      },
       async current():Promise<VerifiedStatusHead|null> {
         try {const {head,freshUntilMs}=await snapshot();return {...head,freshUntilMs};}catch{return null;}
       },
