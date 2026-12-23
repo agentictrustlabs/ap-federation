@@ -1,0 +1,38 @@
+name = "ap-federation-email"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+# Internal service binding only. No public route. EMAIL_ISSUER contains
+# operator-approved public references. Production service IDs are separate.
+[env.split]
+name = "ap-federation-email-split"
+workers_dev = false
+preview_urls = false
+
+[[env.split.durable_objects.bindings]]
+name = "CHALLENGES"
+class_name = "EmailService"
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["EmailService"]
+
+[[env.split.send_email]]
+name = "MAIL"
+[[env.split.services]]
+binding = "AUTHORITY"
+service = "ap-federation-connect-authority-split"
+[[env.split.services]]
+binding = "TRUST"
+service = "ap-federation-issuer-trust-split"
+[[env.split.services]]
+binding = "ISSUER_VAULT"
+service = "ap-federation-email-vault-split"
+[[env.split.services]]
+binding = "DELEGATION"
+service = "ap-federation-email-delegation-split"
+[[env.split.services]]
+binding = "AKCS"
+service = "ap-federation-email-akcs-split"
