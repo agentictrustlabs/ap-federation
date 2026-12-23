@@ -36,3 +36,9 @@ pnpm check
 pnpm --filter @ap-federation/email-worker run deploy --env split --dry-run
 pnpm --filter @ap-federation/email-receipt run deploy --env split --dry-run
 ```
+
+## Public Email Verified resources
+
+The independent [catalog](https://email.agenticprimitives.net/.well-known/ap-email-resources.json) publishes the versioned definition, subject schema, policy and term mappings. Resolve each URI and verify its canonical digest against the independently approved grant before installation. Treat any change to the v1 data as a new version. The descriptor supplies no trust root or issuance rights.
+
+Deploy from `resources/` using `node ../../../scripts/wrangler-deploy.mjs --env split` after checking the configuration digest and tests. Attach only the dedicated catalog origin, with no DNS overrides. This read-only Worker has no credentials or service bindings. The issuer and its receipt verifier stay private.
