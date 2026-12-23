@@ -14,7 +14,7 @@ export interface Envelopes {
 }
 type Access={baseUrl:string;tenantId:string;keyId:string;purpose:string;operation:'data-key-generate'|'data-key-unwrap'};
 export interface VaultKeys {workload(access:Access):Promise<Access & {token:string;expiresAt:number}>}
-const baseUrl='https://kms.faithnet.io';
+const baseUrl='https://email-kms.agenticprimitives.net';
 const tenantId='commons-email-vault-v1';
 function ensure(ok:unknown):asserts ok {if(!ok)throw Error('vault_unavailable');}
 

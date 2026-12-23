@@ -18,7 +18,7 @@ export function dataKeys(issuer:string,at:number) {
   },()=>at,async(url,opts)=>{
     calls++;
     const req=new Request(url,opts);
-    expect(new URL(req.url).origin).toBe('https://kms.faithnet.io');
+    expect(new URL(req.url).origin).toBe('https://email-kms.agenticprimitives.net');
     expect(req.redirect).toBe('manual');
     expect(req.headers.get('x-akcs-tenant-id')).toBe(tenantId);
     if(state.redirect)return new Response(null,{status:302,headers:{location:'https://wrong.invalid'}});
