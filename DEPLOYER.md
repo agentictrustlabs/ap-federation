@@ -3,6 +3,19 @@
 Two deployers must never both believe they own a live environment. This file names, per app and per
 environment, which repository is the deployer of record.
 
+## Existing development estate scripts
+
+For an existing Faithchain or Hopechain estate, set `AP_FEDERATION_DEPLOYMENT_34348` or
+`AP_FEDERATION_DEPLOYMENT_34349` to the path of that chain's reviewed operator deployment JSON.
+`setup-member-holder.mts --deployments <file>` accepts the same record. The scripts require the
+top-level chain ID, deployment generation, factory, account implementation, delegation manager,
+signature validator and enforcers. They check the deployment epoch and the pinned contracts used
+by the scripts. Review governance and implementation bytecode separately before any live operation.
+
+The checks cover only those existing development deployments. A redeployment needs a reviewed
+manifest and new pins. The scripts never use test fixtures, a sibling checkout or npm as a source
+of live addresses. These settings do not select a chain for the Commons email issuer.
+
 ## What is live (2026-11-11 — generation 4 on hopechain and neutral ground, spec 445)
 
 Six Workers, one container, one contract on neutral ground, and the ceremonies that put records where they belong:

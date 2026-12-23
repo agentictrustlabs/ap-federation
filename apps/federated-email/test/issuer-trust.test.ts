@@ -1,7 +1,6 @@
 import {createFacetReader,type FacetCore,type Enrolled} from '../src/facet-reader.js';
 import {testCustodian} from './test-custodian.js';
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {loadCore as load} from './checked-core.js';
 import {expect,it} from 'vitest';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import {zeroAddress,zeroHash,keccak256,toBytes,type Hex} from 'viem';
@@ -70,12 +69,8 @@ it('never substitutes the latest block for unavailable finality',async()=>{
   expect(tags).toEqual(['finalized']);
 });
 
-// The product lock may predate either new Core export. The integration suite
-// explicitly takes the built Core checkout, like packages/federated-email/test.
-const checkout=process.env.AP_ISSUER_CORE;
-it.runIf(!!checkout).each([false,true])('authenticates the current role at one block with Core (QBFT %s)',async qbft=>{
+it.each([false,true])('authenticates the current role at one block with Core (QBFT %s)',async qbft=>{
   const configured=qbft?commonsPins:setup;
-  const load=(pkg:string)=>import(pathToFileURL(resolve(checkout!,'packages',pkg,'dist/index.js')).href);
   const vc=await load('verifiable-credentials'),trust=await load('issuer-trust');
   const core:Core={protectedRoleAnchor:trust.protectedRoleAnchor,readAgentType:trust.readAgentType,resolveProtectedRole:trust.resolveProtectedRole,
     checkIssuanceProfile:vc.checkIssuanceProfile};
@@ -166,8 +161,7 @@ it.runIf(!!checkout).each([false,true])('authenticates the current role at one b
   expect(mismatched).toBe(false);
 });
 
-it.runIf(!!checkout)('resolves both enrolled facets together on one canonical state, with separate grant and reader decisions',async()=>{
-  const load=(pkg:string)=>import(pathToFileURL(resolve(checkout!,'packages',pkg,'dist/index.js')).href);
+it('resolves both enrolled facets together on one canonical state, with separate grant and reader decisions',async()=>{
   const privacy=await load('privacy-credentials'),attestations=await load('attestations'),trust=await load('issuer-trust');
   const core:FacetCore={...privacy,...attestations,readAgentType:trust.readAgentType};
   const enrollment:Enrolled={did:'did:web:mail.example.invalid:a:'+issuerAddress,facets:[]};

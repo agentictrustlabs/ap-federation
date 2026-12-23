@@ -17,6 +17,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createPublicClient, hashMessage, http, type Address, type Hex } from 'viem';
 import { classifiedIsValidSig } from './lib/authority-checks.mts';
+import { deploymentFor } from './lib/estate-deployment.mts';
 import { privateKeyToAccount } from 'viem/accounts';
 import { parse } from 'yaml';
 import { buildStandingWire, signedStandingWire, PRESENTATION_CAPABILITY, type EnforcerAddresses } from '@agenticprimitives/delegation';
@@ -45,8 +46,7 @@ const DOOR = door.url.replace(/\/$/, '');
 const estate = fed.estates.find((e) => (e.home ?? '').replace(/\/$/, '') === HOLDER_HOME) ?? (() => { throw new Error(`no estate whose home is ${HOLDER_HOME}`); })();
 const chainId = estate.homeChainId ?? estate.chainId;
 // The HOLDER'S chain's enforcers: a wire is verified where its delegator lives (hopechain for an imbnet resident).
-const deployments = file(flag('deployments') ?? `../agenticprimitives/packages/contracts/deployments-${chainId === 34349 ? 'hopechain' : 'faithchain'}.json`) as Record<string, string>;
-const D = (deployments.contracts ?? deployments) as unknown as Record<string, Address>;
+const D = deploymentFor(chainId, flag('deployments'));
 const ENFORCERS: EnforcerAddresses = { delegationManager: D.delegationManager!, timestamp: D.timestampEnforcer!, value: D.valueEnforcer!, allowedTargets: D.allowedTargetsEnforcer!, allowedMethods: D.allowedMethodsEnforcer!, digestBinding: D.digestBindingEnforcer!, payment: D.paymentEnforcer! };
 for (const [k, v] of Object.entries(ENFORCERS)) if (!/^0x[0-9a-fA-F]{40}$/.test(String(v))) throw new Error(`deployments for chain ${chainId} have no ${k}`);
 const rpc = (process.env[issuer.rpcEnv ?? 'FEDERATION_RPC_URL'] ?? '').trim() || (() => { throw new Error(`${issuer.rpcEnv} is not set`); })();
