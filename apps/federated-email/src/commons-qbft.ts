@@ -142,22 +142,26 @@ export interface Progress {
 export async function advance(read:HeaderReader,store:Progress,clock:()=>number):Promise<Checkpoint|null>{
   const prior=(await store.load())??checkpoint
   requirePoint(prior)
-  check(await read.chainId()===numberToHex(profile.chainId),'wrong_chain')
-  const validators=checkGenesis(await read.header(0))
-  const confirm=async(p:Checkpoint)=>{
-    const observed=await checkBlock(await read.header(p.height),p.height,validators,clock())
+  // These four observations are independent. Verify all of them before
+  // using any successor, then confirm the final header and height afresh.
+  const [chain,genesis,previous,height]=await Promise.all([
+    read.chainId(),read.header(0),read.header(prior.height),read.height(),
+  ])
+  check(chain===numberToHex(profile.chainId),'wrong_chain')
+  const validators=checkGenesis(genesis)
+  const confirm=async(p:Checkpoint,header:RawHeader)=>{
+    const observed=await checkBlock(header,p.height,validators,clock())
     check(samePoint(p,observed),'checkpoint_replaced')
   }
-  await confirm(prior)
-  const count=async()=>Number(uint(await read.height()))
-  const target=await count()
+  await confirm(prior,previous)
+  const target=Number(uint(height))
   check(target>=prior.height && target<profile.firstExcludedHeight,'rollback_or_epoch_change')
   const end=Math.min(target,prior.height+12)
   const headers=await Promise.all(Array.from({length:end-prior.height},(_,i)=>read.header(prior.height+i+1)))
   let point=prior
   for(const h of headers)point=await successor(point,h,validators,clock())
-  await confirm(point)
-  const after=await count()
+  await confirm(point,await read.header(point.height))
+  const after=Number(uint(await read.height()))
   check(after>=target && after<profile.firstExcludedHeight,'rollback_or_epoch_change')
   if(end>prior.height)await store.save(point)
   if(target!==after || end!==target)return null

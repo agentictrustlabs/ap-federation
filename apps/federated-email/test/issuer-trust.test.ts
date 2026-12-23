@@ -83,6 +83,7 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
       epochBucket:1n,revocationEpochBucket:0n});
   }
   let mode='active';
+  let reads:Record<string,number>={};
   let prior:Parameters<GrantStatus['read']>[0]|undefined;
   let mismatched=false;
   let observations=0;
@@ -115,6 +116,7 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
     async readContract({functionName:f,args,address,...sel}:Selector & {
       functionName:string;args:string[];address:string}){
       checkBlock(sel);
+      reads[f]=(reads[f]??0)+1;
       if(f==='getAttestation')return rows.get(args[0]);
       if(f==='isContentRevoked')return mode==='revoked';
       if(f==='isValid')return mode!=='invalid';
@@ -149,11 +151,15 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
     replay:'indeterminate',unavailable:'indeterminate',reinstated:'match',
     ...(qbft?{advanced:'indeterminate',state:'indeterminate',unproven:'indeterminate',late:'indeterminate'}:{}),
   })) {
-    mode=condition;observations=0;
+    mode=condition;observations=0;reads={};
     const result=await service.resolveProtectedRole('EmailVerified',query);
     expect(result.decision,condition).toBe(decision);
     if(result.decision==='match') {
       expect(observations).toBe(qbft?2:0);
+      // Each call (including after reinstatement) reads both account types
+      // and both anchors once, and verifies four distinct signatures.
+      if(qbft)expect(reads).toMatchObject({getAttestation:2,isContentRevoked:2,isValid:2,
+        getBytes32Property:2,isValidSignature:4,isCustodian:2});
       expect(result.freshUntil).toBe(at+20);
       expect(result.leafDigest).toBe(credentialDigestOf(granted));
     }

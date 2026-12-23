@@ -73,3 +73,33 @@ it('uses only the pinned read transport and explicit heights, rejecting redirect
   await expect(read.header(4543)).rejects.toThrow();
   expect(calls).toEqual(['eth_getBlockByNumber','eth_getBlockByNumber']);
 });
+
+it('batches independent Commons calls without sharing a scheduler or credentials between clients',async()=>{
+  const batches:string[]=[];
+  vi.stubGlobal('fetch',async(url:string,options:RequestInit)=>{
+    const req=new Request(url,options);
+    expect(req.url).toBe(profile.rpc+'/');
+    expect(req.redirect).toBe('manual');
+    const auth=req.headers.get('authorization')!;
+    batches.push(auth);
+    const batch=await req.json() as {id:number;method:string}[];
+    expect(batch.map(q=>q.method).sort()).toEqual(['eth_blockNumber','eth_chainId']);
+    return Response.json(batch.map(({id,method})=>({jsonrpc:'2.0',id,result:method==='eth_chainId'?
+      numberToHex(profile.chainId):auth==='Bearer first'?'0x1':'0x2'})).reverse());
+  });
+  const one=commonsClient('first'),two=commonsClient('second');
+  expect(await Promise.all([one.getChainId(),two.getChainId(),one.getBlockNumber(),two.getBlockNumber()]))
+    .toEqual([profile.chainId,profile.chainId,1n,2n]);
+  expect(batches.sort()).toEqual(['Bearer first','Bearer second']);
+});
+
+it('refuses duplicate response ids before mapping a batch to authority checks',async()=>{
+  vi.stubGlobal('fetch',async(url:string,options:RequestInit)=>{
+    const [first]=await new Request(url,options).json() as {id:number}[];
+    const reply={jsonrpc:'2.0',id:first!.id,result:'0x1'};
+    return Response.json([reply,reply]);
+  });
+  const client=commonsClient('test-only');
+  const results=await Promise.allSettled([client.getChainId(),client.getBlockNumber()]);
+  expect(results.map(r=>r.status)).toEqual(['rejected','rejected']);
+});

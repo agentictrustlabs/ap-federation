@@ -2,6 +2,7 @@
 // worker.ts. The issuer never selects a chain, grant bundle or status service.
 import {createPublicClient,http,parseAbi,type Address,type Hex} from 'viem';
 import {classifiedIsValidSig} from '../../../scripts/lib/authority-checks.mjs';
+import {readAttestation,isAttestationValid,isAttestationContentRevoked,contentIdOfAttestation} from '@agenticprimitives/attestations';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {GrantQuery,Grant,IssuerCore} from '@ap-federation/federated-email';
 import {emailResources} from './email-resources.js';
@@ -99,9 +100,9 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
       if(!point)throw Error('missing_finality');
       requireFresh(point,now());
       const number=BigInt(point.height);
-      const b=await client.getBlock({blockNumber:number});
+      const [b,height]=await Promise.all([client.getBlock({blockNumber:number}),client.getBlockNumber({cacheTime:0})]);
       requireThat(b.number===number && b.hash===point.hash && b.stateRoot===point.stateRoot &&
-        b.timestamp===BigInt(point.timestamp) && await client.getBlockNumber({cacheTime:0})===number);
+        b.timestamp===BigInt(point.timestamp) && height===number);
       requireFresh(point,now());
       return {number,hash:b.hash,timestamp:b.timestamp,stateRoot:b.stateRoot};
     }
@@ -111,19 +112,30 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
       b.timestamp<=BigInt(at) && b.timestamp+300n>BigInt(at));
     return {number:b.number,hash:b.hash,timestamp:b.timestamp,stateRoot:b.stateRoot};
   };
-  requireThat(await client.getChainId()===p.chainId && (await client.getBlock({blockNumber:0n})).hash===p.genesis);
-  const block=await head();
+  const [chain,genesis,block]=await Promise.all([client.getChainId(),client.getBlock({blockNumber:0n}),head()]);
+  requireThat(chain===p.chainId && genesis.hash===p.genesis);
   const blockNumber=block.number;
   // Commons supports EIP-1898. Bind even ERC-1271 classification, status
   // signatures and contract calls to the exact canonical block hash.
   const selector=qbft?{blockHash:block.hash,requireCanonical:true as const}:{blockNumber};
+  // This map is scoped to a single verified EIP-1898 snapshot, including
+  // its canonicality check. No head, status, grant or verdict is cached.
+  const calls=new Map<string,Promise<unknown>>();
+  function once<T>(key:string,load:()=>Promise<T>):Promise<T> {
+    if(!qbft)return load();
+    const prior=calls.get(key);
+    if(prior)return prior as Promise<T>;
+    const value=load();
+    calls.set(key,value);
+    return value;
+  }
   const pinned={
     readContract:(args:object)=>{
       for(const key of ['blockTag','blockNumber','blockHash','requireCanonical','stateOverride','blockOverrides'])
         requireThat(!Object.hasOwn(args,key));
-      return client.readContract({...args,...selector} as Parameters<Client['readContract']>[0]);
+      return once(JSON.stringify(args),()=>client.readContract({...args,...selector} as Parameters<Client['readContract']>[0]));
     },
-    getCode:({address}:{address:Address})=>client.getCode({address,...selector}),
+    getCode:({address}:{address:Address})=>once(address,()=>client.getCode({address,...selector})),
   };
   const isValid=classifiedIsValidSig(pinned as Parameters<typeof classifiedIsValidSig>[0]);
   const verifier={verifyHash:({address,hash,signature}:{address:Address;hash:Hex;signature:Hex})=>isValid(address,hash,signature)};
@@ -133,9 +145,11 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
     attestationRegistry:p.attestationRegistry,client:pinned,verifier};
   const accountMatches=async(id:Address,custodian:Address)=>{
     const account=(functionName:string,args:Address[]=[])=>pinned.readContract({address:id,abi:accountAbi,functionName,args});
-    return await pinned.readContract({address:p.factory,abi:accountAbi,functionName:'isAccountFromFactory',args:[id]})===true &&
-      await account('isCustodian',[custodian])===true && await account('custodianCount')===1n &&
-      await account('passkeyCount')===0n && await account('custodyEpoch')===0n;
+    const [made,owned,owners,keys,epoch]=await Promise.all([
+      pinned.readContract({address:p.factory,abi:accountAbi,functionName:'isAccountFromFactory',args:[id]}),
+      account('isCustodian',[custodian]),account('custodianCount'),account('passkeyCount'),account('custodyEpoch'),
+    ]);
+    return made===true && owned===true && owners===1n && keys===0n && epoch===0n;
   };
   return {reader,blockHash:block.hash,checkedAt,freshUntil,accountMatches,
     async recheck(){
@@ -171,10 +185,25 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
         if(type!=='EmailVerified'|| !Number.isSafeInteger(q.now)||q.now>at || at-q.now>15 ||
           !equal(q,{...expected,now:q.now})) return {decision:'deny'};
         const snap=await finalizedSnapshot(client,p,q,now,options.commons);
-        if(!await snap.accountMatches(issuer,p.issuerCustodian)||!await snap.accountMatches(root,p.rootCustodian)||
-          (await core.readAgentType(snap.reader.client,p.agentProfileResolver,issuer)).type!=='service'||
-          (await core.readAgentType(snap.reader.client,p.agentProfileResolver,root)).type!=='org')
-          return {decision:'deny'};
+        // Core authenticates links in order. Prefetch only the immutable
+        // chain reads for the two operator-pinned links, never a status.
+        // Core still checks every proof, in order, against those responses.
+        const chain=snap.reader.client;
+        const prepare=async(link:Link)=>{
+          const target={registry:p.attestationRegistry,uid:link.uid};
+          const hash=core.protectedRoleAnchor(link.grant,p.attestationRegistry).digest;
+          const [row]=await Promise.all([
+            readAttestation(chain,target),isAttestationValid(chain,target),
+            snap.reader.verifier.verifyHash({address:root,hash,signature:link.signature}),
+          ]);
+          if(row)await isAttestationContentRevoked(chain,{registry:target.registry,contentId:contentIdOfAttestation(row)});
+        };
+        const [service,authority,subject,parent]=await Promise.all([
+          snap.accountMatches(issuer,p.issuerCustodian),snap.accountMatches(root,p.rootCustodian),
+          core.readAgentType(chain,p.agentProfileResolver,issuer),core.readAgentType(chain,p.agentProfileResolver,root),
+          ...(qbft?p.links.map(prepare):[]),
+        ] as const);
+        if(!service||!authority||subject.type!=='service'||parent.type!=='org')return {decision:'deny'};
         const result=await core.resolveProtectedRole(q,p.links,{
           async finalized(id,when) {
             if(id!==p.chainId || when!==q.now)return null;
