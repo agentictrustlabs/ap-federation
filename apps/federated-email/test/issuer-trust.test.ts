@@ -176,7 +176,13 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
         return mode!=='changed';
       },
     };
-    const live=createIssuerTrust(configured,core,source,{...options(client),commons,now:()=>t,recent:new RecentEndorsements()});
+    let checks=0;
+    const fast={...commons,async sameLiveHead(point:typeof checkpoint){
+      expect(point).toEqual(checkpoint);
+      observations++;checks++;
+      return true;
+    }};
+    const live=createIssuerTrust(configured,core,source,{...options(client),commons:fast,now:()=>t,recent:new RecentEndorsements()});
     const resolve=()=>live.resolveProtectedRole('EmailVerified',{...query,now:t});
     mode='active';observations=0;
     const original=await resolve();
@@ -186,7 +192,7 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
     expect(await resolve()).toMatchObject({decision:'match',checkedAt:t,freshUntil:at+20});
     expect(reads).toMatchObject({getAttestation:2,isValidSignature:4,isCustodian:2});
     expect(observations).toBe(2);
-    expect([issued,rechecks]).toEqual([2,1]);
+    expect([issued,rechecks,checks]).toEqual([2,1,2]);
     mode='signature';
     expect((await resolve()).decision).not.toBe('match');
     mode='advanced';observations=0;
