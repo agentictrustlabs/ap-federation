@@ -7,6 +7,7 @@ interface Environment extends Ports {
   EMAIL_VAULT:string;
   RECORDS:DurableObjectNamespace<IssuerRecords>;
   VAULT_KEYS:VaultKeys;
+  AKCS:Services['AKCS'];
 }
 type Vault=Services['ISSUER_VAULT'];
 let core:VaultCore;
@@ -16,7 +17,7 @@ export function useCore(locked:VaultCore){core=Object.freeze(locked);}
 export class IssuerRecords extends DurableObject<Environment> {
   #vault(){
     const pins:VaultPins=JSON.parse(this.env.EMAIL_VAULT);
-    const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS);
+    const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS,this.env.AKCS);
     return createPrivateVault(pins,this.ctx.storage,core,wrapper,this.env);
   }
   async read(...args:Parameters<Vault['read']>){return this.#vault().vault.read(...args);}
