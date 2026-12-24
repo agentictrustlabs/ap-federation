@@ -54,10 +54,10 @@ async function setup() {
   const state={now:at,consent:true,grant:true,bound:true,signatures:0,releaseDigest:'',published:'valid' as 'valid'|'revoked',chainReads:0};
   async function proof(operation:NameOperation,reference:string=ids.operationId) {
     const action:NameAction={operation,issuer:word('a',40),purpose:'name.register',reference};
-    const intent={operation:'proof',scope,registration:link,action};
+    const intent={scope,operation:'proof',operationId:link.operationId,action};
     const req:NameHolderRequest={binding:{...scope,...link,validUntil:state.now+3600000},action,nonce:id(),expiresAt:state.now+30000,
       authorization:{intentDigest:digest(intent),decision:'match',consentDigest:digest({consent:true}),
-        custodyDigest:digest({custody:1}),validUntil:state.now+30000}};
+        delegationDigest:digest({custody:1}),validUntil:state.now+30000}};
     return new SignJWT({request:req,iss:scope.origin,aud:pins.profile.account,sub:scope.subject,jti:req.nonce,
       iat:Math.floor(state.now/1000),exp:Math.ceil(req.expiresAt/1000),
     }).setProtectedHeader({alg:'ES256',kid:authorityPins.kid,typ:'ap-name-holder+jwt'}).sign(holderKey.privateKey);

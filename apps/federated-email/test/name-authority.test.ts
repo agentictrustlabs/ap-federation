@@ -32,10 +32,10 @@ async function setup() {
   function proof(operation:NameOperation,reference:string=ids.operationId,patch:Partial<typeof link>={}) {
     const registered={...link,...patch};
     const action:NameAction={operation,issuer,purpose:'name.register',reference};
-    const intent={operation:'proof',scope,registration:registered,action};
+    const intent={scope,operation:'proof',operationId:registered.operationId,action};
     const req:NameHolderRequest={binding:{...scope,...registered,validUntil:state.at+3600000},action,nonce:id(),expiresAt:state.at+30000,
       authorization:{intentDigest:digest(intent),decision:'match',consentDigest:digest({consent:true}),
-        custodyDigest:digest({custody:1}),validUntil:state.at+30000}};
+        delegationDigest:digest({custody:1}),validUntil:state.at+30000}};
     return {action,req,token:()=>new SignJWT({request:req,iss:scope.origin,aud:pins.issuer,sub:scope.subject,jti:req.nonce,
       iat:Math.floor(state.at/1000),exp:Math.ceil(req.expiresAt/1000),
     }).setProtectedHeader({alg:'ES256',kid:pins.kid,typ:'ap-name-holder+jwt'}).sign(privateKey)};

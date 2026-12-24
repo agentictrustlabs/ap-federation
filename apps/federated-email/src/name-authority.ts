@@ -14,7 +14,9 @@ type Binding=NameRequest;
 export interface NameHolderRequest {
   binding:Binding;
   action:NameAction;
-  authorization:{decision:'match';intentDigest:string;consentDigest:string;custodyDigest:string;validUntil:number};
+  /** The shape Home's holder core signs for every issuer proof. `delegationDigest`
+   * commits to the estate's private evidence of current custody of the subject. */
+  authorization:{decision:'match';intentDigest:string;consentDigest:string;delegationDigest:string;validUntil:number};
   expiresAt:number;
   nonce:string;
 }
@@ -63,10 +65,11 @@ export async function verifyNameHolder(proof:string,pins:AuthorityPins,action:Na
   const wanted=normalized(action);
   ensure(action.issuer===pins.issuer.split(':')[2]&&digest(req.action)===digest(wanted)&&
     (wanted.operation==='offer'||wanted.reference===b.operationId));
-  const {subject,estate,origin,audience,request,holder,operationId,quoteDigest,name}=b;
-  const intent={operation:'proof',scope:{subject,estate,origin,audience},registration:{request,holder,operationId,quoteDigest,name},action:wanted};
-  ensure(exact(a,'consentDigest custodyDigest decision intentDigest validUntil')&&a.decision==='match'&&
-    hash(a.consentDigest)&&hash(a.custodyDigest)&&a.intentDigest===digest(intent)&&
+  const {subject,estate,origin,audience,operationId}=b;
+  // Home's intent for a name proof. The rest of the binding is under the same signature.
+  const intent={scope:{subject,estate,origin,audience},operation:'proof',operationId,action:wanted};
+  ensure(exact(a,'consentDigest decision delegationDigest intentDigest validUntil')&&a.decision==='match'&&
+    hash(a.consentDigest)&&hash(a.delegationDigest)&&a.intentDigest===digest(intent)&&
     time(a.validUntil)&&a.validUntil>=req.expiresAt);
   return req;
 }
