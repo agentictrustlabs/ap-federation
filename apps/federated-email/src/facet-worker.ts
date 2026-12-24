@@ -1,5 +1,5 @@
 import {WorkerEntrypoint} from 'cloudflare:workers';
-import {createFacetReader,type FacetCore} from './facet-reader.js';
+import {createFacetReader,type FacetCore,type RecentView} from './facet-reader.js';
 import type {CommonsFinality} from './commons-qbft.js';
 
 interface Env {
@@ -9,8 +9,9 @@ interface Env {
   COMMONS_QBFT:CommonsFinality;
 }
 export function facetWorker(core:FacetCore):new(ctx:ExecutionContext,env:Env)=>WorkerEntrypoint<Env> & ReturnType<typeof createFacetReader> {
+  const recent:RecentView={};
   const open=(env:Env)=>createFacetReader(JSON.parse(env.EMAIL_TRUST_PINS),JSON.parse(env.EMAIL_FACETS),core,
-    {commons:env.COMMONS_QBFT,readToken:env.COMMONS_RPC_TOKEN});
+    {commons:env.COMMONS_QBFT,readToken:env.COMMONS_RPC_TOKEN,recent});
   return class extends WorkerEntrypoint<Env> {
     async resolveFacet(...args:Parameters<ReturnType<typeof open>['resolveFacet']>) {
       try{return await open(this.env).resolveFacet(...args);}
