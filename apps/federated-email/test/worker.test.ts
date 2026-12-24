@@ -285,3 +285,43 @@ it('binds one verified challenge to an encrypted reservation, released inventory
   expect(await open().source.current()).toBeNull();
   expect((await offer()).state).toBe('refused');
 });
+
+it('prepares only public trust, then checks both live grants and both holder decisions again',async()=>{
+  const {env,storage,approved,state,post}=await setup();
+  let checks=0, inspections=0;
+  const resolve=env.TRUST.resolveProtectedRole;
+  env.TRUST.resolveProtectedRole=async(t,q)=>{
+    checks++;
+    expect(q.audience).toBe(approved.audience);
+    return resolve(t,q);
+  };
+  env.AUTHORITY.current=async()=>++inspections===1;
+  const prepare=(body?:string)=>emailWorker(env,storage,()=>at).fetch(new Request('https://issuers.internal/prepare-email',{
+    method:'POST',headers:{'x-ap-audience':approved.audience},body,
+  }));
+  expect((await prepare('{}')).status).toBe(204);
+  expect(checks).toBe(0);
+  expect((await prepare()).status).toBe(204);
+  expect([checks,inspections,state.sent]).toEqual([1,0,0]);
+  expect((await post('send')).state).toBe('accepted');
+  expect([checks,inspections,state.sent]).toEqual([3,2,0]);
+});
+
+it('overlaps independent checks without accepting an expired grant or a rejected holder',async()=>{
+  for(const failure of ['none','expired','denied']) {
+    const {env,post,state}=await setup();
+    const resolve=env.TRUST.resolveProtectedRole;
+    let reads=0,live=0;
+    env.TRUST.resolveProtectedRole=async(t,q)=>{
+      const n=++reads;
+      await Promise.resolve();
+      if(live!==n)throw Error('serial');
+      const grant=await resolve(t,q);
+      if(failure==='expired' && n===2 && grant.decision==='match')return {...grant,freshUntil:q.now};
+      return grant;
+    };
+    env.AUTHORITY.current=async()=>++live===1||failure!=='denied';
+    await post('send');
+    expect([reads,live,state.sent]).toEqual([2,2,failure==='none'?1:0]);
+  }
+});
