@@ -27,5 +27,10 @@ new_sqlite_classes = ["OriginCheckpoint"]
 binding = "COMMONS_FINALITY"
 service = "ap-federation-commons-qbft-split"
 
+# The relying side's owner check (entrypoint NameOwners) finds coordinates here.
+[[env.split.services]]
+binding = "POINTERS"
+service = "ap-federation-names-authority-split"
+
 [env.split.triggers]
 crons = ["*/2 * * * *"]

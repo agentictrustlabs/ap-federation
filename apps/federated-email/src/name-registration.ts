@@ -4,7 +4,8 @@
 // A missing final block on either chain refuses. Nothing weaker is tried.
 import {verifyNameRegistration,type NameRegistrationPolicy} from '@agenticprimitives/agent-naming';
 import type {Hex} from 'viem';
-import type {Registration} from '@ap-federation/federated-email';
+import {nameEnrolment,type Registration} from '@ap-federation/federated-email';
+import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import {commonsCoin,originChains,type OriginChain} from './origin-chains.js';
 import {verifyOriginAct} from './origin-act.js';
 import type {Checkpoint,HeaderReader} from './qbft-chain.js';
@@ -70,3 +71,28 @@ export function nameRegistrationVerifier(readers:NameRegistrationReaders) {
     } catch { return refused; }
   };
 }
+
+/** Spec 464 §4. What a relying Home asks before it shows a Name Registered
+ * credential as current: does this subject still own this name, at this
+ * epoch, under the binding the operation id commits to? The pointer only says
+ * where to look. Every fact in the answer is read from the two chains now. */
+export async function verifyOwner(pointers:{settled(operationId:Hex):Promise<{subject:string;registration:Registration}|null>},
+  verify:(evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number)=>Promise<{ok:boolean;owner?:Hex;epoch?:bigint}>,
+  input:{subject:string;name:string;operationId:string;epoch:number;nowSeconds:number},now=Date.now) {
+  try {
+    const {subject,name,operationId,epoch,nowSeconds}=input;
+    const parts=/^eip155:([1-9]\d{0,15}):(0x(?!0{40}$)[a-f0-9]{40})$/.exec(String(subject));
+    const at=Math.floor(now()/1000);
+    if(!parts||typeof name!=='string'||typeof operationId!=='string'||!/^0x(?!0{64}$)[a-f0-9]{64}$/.test(operationId)||
+      !Number.isSafeInteger(epoch)||epoch<0||!Number.isSafeInteger(nowSeconds)||Math.abs(at-nowSeconds)>15)return false;
+    const pointer=await pointers.settled(operationId as Hex);
+    if(!pointer)return false;
+    const reg=pointer.registration,ids=nameEnrolment(credentialDigestOf,reg);
+    const account=parts[2] as Hex,chainId=Number(parts[1]);
+    if(ids.operationId!==operationId||pointer.subject!==subject||reg.name!==name||reg.epoch!==BigInt(epoch)||
+      reg.owner!==account||reg.origin?.originChainId!==chainId)return false;
+    const result=await verify(reg,{chainId,account},at);
+    return result.ok===true&&result.owner===account&&result.epoch===reg.epoch;
+  }catch{return false;}
+}
+

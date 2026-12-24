@@ -6,9 +6,10 @@ import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
-import {nameRegistrationVerifier} from './name-registration.js';
+import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
 import {originChains} from './origin-chains.js';
 import type {Checkpoint} from './qbft-chain.js';
+import type {NameServices} from './name-worker.js';
 
 interface Environment {
   COMMONS_RPC_TOKEN:string;
@@ -16,6 +17,8 @@ interface Environment {
   /** JSON: chain id → {rpc, token}. An origin chain absent here cannot be read. */
   ORIGIN_READS:string;
   ORIGINS:DurableObjectNamespace<OriginCheckpoint>;
+  /** Only the owner check reads it: operation id → public chain coordinates. */
+  POINTERS?:Pick<NameServices['AUTHORITY'],'settled'>;
 }
 function reads(env:Environment,chainId:number) {
   const all=JSON.parse(env.ORIGIN_READS) as Record<string,{rpc:string;token:string}>;
@@ -45,22 +48,25 @@ export class OriginCheckpoint extends DurableObject<Environment> {
   }
 }
 
+async function verifyRegistration(env:Environment,evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
+  const verify=nameRegistrationVerifier({
+    commons:chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),
+    commonsFinal:()=>env.COMMONS_FINALITY.verifiedHead(),
+    origin(chain) {
+      const id=chain.qbft.profile.chainId, read=reads(env,id);
+      if(!read)return null;
+      return {client:chainClient(read.rpc,read.token),headers:chainHeaders(read.rpc,read.token),
+        final:()=>env.ORIGINS.get(env.ORIGINS.idFromName(chain.qbft.profile.deploymentEpoch)).verifiedHead(id)};
+    },
+    digest:credentialDigestOf,
+    maxFinalityLagSeconds:commons.maxAgeMs/1000,
+  });
+  return verify(evidence,subject,nowSeconds);
+}
+
 export default class NameRegistrations extends WorkerEntrypoint<Environment> {
   async verifyNameRegistration(evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
-    const env=this.env;
-    const verify=nameRegistrationVerifier({
-      commons:chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),
-      commonsFinal:()=>env.COMMONS_FINALITY.verifiedHead(),
-      origin(chain) {
-        const id=chain.qbft.profile.chainId, read=reads(env,id);
-        if(!read)return null;
-        return {client:chainClient(read.rpc,read.token),headers:chainHeaders(read.rpc,read.token),
-          final:()=>env.ORIGINS.get(env.ORIGINS.idFromName(chain.qbft.profile.deploymentEpoch)).verifiedHead(id)};
-      },
-      digest:credentialDigestOf,
-      maxFinalityLagSeconds:commons.maxAgeMs/1000,
-    });
-    return verify(evidence,subject,nowSeconds);
+    return verifyRegistration(this.env,evidence,subject,nowSeconds);
   }
   /** Keep each origin checkpoint near its head so a request replays little. */
   override async scheduled() {
@@ -68,6 +74,15 @@ export default class NameRegistrations extends WorkerEntrypoint<Environment> {
       const {chainId,deploymentEpoch}=chain.qbft.profile;
       await this.env.ORIGINS.get(this.env.ORIGINS.idFromName(deploymentEpoch)).verifiedHead(chainId);
     }
+  }
+  override async fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
+}
+
+export class NameOwners extends WorkerEntrypoint<Environment> {
+  async verifyOwner(input:Parameters<typeof verifyOwner>[2]) {
+    const {POINTERS}=this.env;
+    if(!POINTERS)return false;
+    return verifyOwner(POINTERS,(...args)=>verifyRegistration(this.env,...args),input);
   }
   override async fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
 }
