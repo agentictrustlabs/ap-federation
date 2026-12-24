@@ -1,0 +1,73 @@
+// Spec 464 §2. The naming station's chain reader. Commons' final block comes
+// from the existing serialized checkpoint Worker. Each pinned origin chain has
+// its own checkpoint object here, advanced only through verified seals.
+import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
+import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
+import type {Hex,Registration} from '@ap-federation/federated-email';
+import {chainClient,chainHeaders} from './chain-reader.js';
+import {profile as commons,type CommonsFinality} from './commons-qbft.js';
+import {nameRegistrationVerifier} from './name-registration.js';
+import {originChains} from './origin-chains.js';
+import type {Checkpoint} from './qbft-chain.js';
+
+interface Environment {
+  COMMONS_RPC_TOKEN:string;
+  COMMONS_FINALITY:CommonsFinality;
+  /** JSON: chain id → {rpc, token}. An origin chain absent here cannot be read. */
+  ORIGIN_READS:string;
+  ORIGINS:DurableObjectNamespace<OriginCheckpoint>;
+}
+function reads(env:Environment,chainId:number) {
+  const all=JSON.parse(env.ORIGIN_READS) as Record<string,{rpc:string;token:string}>;
+  const one=Object.hasOwn(all,String(chainId))?all[String(chainId)]:undefined;
+  return one&&typeof one.rpc==='string'&&typeof one.token==='string'?one:null;
+}
+
+export class OriginCheckpoint extends DurableObject<Environment> {
+  async verifiedHead(chainId:number):Promise<Checkpoint|null> {
+    return this.ctx.blockConcurrencyWhile(async()=>{
+      const storage=this.ctx.storage;
+      try {
+        const chain=Object.hasOwn(originChains,chainId)?originChains[chainId]:undefined;
+        const read=reads(this.env,chainId);
+        if(!chain||!read)return null;
+        // A long gap is replayed twelve sealed blocks at a time.
+        for(let step=0;step<8;step++){
+          const head=await chain.qbft.advance(chainHeaders(read.rpc,read.token),{
+            load:()=>storage.get<Checkpoint>('head'),
+            save:p=>storage.put('head',p),
+          },()=>Math.floor(Date.now()/1000));
+          if(head)return head;
+        }
+        return null;
+      }catch{return null;} // no diagnostics containing HTTP client options
+    });
+  }
+}
+
+export default class NameRegistrations extends WorkerEntrypoint<Environment> {
+  async verifyNameRegistration(evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
+    const env=this.env;
+    const verify=nameRegistrationVerifier({
+      commons:chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),
+      commonsFinal:()=>env.COMMONS_FINALITY.verifiedHead(),
+      origin(chain) {
+        const id=chain.qbft.profile.chainId, read=reads(env,id);
+        if(!read)return null;
+        return {client:chainClient(read.rpc,read.token),headers:chainHeaders(read.rpc,read.token),
+          final:()=>env.ORIGINS.get(env.ORIGINS.idFromName(chain.qbft.profile.deploymentEpoch)).verifiedHead(id)};
+      },
+      digest:credentialDigestOf,
+      maxFinalityLagSeconds:commons.maxAgeMs/1000,
+    });
+    return verify(evidence,subject,nowSeconds);
+  }
+  /** Keep each origin checkpoint near its head so a request replays little. */
+  override async scheduled() {
+    for(const chain of Object.values(originChains)) {
+      const {chainId,deploymentEpoch}=chain.qbft.profile;
+      await this.env.ORIGINS.get(this.env.ORIGINS.idFromName(deploymentEpoch)).verifiedHead(chainId);
+    }
+  }
+  override async fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
+}
