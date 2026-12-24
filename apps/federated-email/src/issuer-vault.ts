@@ -16,7 +16,14 @@ export interface VerifiedStatusHead extends Head {freshUntilMs:number}
 export interface Ports {
   CONFIRMED:Verified;
   TRUST:Services['TRUST'];
-  PUBLISHED:{current(head:Head):Promise<VerifiedStatusHead|null>};
+  PUBLISHED:{
+    /** Publishes this exact inventory and waits for it. Only a writer calls it. */
+    current(head:Head):Promise<VerifiedStatusHead|null>;
+    /** The set that is live now. Never starts a publication for a reader's sake. */
+    held():Promise<VerifiedStatusHead|null>;
+  };
+  /** Keeps work alive after the answer. Without it the work is only started. */
+  background?:(work:Promise<unknown>)=>void;
 }
 const hash=(s:unknown):s is Hex=>typeof s==='string'&&/^0x(?!0{64}$)[0-9a-f]{64}$/.test(s);
 const eq=(a:object,b:object)=>digest({value:a})===digest({value:b});
@@ -121,12 +128,21 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
           slot.list===(list==='jose'?keyId:tokenList)&&slot.index===index)?.status);
         ensure(matched[0]&&matched[0]===matched[1]);
         if(matched[0]!=='valid')return matched[0];
-        // A private candidate head can initiate publication. It cannot
-        // release an offer until the separately verified lists are live.
-        const published=await ports.PUBLISHED.current({...head});
+        // Spec 463 §3.2. A list has 131,072 entries from its first
+        // publication and a new credential takes a slot whose bit is already
+        // zero. The lists that are live now therefore already say "valid" for
+        // it. An offer needs a live, verified set of this issuer that is not
+        // ahead of this ledger. It does not wait for a set that names the new
+        // inventory: that one is published after the answer.
+        const published=await ports.PUBLISHED.held();
         check();
-        ensure(published&&same(head,published)&&Number.isSafeInteger(published.freshUntilMs)&&
+        ensure(published&&published.issuer===issuer&&Number.isSafeInteger(published.sequence)&&
+          published.sequence>=1&&published.sequence<=head.sequence&&Number.isSafeInteger(published.freshUntilMs)&&
           now()<published.freshUntilMs&&published.freshUntilMs<=now()+300_000&&now()<freshUntilMs);
+        if(!same(head,published)){
+          const work=ports.PUBLISHED.current({...head}).catch(()=>null);
+          if(ports.background)ports.background(work);
+        }
         return 'valid';
       }catch{return 'unknown';}
     },

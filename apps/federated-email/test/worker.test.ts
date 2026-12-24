@@ -225,7 +225,8 @@ it('recovers an expired reservation in the encrypted ledger under the same mailb
   const open=()=>createPrivateVault(config,storage,{...vc,...envelopes},provider,{
     TRUST:env.TRUST,
     CONFIRMED:{current:ref=>release.current(ref,env.AUTHORITY,clock)},
-    PUBLISHED:{async current(head){return {...head,freshUntilMs:clock()+10_000};}},
+    PUBLISHED:{async current(head){return {...head,freshUntilMs:clock()+10_000};},
+      async held(){return {issuer:pins.profile.account,sequence:1,count:1,inventoryDigest:word('9'),freshUntilMs:clock()+10_000};}},
   },clock);
   const evidence=env.DELEGATION.issuanceEvidence;
   let abandoned='';
@@ -256,13 +257,18 @@ it('binds one verified challenge to an encrypted reservation, released inventory
   const {env,approved,pins,db,post,state,storage}=await setup(release);
   const {keyId,provider}=dataKeys(pins.profile.account,at);
   const config={profile:pins.profile,receipt:pins.receipt,audience:approved.audience,grantDigest:word('f'),keyId};
-  let published=false,holder=true,clock=at,confirmations=0;
+  let published=false,holder=true,clock=at,confirmations=0,heldSequence=1;
+  const exact:number[]=[];
   env.AUTHORITY.confirmedUntil=async()=>{confirmations++;return holder?at+20_000:0;};
   const open=()=>createPrivateVault(config,storage,{...vc,...envelopes},provider,{
     TRUST:env.TRUST,
     CONFIRMED:{current:ref=>release.current(ref,env.AUTHORITY,()=>at)},
     PUBLISHED:{async current(head){
+      exact.push(head.sequence);
       return published?{...head,freshUntilMs:at+10_000}:null;
+    },async held(){
+      // An earlier set of this issuer is live. It does not name the new credential.
+      return published?{issuer:pins.profile.account,sequence:heldSequence,count:1,inventoryDigest:word('9'),freshUntilMs:at+10_000}:null;
     }},
   },()=>clock);
   const port=open();
@@ -318,9 +324,16 @@ it('binds one verified challenge to an encrypted reservation, released inventory
   const projection=await open().source.projection();
   expect(projection.head).toEqual(head);
   projection.check();
-  published=true;
+  // A live set that is ahead of this ledger is not this issuer's history.
+  published=true;heldSequence=2;
+  expect((await offer()).state).toBe('refused');
+  // The set that is live names an earlier inventory with the same sequence
+  // bound. The offer is released from it, and the exact inventory is
+  // published afterwards without the reader waiting.
+  heldSequence=1;exact.length=0;
   const offered=await offer();
   expect(offered.format).toBe('vc+jwt');
+  expect(exact).toEqual([1]);
   state.grant=false;
   expect(await open().source.current()).toBeNull();
   // A valid head alone never authorizes a final release after withdrawal.

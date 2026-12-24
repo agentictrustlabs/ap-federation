@@ -31,7 +31,9 @@ export class IssuerRecords extends DurableObject<Environment> {
   #vault(){
     const pins:VaultPins=JSON.parse(this.env.EMAIL_VAULT);
     const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS,this.env.AKCS);
-    return createPrivateVault(pins,this.ctx.storage,core,wrapper,this.env);
+    const {CONFIRMED,TRUST,PUBLISHED}=this.env;
+    return createPrivateVault(pins,this.ctx.storage,core,wrapper,{CONFIRMED,TRUST,PUBLISHED,
+      background:work=>this.ctx.waitUntil(work)});
   }
   async read(...args:Parameters<Vault['read']>){return this.#vault().vault.read(...args);}
   async status(...args:Parameters<Vault['status']>){return this.#vault().vault.status(...args);}
