@@ -31,6 +31,7 @@ export function issuerTrustWorker(core:Core):new(ctx:ExecutionContext,env:Enviro
         const pins:Pins=JSON.parse(this.env.EMAIL_TRUST_PINS);
         return await createIssuerTrust(pins,core,this.env.ROLE_STATUS,{
           commons:this.env.COMMONS_QBFT,readToken:this.env.COMMONS_RPC_TOKEN,recent,
+          trace:(stage,ms,left)=>console.log(JSON.stringify({trust:'email',stage,ms,...(left===undefined?{}:{left})})),
         }).resolveProtectedRole(...args);
       }catch{return {decision:'indeterminate' as const};}
     }
