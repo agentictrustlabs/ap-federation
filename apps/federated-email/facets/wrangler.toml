@@ -20,3 +20,12 @@ routes = []
 [[env.split.services]]
 binding = "COMMONS_QBFT"
 service = "ap-federation-commons-qbft-split"
+
+# One holder for the verified key view, shared by every caller.
+[[env.split.durable_objects.bindings]]
+name = "VIEWS"
+class_name = "FacetViews"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["FacetViews"]

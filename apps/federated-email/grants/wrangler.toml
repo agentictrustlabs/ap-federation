@@ -24,3 +24,12 @@ service = "ap-federation-email-grant-status-split"
 [[env.split.services]]
 binding = "COMMONS_QBFT"
 service = "ap-federation-commons-qbft-split"
+
+# One holder for the current role decision, shared by every caller.
+[[env.split.durable_objects.bindings]]
+name = "DECISIONS"
+class_name = "TrustDecisions"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["TrustDecisions"]
