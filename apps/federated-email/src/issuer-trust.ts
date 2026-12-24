@@ -287,16 +287,30 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
             if(binding.authority!==p.root || when!==q.now)return null;
             const prior=pair?.records[signed.length];
             if(pair&&!prior)return null;
-            const query:Challenge={type:'ap.email.grant-status-query.v1',nonce:prior?.record.query.nonce??crypto.randomUUID(),
+            // The status host refuses a read while its own checkpoint or signer
+            // is mid-step. Ask again with a new single-use nonce, at most three
+            // times. Every answer is verified below exactly as before.
+            let query:Challenge={type:'ap.email.grant-status-query.v1',nonce:prior?.record.query.nonce??crypto.randomUUID(),
               ...binding,at:prior?.record.query.at??when,blockHash:snap.blockHash};
-            const result=prior??await status.read({...query});
+            let result=prior;
+            for(let attempt=0;!result&&attempt<3;attempt++){
+              if(attempt){
+                await new Promise(resolve=>setTimeout(resolve,400));
+                query={...query,nonce:crypto.randomUUID()};
+              }
+              result=await status.read({...query})??undefined;
+              trace('status_'+signed.length+'_try_'+attempt+(result?'_answered':'_refused'));
+            }
             if(!result)return null;
             const record=result.record;
             if(!equal(record.query,query)||!hash(record.revision)||!Number.isSafeInteger(record.sequence)||
               record.sequence<1 || !Number.isSafeInteger(record.freshUntil)||record.freshUntil<=now()||
               record.freshUntil>query.at+60 || !['valid','suspended','revoked'].includes(record.status) ||
               !/^0x[0-9a-fA-F]{130}$/.test(result.signature) ||
-              !await snap.reader.verifier.verifyHash({address:root,hash:digest(record),signature:result.signature}))return null;
+              !await snap.reader.verifier.verifyHash({address:root,hash:digest(record),signature:result.signature})) {
+              trace('status_'+signed.length+'_invalid');
+              return null;
+            }
             signed.push(result);
             return {...binding,status:record.status,checkedAt:when,
               freshUntil:Math.min(record.freshUntil,pair?.until??record.freshUntil)};
