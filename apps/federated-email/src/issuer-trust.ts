@@ -23,34 +23,37 @@ export interface GrantStatus {
   recheck?(pair:SignedStatus[]):Promise<boolean>;
 }
 // Public endorsements only. Never carry a verdict, session, client or
-// credential across calls. Every use requires a new authenticated check by
-// the standing authority, matching the live chain and the active revision.
+// credential across calls. A pair is two status records the standing authority
+// signed for ONE finalized block, each with its own signed freshness. It is
+// reused only for that exact block and only inside that signed freshness, less
+// a margin for the caller's own work. Every use still repeats every chain read
+// and every signature check at that block. QBFT blocks are final, so the block
+// does not have to remain the head: it has to remain canonical and fresh.
+export const endorsementMargin=15;
 export class RecentEndorsements {
   #pair?:{scope:Hex;until:number;records:SignedStatus[];point:Checkpoint};
-  point(scope:Hex,when:number,now:()=>number){
+  #live(scope:Hex,when:number,now:()=>number){
     const p=this.#pair;
-    if(p&&p.scope===scope&&p.until>now()+6&&p.records.every(({record})=>record.query.at<=when))
-      return structuredClone(p.point);
+    if(p&&p.scope===scope&&p.until>now()+endorsementMargin&&p.records.every(({record})=>record.query.at<=when))return p;
   }
-  remember(scope:Hex,until:number,records:SignedStatus[],point?:Checkpoint){
+  point(scope:Hex,when:number,now:()=>number){
+    const p=this.#live(scope,when,now);
+    return p&&structuredClone(p.point);
+  }
+  remember(scope:Hex,records:SignedStatus[],point?:Checkpoint){
     const [a,b]=records.map(r=>r.record);
     if(!point||point.hash!==a?.query.blockHash||records.length!==2||!a||!b||a.status!=='valid'||b.status!=='valid'||
       a.query.nonce===b.query.nonce||a.query.grantDigest===b.query.grantDigest||
       a.query.at!==b.query.at||a.query.blockHash!==b.query.blockHash||
       a.sequence!==b.sequence||a.revision!==b.revision)return;
-    this.#pair={scope,point:structuredClone(point),until:Math.min(until,a.freshUntil,b.freshUntil,a.query.at+30),records:structuredClone(records)};
+    this.#pair={scope,point:structuredClone(point),records:structuredClone(records),
+      until:Math.min(a.freshUntil,b.freshUntil,point.timestamp+profile.maxAgeMs/1000)};
   }
-  async current(scope:Hex,block:Hex,when:number,now:()=>number,source:GrantStatus){
-    const pair=this.#pair;
-    if(!pair||scope!==pair.scope||!source.recheck||pair.until<=now()+6||
-      !pair.records.every(({record:r})=>r.query.blockHash===block&&r.query.at<=when))return;
-    if(await source.recheck(structuredClone(pair.records))!==true){
-      if(pair===this.#pair)this.#pair=undefined;
-      return;
-    }
-    if(now()>=pair.until)throw Error('expired_endorsement');
-    return structuredClone(pair);
+  current(scope:Hex,block:Hex,when:number,now:()=>number){
+    const p=this.#live(scope,when,now);
+    if(p&&p.records.every(({record:r})=>r.query.blockHash===block))return structuredClone(p);
   }
+  forget(){this.#pair=undefined;}
 }
 type Link={grant:Record<string,unknown>;uid:Hex;signature:Hex};
 export interface Pins {
@@ -122,7 +125,9 @@ export function issuerSettings(p:Pins){
   return {root,issuer,resources,expected:{...scope,rootDigest:p.rootDigest,subject:p.issuer,role:'issuer'}};
 }
 
-export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQuery,'now'>,now:()=>number,commons?:CommonsFinality,previous?:Checkpoint) {
+export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQuery,'now'>,now:()=>number,commons?:CommonsFinality,previous?:Checkpoint,
+  /** Bind to a verified final block that may no longer be the head. Off for readers that publish the head itself. */
+  finalBlock=false) {
   const qbft=p.finality===profile.finality;
   const head=async():Promise<Block>=>{
     if(qbft) {
@@ -130,16 +135,16 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
       // our own gateway view to match that exact signed state commitment.
       // A short-lived endorsement supplies only a proposed checkpoint.
       // Check it at both boundaries. No cached head can establish finality.
-      if(previous&&commons?.sameLiveHead){
+      if(previous){
+        // A carried checkpoint was verified by the private verifier when its
+        // endorsements were issued. QBFT blocks are final, so it only has to
+        // be fresh and still the block our own gateway serves at that height.
         const number=BigInt(previous.height);
-        const [same,b,height]=await Promise.all([commons.sameLiveHead(previous),
-          client.getBlock({blockNumber:number}),client.getBlockNumber({cacheTime:0})]);
-        if(same===true){
-          requireFresh(previous,now());
-          requireThat(height===number&&b.number===number&&b.hash===previous.hash&&b.stateRoot===previous.stateRoot&&
-            b.timestamp===BigInt(previous.timestamp));
-          return {number,hash:b.hash,timestamp:b.timestamp,stateRoot:b.stateRoot};
-        }
+        const b=await client.getBlock({blockNumber:number});
+        requireFresh(previous,now());
+        requireThat(b.number===number&&b.hash===previous.hash&&b.stateRoot===previous.stateRoot&&
+          b.timestamp===BigInt(previous.timestamp));
+        return {number,hash:b.hash,timestamp:b.timestamp,stateRoot:b.stateRoot};
       }
       const point=await commons?.verifiedHead();
       if(!point)throw Error('missing_finality');
@@ -147,7 +152,7 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
       const number=BigInt(point.height);
       const [b,height]=await Promise.all([client.getBlock({blockNumber:number}),client.getBlockNumber({cacheTime:0})]);
       requireThat(b.number===number && b.hash===point.hash && b.stateRoot===point.stateRoot &&
-        b.timestamp===BigInt(point.timestamp) && height===number);
+        b.timestamp===BigInt(point.timestamp) && (finalBlock ? height>=number : height===number));
       requireFresh(point,now());
       return {number,hash:b.hash,timestamp:b.timestamp,stateRoot:b.stateRoot};
     }
@@ -200,6 +205,12 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
     hash:block.hash,epoch:profile.deploymentEpoch}:undefined;
   return {reader,blockHash:block.hash,checkedAt,freshUntil,accountMatches,point,
     async recheck(){
+      if(qbft&&finalBlock){
+        // The verified block must still be canonical and fresh. The head may have moved on.
+        const b=await client.getBlock({blockNumber});
+        return now()<Number(block.timestamp)+profile.maxAgeMs/1000 && b.number===blockNumber && b.hash===block.hash &&
+          b.stateRoot===block.stateRoot && b.timestamp===block.timestamp;
+      }
       const next=await head();
       return next.number===blockNumber && next.hash===block.hash && next.stateRoot===block.stateRoot &&
         next.timestamp===block.timestamp && (qbft || (await client.getBlock({blockNumber})).hash===block.hash);
@@ -216,21 +227,11 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
   const qbft=p.finality===profile.finality;
   if(qbft)requireThat(typeof options.commons?.verifiedHead==='function');
   const client=options.client??(qbft?commonsClient(options.readToken):publicClient(p.rpc));
-  return {
-    checkIssuanceProfile(type,pins,facts) {
-      try {
-        const at=now();
-        if(type==='EmailVerified' && equal(pins,resources.pins) && facts.issuedAt<=at && at<facts.expiresAt &&
-          facts.evidence.length===2 && facts.evidence.every(e=>at-e.observedAt<resources.policy.maxEvidenceAgeSeconds) &&
-          core.checkIssuanceProfile(resources.definition,resources.policy,pins,facts).decision==='match')
-          return {decision:'match'};
-      }catch{/* malformed profiles always fail closed */}
-      return {decision:'deny'};
-    },
-    async resolveProtectedRole(type,inputQuery) {
+  const once=async(type:Parameters<Trust['resolveProtectedRole']>[0],inputQuery:Parameters<Trust['resolveProtectedRole']>[1],carry:boolean):Promise<Verdict>=>{
       const began=Date.now();
       let step='query';
       const trace=(stage:string,left?:number)=>{try{options.trace?.(stage,Date.now()-began,left);}catch{/* diagnostics never change a verdict */}};
+      if(!carry)trace('repeat_from_head');
       try {
         const q=structuredClone(inputQuery);
         const at=now();
@@ -238,9 +239,9 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
           !equal(q,{...expected,now:q.now})) {trace('deny_query');return {decision:'deny'};}
         const recent=qbft?options.recent:undefined;
         const scope=digest(p);
-        const carried=recent?.point(scope,q.now,now);
+        const carried=carry?recent?.point(scope,q.now,now):undefined;
         step=carried?'snapshot_carried':'snapshot_head';
-        const snap=await finalizedSnapshot(client,p,q,now,options.commons,carried);
+        const snap=await finalizedSnapshot(client,p,q,now,options.commons,carried,true);
         trace(step);
         step='accounts';
         // Core authenticates links in order. Prefetch only the immutable
@@ -264,7 +265,7 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
         if(!service||!authority||subject.type!=='service'||parent.type!=='org'){trace('deny_accounts');return {decision:'deny'};}
         trace('accounts');
         step='endorsement';
-        const pair=await recent?.current(scope,snap.blockHash,q.now,now,status);
+        const pair=recent?.current(scope,snap.blockHash,q.now,now);
         trace(pair?'endorsement_reused':'endorsement_new',pair?pair.until-now():undefined);
         step='core';
         const signed:SignedStatus[]=[];
@@ -288,12 +289,11 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
             const prior=pair?.records[signed.length];
             if(pair&&!prior)return null;
             // The status host refuses a read while its own checkpoint or signer
-            // is mid-step. Ask again with a new single-use nonce, at most three
-            // times. Every answer is verified below exactly as before.
+            // is mid-step. Ask again once with a new single-use nonce. Every answer is verified below exactly as before.
             let query:Challenge={type:'ap.email.grant-status-query.v1',nonce:prior?.record.query.nonce??crypto.randomUUID(),
               ...binding,at:prior?.record.query.at??when,blockHash:snap.blockHash};
             let result=prior;
-            for(let attempt=0;!result&&attempt<3;attempt++){
+            for(let attempt=0;!result&&attempt<2;attempt++){
               if(attempt){
                 await new Promise(resolve=>setTimeout(resolve,400));
                 query={...query,nonce:crypto.randomUUID()};
@@ -329,10 +329,30 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
           return {decision:'indeterminate'};
         }
         trace('match',result.freshUntil-now());
-        if(!pair)recent?.remember(scope,result.freshUntil,signed,snap.point);
+        if(!pair)recent?.remember(scope,signed,snap.point);
         return {decision:'match',checkedAt:q.now,freshUntil:result.freshUntil,leafDigest:result.leafDigest,
           path:result.path.map(({role,subject})=>({role,subject}))} satisfies Grant;
       }catch{trace('threw_at_'+step);return {decision:'indeterminate'};}
+  };
+  return {
+    checkIssuanceProfile(type,pins,facts) {
+      try {
+        const at=now();
+        if(type==='EmailVerified' && equal(pins,resources.pins) && facts.issuedAt<=at && at<facts.expiresAt &&
+          facts.evidence.length===2 && facts.evidence.every(e=>at-e.observedAt<resources.policy.maxEvidenceAgeSeconds) &&
+          core.checkIssuanceProfile(resources.definition,resources.policy,pins,facts).decision==='match')
+          return {decision:'match'};
+      }catch{/* malformed profiles always fail closed */}
+      return {decision:'deny'};
+    },
+    async resolveProtectedRole(type,inputQuery) {
+      // The status host signs only for its own current head. When that head
+      // moves under a new read the read is undecided. Read once more from the
+      // live head inside the same query time. Nothing from the first is kept.
+      const first=await once(type,inputQuery,true);
+      if(first.decision!=='indeterminate'||!Number.isSafeInteger(inputQuery?.now)||now()-inputQuery.now>8)return first;
+      options.recent?.forget();
+      return once(type,inputQuery,false);
     },
   };
 }
