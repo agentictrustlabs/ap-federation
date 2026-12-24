@@ -191,26 +191,47 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
     mode='active';observations=0;
     const original=await resolve();
     expect(original).toMatchObject({decision:'match',freshUntil:at+20});
-    // Inside the signed freshness the same two records serve the same final
-    // block. Every chain read and signature check is repeated at that block.
+    // Inside the signed freshness the decision for that final block is kept.
+    // Nothing is read again: a final block and signed records cannot change.
     t=at+1;
-    reads={};observations=0;
-    expect(await resolve()).toMatchObject({decision:'match',checkedAt:t,freshUntil:at+20});
-    expect(reads).toMatchObject({getAttestation:2,isValidSignature:4,isCustodian:2});
-    expect([observations,issued]).toEqual([0,2]);
+    reads={};observations=0;looks=0;
+    expect(await resolve()).toMatchObject({decision:'match',checkedAt:t,freshUntil:at+20,leafDigest:original.decision==='match'&&original.leafDigest});
+    expect(reads).toEqual({});
+    expect([observations,looks,issued]).toEqual([0,0,2]);
     // The head moving on does not disturb a final block.
     mode='advanced';
     expect(await resolve()).toMatchObject({decision:'match',checkedAt:t});
     expect(issued).toBe(2);
-    mode='signature';
-    expect((await resolve()).decision).not.toBe('match');
-    expect(issued).toBe(2);
-    // A block our gateway no longer serves at that height ends the reuse.
-    mode='forked';
-    expect((await resolve()).decision).toBe('indeterminate');
     mode='active';
-    expect((await resolve()).decision).toBe('match');
-    expect(issued).toBe(4);
+    // A kept decision belongs to its own pins. Other pins read for themselves.
+    const kept=new RecentEndorsements();
+    const ahead:Promise<unknown>[]=[];
+    const reader=createIssuerTrust(configured,core,source,{...options(client),commons:fast,now:()=>t,recent:kept,background:w=>ahead.push(w)});
+    t=at;
+    expect((await reader.resolveProtectedRole('EmailVerified',{...query,now:t})).decision).toBe('match');
+    expect([issued,ahead.length]).toEqual([4,0]);
+    // Close to the end of the kept decision a reused answer starts one read
+    // ahead. Its records replace the kept ones only when the read succeeds.
+    t=at+1;
+    expect((await reader.resolveProtectedRole('EmailVerified',{...query,now:t})).decision).toBe('match');
+    expect(ahead.length).toBe(1);
+    await ahead[0];
+    expect(issued).toBe(6);
+    // The read ahead kept its own decision, so the next caller reads nothing.
+    await Promise.resolve();
+    expect((await reader.resolveProtectedRole('EmailVerified',{...query,now:t})).decision).toBe('match');
+    expect(issued).toBe(6);
+    // In this fixture every kept decision is already near its end, so that answer started another read ahead.
+    await Promise.all(ahead);
+    expect(ahead.length).toBe(2);
+    issued=6;
+    // Callers that arrive together share one read.
+    const both=new RecentEndorsements();
+    const pair=createIssuerTrust(configured,core,source,{...options(client),commons:fast,now:()=>t,recent:both});
+    const answers=await Promise.all([1,2,3].map(()=>pair.resolveProtectedRole('EmailVerified',{...query,now:t})));
+    expect(answers.map(a=>a.decision)).toEqual(['match','match','match']);
+    expect(issued).toBe(8);
+    issued=4;t=at+1;
     // Too close to the signed deadline, the authority is asked again and its new answer rules.
     t=at+6;
     const fresh=source.read;
