@@ -36,10 +36,6 @@ export class RecentEndorsements {
     const p=this.#pair;
     if(p&&p.scope===scope&&p.until>now()+endorsementMargin&&p.records.every(({record})=>record.query.at<=when))return p;
   }
-  point(scope:Hex,when:number,now:()=>number){
-    const p=this.#live(scope,when,now);
-    return p&&structuredClone(p.point);
-  }
   remember(scope:Hex,records:SignedStatus[],point?:Checkpoint){
     const [a,b]=records.map(r=>r.record);
     if(!point||point.hash!==a?.query.blockHash||records.length!==2||!a||!b||a.status!=='valid'||b.status!=='valid'||
@@ -49,9 +45,9 @@ export class RecentEndorsements {
     this.#pair={scope,point:structuredClone(point),records:structuredClone(records),
       until:Math.min(a.freshUntil,b.freshUntil,point.timestamp+profile.maxAgeMs/1000)};
   }
-  current(scope:Hex,block:Hex,when:number,now:()=>number){
+  current(scope:Hex,when:number,now:()=>number){
     const p=this.#live(scope,when,now);
-    if(p&&p.records.every(({record:r})=>r.query.blockHash===block))return structuredClone(p);
+    return p&&structuredClone(p);
   }
   forget(){this.#pair=undefined;}
 }
@@ -239,7 +235,10 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
           !equal(q,{...expected,now:q.now})) {trace('deny_query');return {decision:'deny'};}
         const recent=qbft?options.recent:undefined;
         const scope=digest(p);
-        const carried=carry?recent?.point(scope,q.now,now):undefined;
+        // One lookup decides both the block and its records, so a pair that
+        // reaches its margin mid-read cannot leave an old block without records.
+        const kept=carry?recent?.current(scope,q.now,now):undefined;
+        const carried=kept?.point;
         step=carried?'snapshot_carried':'snapshot_head';
         const snap=await finalizedSnapshot(client,p,q,now,options.commons,carried,true);
         trace(step);
@@ -265,7 +264,7 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
         if(!service||!authority||subject.type!=='service'||parent.type!=='org'){trace('deny_accounts');return {decision:'deny'};}
         trace('accounts');
         step='endorsement';
-        const pair=recent?.current(scope,snap.blockHash,q.now,now);
+        const pair=kept&&kept.records.every(({record})=>record.query.blockHash===snap.blockHash)?kept:undefined;
         trace(pair?'endorsement_reused':'endorsement_new',pair?pair.until-now():undefined);
         step='core';
         const signed:SignedStatus[]=[];

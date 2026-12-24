@@ -111,7 +111,13 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
     const vault:IssuerVault={
       read:key=>store.read(key),status:key=>store.status(key),
       async enroll(...args){
-        try{return await store.enroll(...args);}catch(e){trace('vault_enroll_refused');throw e;}
+        let entry;
+        try{entry=await store.enroll(...args);}catch(e){trace('vault_enroll_refused');throw e;}
+        // The new credential changes the status inventory. Start publishing
+        // the lists now, so that the holder's offer read finds them live.
+        // The offer read still checks the published head itself.
+        if(entry.sealed)void store.status(entry.sealed.digest).then(()=>trace('lists_published'),()=>{});
+        return entry;
       },
       async reserve(key,r) {
         // The issuer reaches this call only after MailboxChallenges.consume
