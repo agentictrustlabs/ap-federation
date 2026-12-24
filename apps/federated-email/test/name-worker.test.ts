@@ -208,6 +208,7 @@ it('issues through the private vault only while the holder release is live and t
   const recorded=await registered();
   expect(recorded.state).toBe('recorded');
   expect(approved).toMatchObject({reservationDigest:reservation,subject:f.scope.subject});
+  expect((approved as {binding:object}).binding).toMatchObject({estate:f.scope.estate,origin:f.scope.origin,audience:f.scope.audience});
   expect(await open().current(reservation)).toBeNull();
   expect(f.state.signatures).toBe(1);
   const offer=await f.post('offer',{proof:await f.proof('offer',recorded.offerRef),offerRef:recorded.offerRef!});

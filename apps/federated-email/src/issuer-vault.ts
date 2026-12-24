@@ -147,7 +147,10 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     trace(now()<freshUntil?'authorized':release.freshUntil<=now()?'authorize_holder_expired':
       grant.freshUntil*1000<=now()?'authorize_grant_expired':'authorize_expired',freshUntil-now());
     ensure(now()<freshUntil);
-    return {reservationDigest:digest(r),subject:release.subject,validUntil:release.validUntil,grantDigest,freshUntil};
+    // The naming reservation holds no private request. The evidence broker
+    // needs the one its digest commits to, so the approval carries it.
+    return {reservationDigest:digest(r),subject:release.subject,validUntil:release.validUntil,grantDigest,freshUntil,
+      ...('binding' in release?{binding:(release as NameConfirmation).binding}:{})};
   }
 
   async function snapshot(wanted?:VerifiedStatusHead) {
