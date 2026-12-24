@@ -325,3 +325,64 @@ it('overlaps independent checks without accepting an expired grant or a rejected
     expect([reads,live,state.sent]).toEqual([2,2,failure==='none'?1:0]);
   }
 });
+
+it('renews only the exact live confirmation through a fresh single-use holder proof',async()=>{
+  const release=new ChallengeRelease();
+  const {env,storage,state,approved,proof,post}=await setup(release);
+  const {challenge}=await post('send');
+  const inputs={challenge:challenge!,code:state.code};
+  const first=proof('confirm',inputs);
+  const id=crypto.randomUUID();
+  const headers={'content-type':'application/json','x-ap-continuation':id};
+  const rpc=(path:string,body:object,tag=id)=>emailWorker(env,storage,()=>at,release).fetch(
+    new Request('https://issuers.internal/'+path,{method:'POST',headers:{...headers,'x-ap-continuation':tag},body:JSON.stringify(body)}));
+  const renewal=proof('confirm',inputs);
+  const renew=(token:string,tag=id)=>rpc('continue-email',{proof:token},tag).then(r=>r.status);
+  expect(await renew(renewal)).toBe(403);
+  const sign=env.DELEGATION.issuanceEvidence;
+  const seen:string[]=[];
+  const responses:number[]=[];
+  let before=0,after=0;
+  env.AUTHORITY.current=async(_r,_a,_p,p)=>{seen.push(p);return true;};
+  env.AUTHORITY.confirmedUntil=async(_r,_a,_p,p)=>p===renewal?at+26000:at+500;
+  env.DELEGATION.issuanceEvidence=async(r,claims)=>{
+    before=(await release.current(r,env.AUTHORITY,()=>at))?.freshUntil??0;
+    responses.push(await renew(first),await renew(renewal,crypto.randomUUID()),
+      await renew(proof('resume',inputs)),await renew(proof('confirm',{challenge:opaque()})));
+    const original=approved.holder;
+    approved.holder=opaque();
+    responses.push(await renew(proof('confirm',inputs)));
+    approved.holder=original;
+    responses.push(await renew(renewal),await renew(renewal));
+    after=(await release.current(r,env.AUTHORITY,()=>at))?.freshUntil??0;
+    return sign(r,claims);
+  };
+  const result=await rpc('confirm',{...inputs,proof:first});
+  expect(await result.json()).toMatchObject({state:'recorded'});
+  expect(responses).toEqual([403,403,403,403,403,204,403]);
+  expect(before).toBe(at+500);
+  expect(after).toBe(at+26000);
+  expect(seen).toEqual([first,first,renewal]);
+  expect([state.sent,state.signatures]).toEqual([1,1]);
+  expect(await renew(proof('confirm',inputs))).toBe(403);
+  expect((await rpc('continue-email',{proof:renewal,code:state.code})).status).toBe(403);
+});
+
+it('rejects crossed and expired renewals even if a valid new proof finishes late',async()=>{
+  const release=new ChallengeRelease();
+  const {env,approved,pins,proof}=await setup();
+  let now=at;
+  const id=crypto.randomUUID(), challenge=opaque();
+  const action:Action={operation:'resume',purpose:'email.connect',issuer:word('a',40),challenge};
+  const active={action,profile:pins.profile,request:approved,proof:'initial'};
+  const {run,close}=release.open(id,active,()=>now);
+  expect(()=>release.open(id,active,()=>now)).toThrow();
+  const pending=release.renew(id,proof('resume',{challenge}),env.AUTHORITY);
+  expect(await release.renew(id,proof('resume',{challenge}),env.AUTHORITY)).toBe(false);
+  expect(await pending).toBe(true);
+  const late=release.renew(id,proof('resume',{challenge}),env.AUTHORITY);
+  now+=120000;
+  expect(await late).toBe(false);
+  expect(()=>run.proof()).toThrow();
+  close();
+});
