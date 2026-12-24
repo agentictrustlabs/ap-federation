@@ -94,7 +94,9 @@ function custodyFor(env:Services,pins:EmailPins,now:()=>number):Custody {
   };
 }
 
-export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=Date.now,release?:ChallengeRelease) {
+export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=Date.now,release?:ChallengeRelease,
+  /** Keeps work alive after the response. Without it the work is only started. */
+  background:(work:Promise<unknown>)=>void=()=>{}) {
   const pins=operatorPins(env);
   const {profile,receipt}=pins;
   const challenges=new MailboxChallenges(storage);
@@ -116,7 +118,7 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
         // The new credential changes the status inventory. Start publishing
         // the lists now, so that the holder's offer read finds them live.
         // The offer read still checks the published head itself.
-        if(entry.sealed)void store.status(entry.sealed.digest).then(()=>trace('lists_published'),()=>{});
+        if(entry.sealed)background(store.status(entry.sealed.digest).then(()=>trace('lists_published'),()=>trace('lists_not_published')));
         return entry;
       },
       async reserve(key,r) {

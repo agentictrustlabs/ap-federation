@@ -15,7 +15,7 @@ export class EmailService extends DurableObject<Services> {
     try {
       const {storage}=this.ctx;
       if (await storage.getAlarm()===null) await storage.setAlarm(Date.now()+15*60_000);
-      return await emailWorker(this.env,storage,Date.now,this.releasing).fetch(request);
+      return await emailWorker(this.env,storage,Date.now,this.releasing,work=>this.ctx.waitUntil(work)).fetch(request);
     } catch {return unavailable();}
   }
   override async alarm() {

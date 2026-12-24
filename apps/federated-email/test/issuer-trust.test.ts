@@ -302,9 +302,11 @@ it('resolves both enrolled facets together on one canonical state, with separate
       }
     },
   };
+  let ticks=0;
   const options={client:client as unknown as Client,commons:{async verifiedHead(){count++;return mode==='missing'?null:checkpoint;}},
-    now:()=>mode==='expired'&&count===2?at+10:at};
+    now:()=>mode==='expired'&&(count===2||++ticks>1)?at+10:at};
   const live=createFacetReader(commonsPins,enrollment,core,options);
+  ticks=0;
   expect(await live.resolveFacet(keyId,{...context,kid:'mismatch'})).toEqual({ok:false,reason:'issuer_key_unresolved'});
   expect(count).toBe(0);
   expect(await live.liveness()).toEqual(facets.map(f=>({keyId:f.document.facet.keyId,live:true,facet:f.document.facet})));
@@ -328,8 +330,11 @@ it('resolves both enrolled facets together on one canonical state, with separate
     {stateRoot:word(5)},{hash:word(6)},{override:true}]){
     expect(await publish.samePublicationHead({...view.point,...patch})).toBe(false);
   }
+  // The chain moving past the point does not disturb a final block.
+  const advanced=createFacetReader(commonsPins,enrollment,core,{...options,headers:{...headers,height:async()=>numberToHex(checkpoint.height+7)}});
+  expect(await advanced.samePublicationHead(view.point)).toBe(true);
   for(const bad of [
-    {chainId:async()=>'0x1'},{height:async()=>numberToHex(checkpoint.height+1)},
+    {chainId:async()=>'0x1'},{height:async()=>numberToHex(checkpoint.height-1)},{height:async()=>'latest'},
     {header:async()=>checkpointHeader},{header:async()=>genesis},
     {header:async(n:number)=>n===0?genesis:{...checkpointHeader,stateRoot:word(5)}},
     {height:async()=>{throw Error('no RPC');}},
@@ -343,7 +348,7 @@ it('resolves both enrolled facets together on one canonical state, with separate
   }
   mode='revoked';
   await expect(publish.publicationView()).rejects.toThrow('issuer_facets_unavailable');
-  for(const scenario of ['missing','movement','signature','invalid','alias','revoked','expired','substitution']){
+  for(const scenario of ['missing','signature','invalid','alias','revoked','expired','substitution']){
     count=0;mode=scenario;
     expect((await live.resolveFacet(keyId,context)).ok,mode).toBe(false);
   }
@@ -380,10 +385,20 @@ it('resolves both enrolled facets together on one canonical state, with separate
   expect(count).toBe(4);
   await expect(sequence([checkpoint,next,checkpoint]).liveness()).rejects.toThrow();
   expect(count).toBe(3);
-  await expect(sequence([checkpoint,next]).publicationView()).rejects.toThrow();
-  expect(count).toBe(2);
-  expect((await sequence([checkpoint,next]).resolveFacet(keyId,context)).ok).toBe(false);
-  expect(count).toBe(2);
+  // A publication view asks for the verified head once and then holds its
+  // block. A gateway that no longer serves that block at its height ends it.
+  expect((await sequence([checkpoint]).publicationView()).point).toEqual(checkpoint);
+  expect(count).toBe(1);
+  expect((await sequence([checkpoint]).resolveFacet(keyId,context)).ok).toBe(true);
+  expect(count).toBe(1);
+  let served=0;
+  const lost=createFacetReader(commonsPins,enrollment,core,{...options,commons:{async verifiedHead(){return checkpoint;}},
+    client:{...client,async getBlock(q:{blockNumber:bigint}){
+      const block=await (client as unknown as Client).getBlock(q as never) as {hash:Hex};
+      return q.blockNumber===0n||served++===0?block:{...block,hash:word(77)};
+    }} as unknown as Client});
+  await expect(lost.publicationView()).rejects.toThrow();
+  expect(served).toBe(2);
   for(const fail of ['signature','invalid','alias','revoked','expired','substitution']){
     const reader=sequence([checkpoint,next,next,next]);
     mode=fail;

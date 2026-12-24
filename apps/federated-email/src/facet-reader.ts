@@ -68,14 +68,19 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
   const clock=options.now??(()=>Math.floor(Date.now()/1000));
   const newer=(next:Checkpoint,prior:Checkpoint)=>next.height>prior.height&&next.timestamp>prior.timestamp&&
     next.epoch===prior.epoch&&next.hash!==prior.hash;
-  async function readView(floor?:Checkpoint) {
+  async function readView(floor?:Checkpoint,finalBlock=false) {
     const at=clock();
     const heads:Checkpoint[]=[];
     const snap=await finalizedSnapshot(client,p,{now:at},clock,{async verifiedHead(){
       const point=await options.commons.verifiedHead();
       if(point)heads.push({...point});
       return point;
-    }});
+    // A publication view is bound to a block the private verifier proved final. QBFT
+    // blocks are final, so that block has to stay canonical and fresh. It
+    // does not have to stay the head: a block arrives every minute and a
+    // publication takes several seconds. The view's own freshness, at most
+    // 30 seconds, bounds how late a facet change can be seen.
+    }},undefined,finalBlock);
     ensure(snap.point&&(!floor||samePoint(snap.point,floor)||newer(snap.point,floor)));
     const chain=snap.reader.client;
     const [owned,kind]=await Promise.all([
@@ -122,7 +127,7 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
     return {moved:undefined,view:structuredClone({checked,point:snap.point,freshUntil})} as const;
   }
   async function publicationView(){
-    const result=await readView();
+    const result=await readView(undefined,true);
     ensure(!result.moved);
     return result.view;
   }
@@ -138,6 +143,8 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
   // Equality only. No facet data, approval or new deadline is returned.
   // The publisher must retain its original verified view, enforce the
   // shorter publication deadline and repeat the full check at release.
+  // The point must still be the canonical block at its height and fresh.
+  // The chain may have moved past it.
   async function samePublicationHead(input:Checkpoint) {
     try{
       const point=structuredClone(input);
@@ -150,7 +157,7 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
       const [chain,genesis,header,height]=await Promise.all([
         read.chainId(),read.header(0),read.header(point.height),read.height(),
       ]);
-      ensure(chain===numberToHex(profile.chainId)&&height===numberToHex(point.height));
+      ensure(chain===numberToHex(profile.chainId)&&typeof height==="string"&&/^0x[0-9a-f]+$/.test(height)&&BigInt(height)>=BigInt(point.height));
       const observed=await checkBlock(header,point.height,checkGenesis(genesis),clock());
       const end=clock();
       requireFresh(observed,end);
