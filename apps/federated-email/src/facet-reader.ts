@@ -4,7 +4,6 @@ import {importJWK} from 'jose';
 import {keccak256,numberToHex,toBytes,zeroHash,zeroAddress,type Address,type Hex} from 'viem';
 import {parseIssuerDidWeb} from '@agenticprimitives/verifiable-credentials';
 import {checkBlock,checkGenesis,profile,requireFresh,samePoint,type Checkpoint,type CommonsFinality,type HeaderReader} from './commons-qbft.js';
-import {emailFacetKeys as keys} from './email-resources.js';
 import {commonsClient,commonsHeaders} from './commons-reader.js';
 import {finalizedSnapshot,issuerSettings,type Client,type Core,type Pins} from './issuer-trust.js';
 
@@ -49,7 +48,8 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
   recent?:RecentView;
 }) {
   const p=structuredClone(input),{did,facets}=structuredClone(enrollment);
-  const {issuer,resources}=issuerSettings(p);
+  const {issuer,resources,station}=issuerSettings(p);
+  const keys=station.facetKeys;
   const parsed=parseIssuerDidWeb(did);
   ensure(p.finality===profile.finality&&parsed?.address===issuer&&'https://'+parsed.host===p.resourceOrigin&&
     typeof options.commons?.verifiedHead==='function'&&Array.isArray(facets)&&facets.length===2);

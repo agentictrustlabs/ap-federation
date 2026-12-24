@@ -1,0 +1,27 @@
+# Spec 464 §4. Public definitions, DID document and status lists of the naming
+# station. ISSUER_ADDRESS is set when the naming issuer's agent exists (N3);
+# until then the definitions are served and the DID document is not.
+name = "ap-federation-names-resources-split"
+main = "../../src/email-resources.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[env.split]
+name = "ap-federation-names-resources-split"
+workers_dev = false
+preview_urls = false
+
+[env.split.vars]
+STATION = "names"
+PUBLIC_ORIGIN = "https://names.agenticprimitives.net"
+RESOURCE_DIGEST = "0x334b93b93e89f7b7907e7b9742f6cbcab7a7b6a0a9b5ed6803f3b1f89d6a5c53"
+
+[[env.split.services]]
+binding = "TRUST_FACETS"
+service = "ap-federation-names-facets-split"
+
+[[env.split.services]]
+binding = "PUBLICATION"
+service = "ap-federation-names-publication-split"

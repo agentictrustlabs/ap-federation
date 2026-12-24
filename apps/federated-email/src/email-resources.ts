@@ -4,71 +4,84 @@ import {buildIssuerDidDocument} from '@agenticprimitives/registry-kit';
 import {credentialDigestOf,jcsCanonicalize} from '@agenticprimitives/verifiable-credentials';
 import {profile} from './commons-qbft.js';
 import type {createFacetReader} from './facet-reader.js';
+import {emailStation,nameStation,type Station} from './stations.js';
 
-export const emailFacetKeys=Object.freeze({
-  'es256-vc-jose':'issuer-key:vc-jose:email-verified-v1',
-  'es256-sd-jwt':'issuer-key:sd-jwt:email-verified-v1',
-});
+export const emailFacetKeys=emailStation.facetKeys;
 
-export function emailResources(origin:string) {
+export function stationResources(station:Station,origin:string) {
   const url=new URL(origin);
   if (origin!==url.origin || url.protocol!=='https:' || url.port || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(url.hostname))
     throw Error('Invalid credential resource origin');
-  const id=origin+'/credentials/EmailVerified/1';
+  const selectors=[...station.selectors];
+  const id=origin+'/credentials/'+station.type+'/1';
   const terms=origin+'/credentials/terms/v1';
-  const context=Object.fromEntries(['holder','credentialProfile','definitionDigest','policyDigest','mailboxVerified']
+  const context=Object.fromEntries(['holder','credentialProfile','definitionDigest','policyDigest',...selectors]
     .map(term=>[term,terms+'#'+term]));
   const schema={
     $id:id+'/subject.json',$schema:'https://json-schema.org/draft/2020-12/schema',
-    type:'object',properties:{mailboxVerified:{const:true}},required:['mailboxVerified'],additionalProperties:false,
+    type:'object',properties:structuredClone(station.subject),required:Object.keys(station.subject),additionalProperties:false,
   };
   const definition={
     id,version:'1',jsonSchema:{uri:schema.$id,digest:credentialDigestOf(schema)},
-    issuerKinds:['service'],disclosure:{alwaysDisclosed:['mailboxVerified'],selectivelyDisclosable:[]},
+    issuerKinds:['service'],disclosure:{alwaysDisclosed:selectors,selectivelyDisclosable:[]},
   };
   const definitionDigest=credentialDigestOf(definition);
   const policy={
     type:'CredentialTypePolicyV1',version:'1',definitionDigest,
-    subjectKinds:['person'],issuerKinds:['service'],assurance:'independent-mailbox-control',
-    requiredEvidence:['mailbox-challenge','holder-binding'],maxEvidenceAgeSeconds:300,maxLifetimeSeconds:86400,
+    subjectKinds:['person'],issuerKinds:['service'],assurance:station.assurance,
+    requiredEvidence:[...station.requiredEvidence],maxEvidenceAgeSeconds:station.maxEvidenceAgeSeconds,
+    maxLifetimeSeconds:station.maxLifetimeSeconds,
     statusMethods:['BitstringStatusListEntry'],suites:['es256-vc-jose'],
-    requests:['name-sponsorship','peer-verification'].map(purpose=>({
-      purpose,selectors:['mailboxVerified'],maxRetentionSeconds:0,onwardSharing:false,
+    requests:station.requests.map(purpose=>({
+      purpose,selectors,maxRetentionSeconds:0,onwardSharing:false,
     })),
   };
   const pins={definitionDigest,policyDigest:credentialDigestOf(policy)};
   const descriptor={
-    type:'ap.email.resources.v1',definition:id,schema:schema.$id,policy:id+'/policy.json',terms,
+    type:station.descriptor,definition:id,schema:schema.$id,policy:id+'/policy.json',terms,
     pins,contextDigest:credentialDigestOf(context),
   };
   return {definition,schema,policy,pins,context,descriptor};
 }
+export const emailResources=(origin:string)=>stationResources(emailStation,origin);
 
 type Env={
   PUBLIC_ORIGIN:string;
   RESOURCE_DIGEST:string;
   EMAIL_ISSUER_ADDRESS?:string;
+  /** Absent, this host serves the email station. `names` selects spec 464's. */
+  STATION?:string;
+  ISSUER_ADDRESS?:string;
   TRUST_FACETS?:Pick<ReturnType<typeof createFacetReader>,'liveness'>;
   PUBLICATION?:{serve(url:string):Promise<{body:string;contentType:string}|null>};
 };
 
 // Home's exact statusListUrl paths. Never dispatch a caller-supplied URL,
 // a different list number, or an alternate encoding to the private publisher.
-const vc=encodeURIComponent(emailFacetKeys['es256-vc-jose']);
-const token=encodeURIComponent(emailFacetKeys['es256-sd-jwt']);
-const lists=new Map([
-  ['/status/revision','application/ap-status-revision+jwt'],
-  [`/status/${vc}/revocation/0`,'application/vc+jwt'],
-  [`/status/${vc}/suspension/0`,'application/vc+jwt'],
-  [`/status/${token}/token/0`,'application/statuslist+jwt'],
-]);
+function statusLists(station:Station) {
+  const vc=encodeURIComponent(station.facetKeys['es256-vc-jose']);
+  const token=encodeURIComponent(station.facetKeys['es256-sd-jwt']);
+  return new Map([
+    ['/status/revision','application/ap-status-revision+jwt'],
+    [`/status/${vc}/revocation/0`,'application/vc+jwt'],
+    [`/status/${vc}/suspension/0`,'application/vc+jwt'],
+    [`/status/${token}/token/0`,'application/statuslist+jwt'],
+  ]);
+}
+const lists=new Map([emailStation,nameStation].map(station=>[station,statusLists(station)]));
+/** One station per deployment, chosen by the operator and never by a request. */
+function stationOf(env:Env) {
+  if(env.STATION===undefined)return {station:emailStation,address:env.EMAIL_ISSUER_ADDRESS};
+  if(env.STATION!=='names'||env.EMAIL_ISSUER_ADDRESS!==undefined)throw Error('invalid_station');
+  return {station:nameStation,address:env.ISSUER_ADDRESS};
+}
 
 async function liveResource(target:URL,env:Env,definition:string){
-  const address=env.EMAIL_ISSUER_ADDRESS;
+  const {station,address}=stationOf(env);
   if(!address||!/^0x(?!0{40}$)[0-9a-f]{40}$/.test(address))return null;
   if(target.href===env.PUBLIC_ORIGIN+'/a/'+address+'/did.json'){
     const live=await env.TRUST_FACETS?.liveness();
-    if(!Array.isArray(live)||live.length!==2||!Object.entries(emailFacetKeys).every(([suite,id])=>
+    if(!Array.isArray(live)||live.length!==2||!Object.entries(station.facetKeys).every(([suite,id])=>
       live.some(({keyId,live,facet})=>live===true&&keyId===id&&facet.keyId===id&&facet.suite===suite&&
         facet.subjectAgent===address&&facet.credentialTypes.length===1&&facet.credentialTypes[0]===definition)))
       throw Error('issuer_facets_unavailable');
@@ -78,7 +91,7 @@ async function liveResource(target:URL,env:Env,definition:string){
     });
     return {body:jcsCanonicalize(document),contentType:'application/did+json'};
   }
-  const contentType=lists.get(target.pathname);
+  const contentType=lists.get(station)!.get(target.pathname);
   if(!contentType||target.href!==env.PUBLIC_ORIGIN+target.pathname)return null;
   const published=await env.PUBLICATION?.serve(env.PUBLIC_ORIGIN+target.pathname);
   if(!published||published.contentType!==contentType||typeof published.body!=='string'||
@@ -92,12 +105,13 @@ export default {
       ...(status===405?{Allow:'GET, HEAD'}:{})}});
     if(!['GET','HEAD'].includes(request.method))return fail(405);
     try {
-      const {definition,schema,policy,context,descriptor}=emailResources(env.PUBLIC_ORIGIN);
+      const {station}=stationOf(env);
+      const {definition,schema,policy,context,descriptor}=stationResources(station,env.PUBLIC_ORIGIN);
       const target=new URL(request.url);
       if(target.origin!==env.PUBLIC_ORIGIN || target.search || target.hash)return fail(404);
       if(credentialDigestOf(descriptor)!==env.RESOURCE_DIGEST)return fail(503);
       const resources=new Map<string,[object,string]>([
-        [env.PUBLIC_ORIGIN+'/.well-known/ap-email-resources.json',[descriptor,'application/json']],
+        [env.PUBLIC_ORIGIN+station.wellKnown,[descriptor,'application/json']],
         [descriptor.definition,[definition,'application/json']],
         [descriptor.policy,[policy,'application/json']],
         [descriptor.schema,[schema,'application/schema+json']],
