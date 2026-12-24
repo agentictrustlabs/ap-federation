@@ -99,7 +99,8 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
   const {profile,receipt}=pins;
   const challenges=new MailboxChallenges(storage);
   // Never share a holder proof between concurrent or retried requests.
-  const forRequest=()=>{
+  const forRequest=(id:string|null)=>{
+    let continuation:ReturnType<ChallengeRelease['open']>|undefined;
     let redeemed='';
     let holder:{action:Action;request:EmailRequest}|undefined;
     let clear:(()=>void)|undefined;
@@ -110,7 +111,7 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
         // The issuer reaches this call only after MailboxChallenges.consume
         // committed the verified OTP, including the authorized resume path.
         ensure(holder&&!clear);
-        clear=release?.enter(r,{...holder,proof:redeemed,profile});
+        clear=release?.enter(r,{...holder,proof:redeemed,profile},continuation?.run);
         return store.reserve(key,r);
       },
     };
@@ -131,11 +132,20 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
           Object.keys(request.limits).sort().join(' ')==='destination holder source' &&
           new Set([request.request,request.mailboxVersion,request.holder]).size===3);
         holder={action,request};
+        if(id) {
+          ensure(release);
+          continuation=release.open(id,{action,request,proof,profile},now);
+        }
         redeemed=proof;
         return request;
       },
-      current:(request,action,p)=>'mailboxVersion' in request
-        ? env.AUTHORITY.current(request,action,p,redeemed) : Promise.resolve(false),
+      async current(request,action,p) {
+        if(!('mailboxVersion' in request))return false;
+        const token=continuation?.run.proof()??redeemed;
+        const active=await env.AUTHORITY.current(request,action,p,token);
+        const latest=continuation?.run.proof();
+        return latest&&latest!==token ? env.AUTHORITY.current(request,action,p,latest) : active;
+      },
       async sendCode(version,code,request) {
         const recipient=await env.AUTHORITY.mailbox(request,redeemed);
         ensure(request.request===recipient.request && recipient.mailboxVersion===version &&
@@ -148,7 +158,7 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
       },
     });
     return {async fetch(request:Request){
-      try{return await api.fetch(request);}finally{clear?.();}
+      try{return await api.fetch(request);}finally{clear?.();continuation?.close();}
     }};
   };
   return {async fetch(request:Request){
@@ -164,7 +174,31 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
       }
       return new Response(null,{status:204,headers:{'cache-control':'no-store'}});
     }
-    return forRequest().fetch(request);
+    const id=request.headers.get('x-ap-continuation');
+    if(request.url==='https://issuers.internal/continue-email') {
+      const finish=(status:number)=>new Response(null,{status,headers:{'cache-control':'no-store'}});
+      try {
+        ensure(id&&release&&request.method==='POST'&&request.body&&
+          request.headers.get('content-type')==='application/json');
+        const reader=request.body.getReader();
+        const decoder=new TextDecoder('utf-8',{fatal:true});
+        let data='',size=0;
+        for(;;){
+          const part=await reader.read();
+          if(part.done)break;
+          size+=part.value.length;
+          if(size>17000){await reader.cancel();return finish(403);}
+          data+=decoder.decode(part.value,{stream:true});
+        }
+        const body=JSON.parse(data+decoder.decode());
+        ensure(Object.keys(body).join(' ')==='proof'&&typeof body.proof==='string'&&
+          /^[^\s]{1,16384}$/.test(body.proof));
+        return finish(await release.renew(id,body.proof,env.AUTHORITY)?204:403);
+      }catch{return finish(403);}
+    }
+    if(id!==null && (!id||!['https://issuers.internal/confirm','https://issuers.internal/resume'].includes(request.url)))
+      return new Response(null,{status:403,headers:{'cache-control':'no-store'}});
+    return forRequest(id).fetch(request);
   }};
 
 }
