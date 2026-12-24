@@ -6,6 +6,7 @@ import {expect,it} from 'vitest';
 import {encodeAbiParameters,encodeEventTopics,type Hex} from 'viem';
 import {originActAbi,verifyOriginAct,type OriginAct,type OriginActPins} from '../src/origin-act.js';
 import raw from './commons-name-receipt.json';
+import town from './origin-paid-receipt.json';
 
 const digest=(value:object)=>('0x'+createHash('sha256').update(JSON.stringify(value)).digest('hex')) as Hex;
 const h=(c:string,n=64)=>('0x'+c.repeat(n)) as Hex;
@@ -87,4 +88,25 @@ it('refuses a subject, owner, route or block outside the pinned facts',async()=>
   expect(await run(w,{commonsFinal:{number:5200n,hash:h('5')}})).toBeNull();
   expect(await run(w,{registration:{...registration,logIndex:6}})).toBeNull();
   expect(await run(w,{registration:{...registration,name:'other.me'}})).toBeNull();
+});
+
+it('accepts the recorded payment and registration of one real name on both chains',async()=>{
+  const receipt=town.receipt, block=town.block;
+  const format=(r:typeof receipt)=>({status:r.status==='0x1'?'success' as const:'reverted' as const,transactionHash:r.transactionHash as Hex,
+    blockHash:r.blockHash as Hex,blockNumber:BigInt(r.blockNumber),logs:r.logs.map(l=>({address:l.address as Hex,
+      topics:l.topics as [Hex,...Hex[]],data:l.data as Hex,logIndex:Number(l.logIndex),removed:false}))});
+  const real:OriginActPins={commons:pins.commons,origins:{3432073:{credits:town.credits as Hex,bridge:town.bridge as Hex}}};
+  const origin={
+    getChainId:async()=>3432073,
+    getBlock:async({blockNumber}:{blockNumber:bigint})=>({number:blockNumber,hash:blockNumber===BigInt(block.number)?block.hash as Hex:h('3')}),
+    getTransactionReceipt:async()=>format(receipt),
+    readContract:async()=>true,
+  };
+  const paid=receipt.logs.find(l=>l.address.toLowerCase()===town.credits.toLowerCase()&&l.data.endsWith(message.slice(2)))!;
+  const actual:OriginAct={originChainId:3432073,credits:town.credits as Hex,bridge:town.bridge as Hex,originTx:receipt.transactionHash as Hex,
+    originBlockNumber:BigInt(block.number),originBlockHash:block.hash as Hex,paidLogIndex:Number(paid.logIndex),message};
+  const w={origin:origin as never,commons:world().commons};
+  expect(await run(w,{evidence:actual,pins:real})).toMatch(/^0x[0-9a-f]{64}$/);
+  expect(await run(w,{evidence:{...actual,paidLogIndex:actual.paidLogIndex-1},pins:real})).toBeNull();
+  expect(await run(w,{evidence:actual,pins:real,subject:{chainId:3432073,account:h('9',40)},owner:{chainId:3431798,account:h('9',40)}})).toBeNull();
 });
