@@ -24,13 +24,17 @@ const trace=(stage:string,ms?:number,left?:number)=>console.log(JSON.stringify({
 // It decides exactly as the Worker did: the same pins, one final block and
 // the two signed status records, kept until 15 seconds before their signed
 // freshness ends. Once a caller's question has matched, the object asks the
-// same question again every 20 seconds, which starts the read-ahead before
-// the kept decision ends. The question is stored, so the object keeps the
-// decision current across restarts and idle hours. A person who arrives
-// after a quiet day therefore waits for no chain read (spec 463 §3.1). The
-// cost is one read of the final block and the status records every 20
-// seconds. The per-block signed trust record replaces this polling.
-export const keepEvery=20_000;
+// same question again every 5 seconds. While the kept decision answers, that
+// costs nothing: no chain read and no status record. Its purpose is to start
+// the read-ahead as soon as the kept decision enters its last 35 seconds. A
+// read takes about 6 seconds and a decision stops answering 15 seconds before
+// its end. Asked every 20 seconds, the read-ahead could start as late as one
+// second before that, and the next caller waited for the whole read. The
+// question is stored, so the object keeps the decision current across
+// restarts and idle hours (spec 463 §3.1). The cost is one read of the final
+// block and two status records about every 30 seconds. The per-block signed
+// trust record replaces this polling.
+export const keepEvery=5_000;
 const question=([type,query]:RoleArgs)=>JSON.stringify([type,{...query,now:0}]);
 export function issuerTrustDecisions(core:Core):new(ctx:DurableObjectState,env:Environment)=>DurableObject<Environment>&Role {
   return class extends DurableObject<Environment> implements Role {
