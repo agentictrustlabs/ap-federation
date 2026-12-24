@@ -5,7 +5,7 @@ import {
   credentialDigestOf, issueVcJwt, parseIssuerDidWeb, bitstringStatusEntries,
 } from '@agenticprimitives/verifiable-credentials';
 import {
-  createEmailIssuerBinding, MailboxChallenges,
+  createEmailIssuerBinding, issuerQuery, MailboxChallenges,
   type EmailIssuerConfig, type EmailRequest, type Action, type IssuerProfile, type ReceiptPin,
   type IssuerVault, type IssuerCore, type TemporarySql,
 } from '@ap-federation/federated-email';
@@ -151,5 +151,20 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
       try{return await api.fetch(request);}finally{clear?.();}
     }};
   };
-  return {fetch:(request:Request)=>forRequest().fetch(request)};
+  return {async fetch(request:Request){
+    // Private binding only. Prepare public endorsements while the estate signs.
+    // No proof, mailbox, challenge, decision or authority crosses this path.
+    // Trust enforces its own audience pin and rechecks the live revision each time.
+    if (request.url === 'https://issuers.internal/prepare-email') {
+      const audience=request.headers.get('x-ap-audience');
+      if(request.method==='POST' && !request.body && audience && /^0x[0-9a-f]{40}$/.test(audience)) {
+        try {
+          await env.TRUST.resolveProtectedRole('EmailVerified',issuerQuery('EmailVerified',profile,audience,Math.floor(now()/1000)));
+        } catch { /* The authenticated operation must run its own full checks. */ }
+      }
+      return new Response(null,{status:204,headers:{'cache-control':'no-store'}});
+    }
+    return forRequest().fetch(request);
+  }};
+
 }

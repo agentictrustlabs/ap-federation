@@ -2,7 +2,7 @@
 // calling estate supplies a holder proof. It never supplies the facts to sign.
 import { federationEmail, validConnection, type Observation } from './index.js';
 import { emailReceipt, verifyEmailReceipt } from './receipt.js';
-import type { Action, Authorized, Claim, EmailIssuerConfig, EmailRequest, Entry, Hex, IssuerConfig, NameRequest, Reservation } from './contracts.js';
+import type { Action, Authorized, Claim, EmailIssuerConfig, EmailRequest, Entry, Hex, IssuerConfig, IssuerProfile, NameRequest, Reservation } from './contracts.js';
 export type * from './contracts.js';
 
 const email = 'EmailVerified';
@@ -31,6 +31,15 @@ function connection(request:Authorized) {
   const common = { subject, request:id, holder, origin, audience, estate, validUntil };
   return 'mailboxVersion' in request ? { ...common, mailboxVersion:request.mailboxVersion } :
     { ...common, operationId:request.operationId, quoteDigest:request.quoteDigest, name:request.name };
+}
+
+export function issuerQuery(type:Claim,profile:IssuerProfile,audience:string,now:number) {
+  const scope = pinned[type];
+  return {
+    subject:profile.account, role:'issuer' as const, rootDigest:profile.rootDigest, frameworkDigest:profile.frameworkDigest,
+    ...profile.pins, now, assurance:scope.assurance, purpose:scope.purpose, audience,
+    selectors:[...scope.selectors], maxRetentionSeconds:0 as const, onwardSharing:false as const,
+  };
 }
 
 export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIssuerConfig<Proof>) {
@@ -72,22 +81,22 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     if (type === email) requireFact('mailboxVersion' in request && !('operationId' in request) && validConnection(request, now()));
     else requireFact(!('mailboxVersion' in request) && hash(request.operationId) && hash(request.quoteDigest) &&
       /^[a-z0-9][a-z0-9-]{0,62}\.me$/.test(request.name) && (op !== 'registered' || request.operationId === reference));
-    const scope = pinned[type];
     const requestDigest = digest(connection(request));
     const key = digest({ issuer:profile.account, type, operation:'operationId' in request ? request.operationId : request.request });
 
     async function standing() {
       const at = seconds(now());
-      const grant = await core.resolveProtectedRole(type,{
-        subject:profile.account, role:'issuer', rootDigest:profile.rootDigest, frameworkDigest:profile.frameworkDigest,
-        ...profile.pins, now:at, assurance:scope.assurance, purpose:scope.purpose, audience:request!.audience,
-        selectors:[...scope.selectors], maxRetentionSeconds:0, onwardSharing:false,
-      });
+      // These independent reads start only after the proof has been redeemed.
+      // Neither result is reusable. Recheck both deadlines after the slower read.
+      const [grant,current] = await Promise.all([
+        core.resolveProtectedRole(type, issuerQuery(type,profile,request!.audience,at)),
+        cfg.current(structuredClone(request!), {...action}, structuredClone(profile)),
+      ]);
       if (grant.decision === 'indeterminate') throw Error('standing_unavailable');
       requireFact(grant.decision === 'match' && hash(grant.leafDigest) && grant.checkedAt === at &&
         Number.isSafeInteger(grant.freshUntil) && grant.path.length >= 2 &&
         grant.path.at(-1)?.subject === profile.account && grant.path.at(-1)?.role === 'issuer' &&
-        await cfg.current(structuredClone(request!), {...action}, structuredClone(profile)) === true &&
+        current === true &&
         seconds(now()) < grant.freshUntil && now() < request!.validUntil);
       return grant;
     }
