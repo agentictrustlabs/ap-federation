@@ -34,6 +34,8 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     receipt.did===profile.did&&keyId!==tokenList&&hash(grantDigest)&&
     !('d' in receipt.publicKeyJwk)&&!('d' in profile.publicKeyJwk));
   const ledger=issuerLedger(db,issuer,digest(input),createCodec(issuer,core,wrapper),core);
+  // Stage names, elapsed and remaining milliseconds for the operator's live tail. No request data.
+  const trace=(stage:string,ms?:number)=>console.log(JSON.stringify({vault:'email',stage,...(ms===undefined?{}:{ms})}));
   async function standing(){
     const at=seconds(now());
     const grant=await ports.TRUST.resolveProtectedRole('EmailVerified',{
@@ -41,10 +43,12 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       ...pins,now:at,assurance:'independent-mailbox-control',purpose:'email.connect',audience,
       selectors:['mailboxVerified'],maxRetentionSeconds:0,onwardSharing:false,
     });
-    ensure(grant.decision==='match'&&grant.checkedAt===at&&grant.leafDigest===grantDigest&&
+    const shape=grant.decision==='match'&&grant.checkedAt===at&&grant.leafDigest===grantDigest&&
       grant.path.length===2&&grant.path[0]?.role==='accreditor'&&grant.path[1]?.subject===issuer&&
-      grant.path[1]?.role==='issuer'&&Number.isSafeInteger(grant.freshUntil)&&
-      grant.freshUntil>seconds(now())&&at<=seconds(now()));
+      grant.path[1]?.role==='issuer'&&Number.isSafeInteger(grant.freshUntil);
+    trace('standing_'+(grant.decision==='match'?(shape?(grant.freshUntil>seconds(now())?'fresh':'stale'):'other_grant'):
+      grant.decision==='indeterminate'?'indeterminate':'deny'),(seconds(now())-at)*1000);
+    ensure(shape&&grant.freshUntil>seconds(now())&&at<=seconds(now()));
     return grant;
   }
 
@@ -58,6 +62,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       r.evidenceDigest===digest(o)&&r.observedAt===o.verifiedAt&&o.verifiedAt<=now()&&
       now()<o.expiresAt&&o.expiresAt<=o.verifiedAt+300_000&&r.grant.leafDigest===grantDigest);
     const release=await ports.CONFIRMED.current({requestDigest:r.requestDigest,evidenceDigest:r.evidenceDigest,operationId:r.operationId});
+    trace(release?'holder_release':'holder_release_none',release?release.freshUntil-now():undefined);
     ensure(release&&Number.isSafeInteger(release.validUntil)&&Number.isSafeInteger(release.freshUntil));
     const {subject,validUntil}=release;
     const {request,holder,estate,origin,mailboxVersion}=o;
@@ -69,8 +74,11 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     // The authenticated reservation identifies both reads. Neither result
     // alone authorizes a release. Recheck both deadlines after the slower one.
     const [grant,release]=await Promise.all([standing(),confirmed(key,r)]);
+    if(!eq(r.grant.path,grant.path))trace('authorize_other_path');
     ensure(eq(r.grant.path,grant.path));
     const freshUntil=Math.min(release.freshUntil,release.validUntil,grant.freshUntil*1000,r.observedAt+300_000,now()+30_000);
+    trace(now()<freshUntil?'authorized':release.freshUntil<=now()?'authorize_holder_expired':
+      grant.freshUntil*1000<=now()?'authorize_grant_expired':'authorize_expired',freshUntil-now());
     ensure(now()<freshUntil);
     return {reservationDigest:digest(r),subject:release.subject,validUntil:release.validUntil,grantDigest,freshUntil};
   }
@@ -150,7 +158,8 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     async read(key){ensure(hash(key));return store.read(key);},
     async reserve(key,r){
       const release=await confirmed(key,r);
-      return scopedStore(release.freshUntil).reserve(key,r);
+      try{return await scopedStore(release.freshUntil).reserve(key,r);}
+      catch(e){trace('reserve_refused');throw e;}
     },
     async enroll(key,d,sealed){
       ensure(hash(key)&&hash(d));
@@ -158,26 +167,33 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       ensure(entry&&digest(entry.reservation)===d);
       if(entry.sealed){ensure(entry.sealed.digest===sealed.digest);return entry;}
       const release=await authorize(key,entry.reservation);
-      await verifyEnrollment(entry.reservation,release.subject,sealed);
+      try{await verifyEnrollment(entry.reservation,release.subject,sealed);}
+      catch(e){trace('enroll_verification_refused');throw e;}
+      trace(now()<release.freshUntil?'enroll':'enroll_expired',release.freshUntil-now());
       ensure(now()<release.freshUntil);
-      return scopedStore(release.freshUntil).enroll(key,d,sealed);
+      try{return await scopedStore(release.freshUntil).enroll(key,d,sealed);}
+      catch(e){trace('enroll_write_refused');throw e;}
     },
   };
   return {
     vault,
     async current(d:string) {
+      let step='lookup';
       try {
         ensure(hash(d));
         const entry=await ledger.lookup(d);
+        trace(entry?'current_found':'current_unknown_reservation');
         ensure(entry);
+        step='authorize';
         const r=entry.reservation;
         const mailbox=digest({issuer,type:r.type,operation:r.observation.request});
         ensure(entry.key===mailbox || entry.key===emailAttemptKey({credentialDigestOf:digest},mailbox,r.operationId));
         const approval=await authorize(mailbox,r);
+        step='unchanged';
         entry.unchanged();
         ensure(approval.reservationDigest===d);
         return approval;
-      }catch{return null;}
+      }catch{trace('current_refused_at_'+step);return null;}
     },
     source:{
       async projection(){
