@@ -22,27 +22,35 @@ export interface GrantStatus {
   read(query:Challenge):Promise<SignedStatus|null>;
   recheck?(pair:SignedStatus[]):Promise<boolean>;
 }
-// Public endorsements only. Never carry a verdict, session, client or
-// credential across calls. A pair is two status records the standing authority
-// signed for ONE finalized block, each with its own signed freshness. It is
-// reused only for that exact block and only inside that signed freshness, less
-// a margin for the caller's own work. Every use still repeats every chain read
-// and every signature check at that block. QBFT blocks are final, so the block
-// does not have to remain the head: it has to remain canonical and fresh.
+// One decision per finalized block. A decision is a function of three things
+// only: the operator's pins, the state of ONE block that the private verifier
+// proved final, and two status records the standing authority signed for that
+// block, each with its own signed freshness. None of the three can change, so
+// reading them again gives the same answer. The decision is therefore kept
+// for that block and reused inside the signed freshness, less a margin for the
+// caller's own work, and never past it. A suspension or revocation is seen
+// when the signed freshness ends, which is at most 60 seconds.
+// Kept here: public records, a block checkpoint and the public decision path.
+// Never a session, client, credential or anything a caller sent.
 export const endorsementMargin=15;
+/** Start a new read this long before the kept decision stops being usable. */
+export const refreshAhead=20;
+export interface Decided {leafDigest:Hex;path:{role:string;subject:string}[]}
 export class RecentEndorsements {
-  #pair?:{scope:Hex;until:number;records:SignedStatus[];point:Checkpoint};
+  #pair?:{scope:Hex;until:number;records:SignedStatus[];point:Checkpoint;decided?:Decided};
+  /** The one read in flight for this isolate, so that callers share it. */
+  reading?:Promise<unknown>;
   #live(scope:Hex,when:number,now:()=>number){
     const p=this.#pair;
     if(p&&p.scope===scope&&p.until>now()+endorsementMargin&&p.records.every(({record})=>record.query.at<=when))return p;
   }
-  remember(scope:Hex,records:SignedStatus[],point?:Checkpoint){
+  remember(scope:Hex,records:SignedStatus[],point?:Checkpoint,decided?:Decided){
     const [a,b]=records.map(r=>r.record);
     if(!point||point.hash!==a?.query.blockHash||records.length!==2||!a||!b||a.status!=='valid'||b.status!=='valid'||
       a.query.nonce===b.query.nonce||a.query.grantDigest===b.query.grantDigest||
       a.query.at!==b.query.at||a.query.blockHash!==b.query.blockHash||
       a.sequence!==b.sequence||a.revision!==b.revision)return;
-    this.#pair={scope,point:structuredClone(point),records:structuredClone(records),
+    this.#pair={scope,point:structuredClone(point),records:structuredClone(records),decided:decided&&structuredClone(decided),
       until:Math.min(a.freshUntil,b.freshUntil,point.timestamp+profile.maxAgeMs/1000)};
   }
   current(scope:Hex,when:number,now:()=>number){
@@ -215,6 +223,8 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
 
 export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
   options:{now?:()=>number;client?:Client;commons?:CommonsFinality;readToken?:string;recent?:RecentEndorsements;
+    /** Runs a read after the answer is returned. Without it nothing is read ahead. */
+    background?:(work:Promise<unknown>)=>void;
     /** Private fixed stage words and milliseconds for the operator. Never request data. */
     trace?:(stage:string,ms:number,left?:number)=>void}={}):Trust {
   const p=structuredClone(input);
@@ -238,6 +248,11 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
         // One lookup decides both the block and its records, so a pair that
         // reaches its margin mid-read cannot leave an old block without records.
         const kept=carry?recent?.current(scope,q.now,now):undefined;
+        if(kept?.decided&&now()>=at){
+          trace('decision_reused',kept.until-now());
+          return {decision:'match',checkedAt:q.now,leafDigest:kept.decided.leafDigest,path:structuredClone(kept.decided.path),
+            freshUntil:Math.min(kept.until,q.now+30,kept.point.timestamp+300)} as Grant;
+        }
         const carried=kept?.point;
         step=carried?'snapshot_carried':'snapshot_head';
         const snap=await finalizedSnapshot(client,p,q,now,options.commons,carried,true);
@@ -328,9 +343,9 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
           return {decision:'indeterminate'};
         }
         trace('match',result.freshUntil-now());
-        if(!pair)recent?.remember(scope,signed,snap.point);
-        return {decision:'match',checkedAt:q.now,freshUntil:result.freshUntil,leafDigest:result.leafDigest,
-          path:result.path.map(({role,subject})=>({role,subject}))} satisfies Grant;
+        const path=result.path.map(({role,subject})=>({role,subject}));
+        recent?.remember(scope,pair?pair.records:signed,snap.point,{leafDigest:result.leafDigest,path});
+        return {decision:'match',checkedAt:q.now,freshUntil:result.freshUntil,leafDigest:result.leafDigest,path} satisfies Grant;
       }catch{trace('threw_at_'+step);return {decision:'indeterminate'};}
   };
   return {
@@ -348,10 +363,30 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
       // The status host signs only for its own current head. When that head
       // moves under a new read the read is undecided. Read once more from the
       // live head inside the same query time. Nothing from the first is kept.
-      const first=await once(type,inputQuery,true);
+      const recent=qbft?options.recent:undefined;
+      const scope=digest(p);
+      const shared=<T>(work:Promise<T>)=>{
+        if(!recent)return work;
+        const mark:Promise<unknown>=work.then(()=>undefined,()=>undefined).then(()=>{if(recent.reading===mark)recent.reading=undefined;});
+        recent.reading=mark;
+        return work;
+      };
+      const usable=()=>Number.isSafeInteger(inputQuery?.now)?recent?.current(scope,inputQuery.now,now):undefined;
+      // One read at a time. A caller that arrives during a read waits for it
+      // and then takes the decision that read kept, if it applies.
+      if(recent?.reading&&!usable())await recent.reading;
+      const kept=usable();
+      const first=await(kept?once(type,inputQuery,true):shared(once(type,inputQuery,true)));
+      if(first.decision==='match'){
+        // Read ahead after answering, so that the next caller does not wait.
+        // A read that fails changes nothing: the kept decision stays until its own end.
+        if(kept&&recent&&options.background&&!recent.reading&&kept.until-now()<endorsementMargin+refreshAhead)
+          options.background(shared(once(type,{...expected,now:now()} as typeof inputQuery,false)).catch(()=>undefined));
+        return first;
+      }
       if(first.decision!=='indeterminate'||!Number.isSafeInteger(inputQuery?.now)||now()-inputQuery.now>8)return first;
-      options.recent?.forget();
-      return once(type,inputQuery,false);
+      recent?.forget();
+      return shared(once(type,inputQuery,false));
     },
   };
 }
