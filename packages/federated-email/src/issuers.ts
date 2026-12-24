@@ -2,7 +2,7 @@
 // calling estate supplies a holder proof. It never supplies the facts to sign.
 import { federationEmail, validConnection, type Observation } from './index.js';
 import { emailReceipt, verifyEmailReceipt } from './receipt.js';
-import type { Action, Authorized, Claim, EmailIssuerConfig, EmailRequest, Entry, Hex, IssuerConfig, IssuerProfile, NameRequest, Reservation } from './contracts.js';
+import type { Action, Authorized, Claim, EmailIssuerConfig, EmailRequest, Entry, Hex, IssuerConfig, IssuerProfile, NameIssuerConfig, NameRequest, Registration, Reservation } from './contracts.js';
 export type * from './contracts.js';
 
 const email = 'EmailVerified';
@@ -42,20 +42,37 @@ export function issuerQuery(type:Claim,profile:IssuerProfile,audience:string,now
   };
 }
 
-export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIssuerConfig<Proof>) {
+/** Spec 464 §3. Both ids are functions of public chain facts. Anyone can
+ * recompute them, and the issuer does before it stores or reads a pointer. */
+export function nameEnrolment(digest:(value:object)=>Hex, reg:Registration) {
+  requireFact(reg.origin);
+  const operationId = digest({ type:'name.enrolment.v1',
+    commons:{chainId:reg.chainId, registry:reg.registry, transactionHash:reg.transactionHash, logIndex:reg.logIndex},
+    origin:{chainId:reg.origin.originChainId, transactionHash:reg.origin.originTx, paidLogIndex:reg.origin.paidLogIndex} });
+  const quoteDigest = digest({ type:'name.enrolment.quote.v1', name:reg.name, owner:reg.owner,
+    epoch:reg.epoch.toString(), message:reg.origin.message });
+  return { operationId, quoteDigest };
+}
+
+export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIssuerConfig<Proof> | NameIssuerConfig<Proof>) {
   const { core, custody, challenges, vaults } = cfg;
   const profiles = structuredClone(cfg.profiles);
-  const pin = structuredClone(cfg.emailReceipt);
+  const pin = cfg.emailReceipt && structuredClone(cfg.emailReceipt);
   const digest = core.credentialDigestOf;
   const now = cfg.now ?? Date.now;
   const trace = (stage:string) => { try { cfg.trace?.(stage); } catch { /* diagnostics never change an outcome */ } };
-  const addresses = { [email]:account(profiles[email].account).account, [naming]:profiles[naming] && account(profiles[naming].account).account };
-  requireFact(addresses[email] !== addresses[naming] && profiles[email].did === pin.did &&
+  const addresses = { [email]:profiles[email] && account(profiles[email].account).account,
+    [naming]:profiles[naming] && account(profiles[naming].account).account };
+  requireFact((profiles[email] || profiles[naming]) && addresses[email] !== addresses[naming]);
+  // A station with an email profile has the whole mailbox authority or none of it.
+  const sends = typeof cfg.sendCode === 'function', signsConnection = typeof custody.signConnection === 'function';
+  if (profiles[email]) requireFact(pin && challenges && sends && signsConnection && profiles[email].did === pin.did &&
     pin.kid !== pin.did + '#' + profiles[email].keyId && !('d' in pin.publicKeyJwk) &&
     (pin.publicKeyJwk.x !== profiles[email].publicKeyJwk.x || pin.publicKeyJwk.y !== profiles[email].publicKeyJwk.y));
+  else requireFact(!pin && !challenges && !sends && !signsConnection && !vaults[email]);
   for (const type of [email,naming] as const) {
     const profile = profiles[type];
-    if (!profile && type === naming && !vaults[naming]) continue;
+    if (!profile && !vaults[type]) continue;
     requireFact(profile && vaults[type]);
     const did = core.parseIssuerDidWeb(profile.did);
     requireFact(did && did.address === addresses[type] && !('d' in profile.publicKeyJwk) &&
@@ -124,6 +141,11 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     const payment = structuredClone(await cfg.settled(request.operationId));
     if (!payment) throw Error('pending_settlement');
     const reg = payment.registration;
+    // An enrolled registration commits to its own coordinates (spec 464 §3).
+    if (reg.origin) {
+      const ids = nameEnrolment(digest, reg);
+      requireFact(ids.operationId === request.operationId && ids.quoteDigest === request.quoteDigest);
+    }
     requireFact(payment.subject === request.subject && payment.operationId === request.operationId &&
       payment.quoteDigest === request.quoteDigest && reg.name === request.name &&
       reg.epoch >= 0n && reg.epoch <= BigInt(Number.MAX_SAFE_INTEGER));
@@ -133,6 +155,9 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       operationId:payment.operationId, quoteDigest:payment.quoteDigest, name:reg.name, registry:reg.registry,
       chainId:reg.chainId, owner:reg.owner, epoch:Number(reg.epoch), blockNumber:reg.blockNumber.toString(),
       blockHash:reg.blockHash, transactionHash:reg.transactionHash, logIndex:reg.logIndex, node:result.node,
+      ...(reg.origin ? {binding:'origin-act-v1', origin:{chainId:reg.origin.originChainId, credits:reg.origin.credits,
+        bridge:reg.origin.bridge, transactionHash:reg.origin.originTx, blockNumber:reg.origin.originBlockNumber.toString(),
+        blockHash:reg.origin.originBlockHash, paidLogIndex:reg.origin.paidLogIndex, message:reg.origin.message}} : {}),
     };
     return { observation, verification:{binding:result.binding, finalizedBlockHash:result.finalizedBlockHash,
       finalizedBlockNumber:result.finalizedBlockNumber.toString()} };
@@ -199,6 +224,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     // evidence. Neither depends on the other, so they are signed together.
     const signReceipt = async () => {
       if (!('mailboxVersion' in request)) return undefined;
+      requireFact(pin && custody.signConnection);
       const expected = binding(request,r);
       const unsigned = emailReceipt(pin,expected,r.observedAt,Math.min(r.observedAt+300_000,request.validUntil));
       const signed = await custody.signConnection(unsigned, structuredClone(r));
@@ -257,8 +283,10 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     // Each invocation owns its session. Concurrent callers cannot swap the
     // authorized subject between consuming a challenge and recording the fact.
     let session:Session;
+    const issuer = addresses[email], sendCode = cfg.sendCode;
+    requireFact(pin && challenges && sendCode && issuer);
     return federationEmail<Proof>({
-      now, challenges, issuer:addresses[email], trace,
+      now, challenges, issuer, trace,
       async authorize(proof,action) {
         session = await authorize(proof,email,action.operation,action.challenge);
         return session.request as EmailRequest;
@@ -266,7 +294,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       async sendCode(version,code) {
         requireFact('mailboxVersion' in session.request && version === session.request.mailboxVersion);
         await session.standing();
-        return cfg.sendCode(version,code,structuredClone(session.request));
+        return sendCode(version,code,structuredClone(session.request));
       },
       async recordOnce(value:Readonly<Observation>) {
         const {r,sealed} = await record(session,{...value},value.verifiedAt,value.operationId);
@@ -313,7 +341,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     async receipt(proof:Proof,receiptRef:string) {
       try {
         const {request,r,sealed} = await read(proof,email,'receipt',receiptRef);
-        requireFact(sealed.receipt && 'mailboxVersion' in request);
+        requireFact(pin && sealed.receipt && 'mailboxVersion' in request);
         await verifyEmailReceipt(sealed.receipt,pin,binding(request,r),now());
         return sealed.receipt;
       } catch { throw Error('unavailable'); }

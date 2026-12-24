@@ -65,7 +65,20 @@ export interface Grant {
   freshUntil: number;
   path: readonly { subject: string; role: string }[];
 }
+/** Spec 464 §2. The origin Smart Agent's own payment on its chain, linked by
+ * the bridge message to the Commons registration. Public chain coordinates. */
+export interface OriginAct {
+  originChainId: number;
+  credits: Hex;
+  bridge: Hex;
+  originTx: Hex;
+  originBlockNumber: bigint;
+  originBlockHash: Hex;
+  paidLogIndex: number;
+  message: Hex;
+}
 export interface Registration {
+  origin?: OriginAct;
   name: string;
   registry: Hex;
   chainId: number;
@@ -199,4 +212,14 @@ export interface EmailIssuerConfig<Proof> extends Omit<IssuerConfig<Proof>,'prof
   vaults: { EmailVerified:IssuerVault; NameRegistered?:never };
   settled?:never;
   core:Omit<IssuerCore,'verifyNameRegistration'> & {verifyNameRegistration?:never};
+}
+
+/** Spec 464 §4. A naming-only station has no mailbox, code, receipt pin or email signing authority. */
+export interface NameIssuerConfig<Proof> extends Omit<IssuerConfig<Proof>,'profiles'|'vaults'|'challenges'|'emailReceipt'|'sendCode'|'custody'> {
+  profiles: { NameRegistered:IssuerProfile; EmailVerified?:never };
+  vaults: { NameRegistered:IssuerVault; EmailVerified?:never };
+  challenges?:never;
+  emailReceipt?:never;
+  sendCode?:never;
+  custody: Omit<IssuerConfig<Proof>['custody'],'signConnection'> & {signConnection?:never};
 }
