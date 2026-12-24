@@ -1,6 +1,7 @@
 import {PublicationWindows} from './publication-window.js';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {issuerWrapper,type VaultKeys} from './issuer-envelopes.js';
+import {opened} from './issuer-ledger.js';
 import {createPrivateVault,type Ports,type VaultCore,type VaultPins,type VerifiedStatusHead} from './issuer-vault.js';
 import type {Services} from './worker.js';
 
@@ -17,6 +18,8 @@ export function useCore(locked:VaultCore){core=Object.freeze(locked);}
 
 export class IssuerRecords extends DurableObject<Environment> {
   #publications=new PublicationWindows();
+  // Memory of this one object. A restart opens everything through custody again.
+  #opened=opened();
   async openPublication(){return this.#publications.open(()=>this.#vault().source.projection());}
   async guardPublication(id:string,action:'current'|'restore'){
     if(action!=='current'&&action!=='restore')throw Error('invalid_publication_read');
@@ -33,7 +36,7 @@ export class IssuerRecords extends DurableObject<Environment> {
     const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS,this.env.AKCS);
     const {CONFIRMED,TRUST,PUBLISHED}=this.env;
     return createPrivateVault(pins,this.ctx.storage,core,wrapper,{CONFIRMED,TRUST,PUBLISHED,
-      background:work=>this.ctx.waitUntil(work)});
+      background:work=>this.ctx.waitUntil(work),opened:this.#opened});
   }
   async read(...args:Parameters<Vault['read']>){return this.#vault().vault.read(...args);}
   async status(...args:Parameters<Vault['status']>){return this.#vault().vault.status(...args);}

@@ -1,6 +1,6 @@
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it} from 'vitest';
-import {issuerLedger,type StatusCore} from '../src/issuer-ledger.js';
+import {issuerLedger,opened,openedBatchMs,openedBatches,type StatusCore} from '../src/issuer-ledger.js';
 import type {TemporarySql} from '@ap-federation/federated-email';
 
 // The full encrypted integration runs with the built Core. Keep transaction
@@ -44,5 +44,80 @@ it('commits an allocation batch exactly once and fails closed on torn or competi
     await expect(store.transaction(tx=>tx.read('credential.handoff:allocated:jose:1'))).rejects.toThrow();
     db.exec('DELETE FROM inventory');
     await expect(store.open()).rejects.toThrow();
+  }finally{db.close();}
+});
+
+it('opens each ciphertext through custody once for its holder, and again when the row or the time changes',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const storage:TemporarySql={
+    sql:{exec(q,...args){const rows=db.prepare(q).all(...args);return {toArray:()=>rows};}},
+    transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v;}
+      catch(e){db.exec('ROLLBACK');throw e;}},
+  };
+  const issuer='eip155:3431798:0x'+'a'.repeat(40);
+  const unwrapped:string[]=[];
+  let salt=0;
+  const codec={
+    async seal(resource:string,object:object){return JSON.stringify({resource,object,salt:salt++});},
+    async open(resource:string,value:string){unwrapped.push(resource);return JSON.parse(value).object;},
+  };
+  const api:StatusCore={
+    createCredentialStatusHistory(){throw Error('out of scope');},
+    credentialStatusHead(){return {type:'CredentialStatusHeadV1',issuer,sequence:0,count:0,inventoryDigest:'0xaa'};},
+    restoreCredentialStatusSlots(){return [];},
+  };
+  let at=1_000_000;
+  const kept=opened();
+  const store=issuerLedger(storage,issuer,'0xbb',codec,api,kept,()=>at);
+  const key=(n:number)=>'credential.handoff:allocated:jose:'+n;
+  try{
+    await store.transaction(tx=>tx.create(key(1),{sample:1}));
+    // The holder sealed both texts itself. Reading them back asks custody for nothing.
+    expect(await store.transaction(tx=>tx.read(key(1)))).toEqual({sample:1});
+    const first=await store.open();
+    expect(unwrapped).toEqual([]);
+    // What a caller does to its copy never reaches the kept one.
+    first.meta.batches.push('0xcc');
+    (await store.transaction(async tx=>{const r=await tx.read(key(1)) as {sample:number};r.sample=9;return r;}));
+    expect((await store.open()).meta.batches).toHaveLength(1);
+    expect(await store.transaction(tx=>tx.read(key(1)))).toEqual({sample:1});
+    expect(unwrapped).toEqual([]);
+    // A second holder of the same rows has opened nothing yet.
+    const other=issuerLedger(storage,issuer,'0xbb',codec,api,opened(),()=>at);
+    expect(await other.transaction(tx=>tx.read(key(1)))).toEqual({sample:1});
+    expect(unwrapped).toEqual(['credential.publication:inventory:1','credential.handoff:batch:1']);
+    // Without a holder every read is unwrapped, as before.
+    await issuerLedger(storage,issuer,'0xbb',codec,api).open();
+    expect(unwrapped).toHaveLength(3);
+    unwrapped.length=0;
+    // A batch is kept for a short time only. The inventory is kept while its row is unchanged.
+    at+=openedBatchMs;
+    expect(await store.transaction(tx=>tx.read(key(1)))).toEqual({sample:1});
+    expect(unwrapped).toEqual(['credential.handoff:batch:1']);
+    unwrapped.length=0;
+    // Only the few most recent batches are kept.
+    for(let n=2;n<=openedBatches+1;n++)await store.transaction(tx=>tx.create(key(n),{sample:n}));
+    expect(kept.batches.size).toBe(openedBatches);
+    expect([...kept.batches.keys()]).toEqual([2,3,4,5]);
+    expect(unwrapped).toEqual([]);
+    // A row that changed under the holder is never answered from memory.
+    const row=db.prepare('SELECT sealed FROM inventory').get() as {sealed:string};
+    const changed=JSON.parse(row.sealed);changed.salt=-1;
+    db.prepare('UPDATE inventory SET sealed=?').run(JSON.stringify(changed));
+    await store.open();
+    expect(unwrapped).toEqual(['credential.publication:inventory:5']);
+    const batch=db.prepare('SELECT sealed FROM batches WHERE revision=5').get() as {sealed:string};
+    db.exec("UPDATE batches SET sealed='different' WHERE revision=5");
+    await expect(store.transaction(tx=>tx.read(key(5)))).rejects.toThrow();
+    // A write that did not commit leaves nothing kept from it.
+    db.prepare('UPDATE inventory SET sealed=?').run(row.sealed);
+    db.prepare('UPDATE batches SET sealed=? WHERE revision=5').run(batch.sealed);
+    await store.open();
+    db.exec("CREATE TRIGGER fail_commit BEFORE INSERT ON inventory BEGIN SELECT RAISE(ABORT,'offline');END;");
+    const before=kept.inventory?.sealed;
+    expect(before).toBe(row.sealed);
+    await expect(store.transaction(tx=>tx.create(key(99),{sample:99}))).rejects.toThrow('offline');
+    expect(kept.inventory?.sealed).toBe(before);
+    expect(kept.batches.has(6)).toBe(false);
   }finally{db.close();}
 });

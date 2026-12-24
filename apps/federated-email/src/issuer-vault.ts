@@ -5,7 +5,7 @@ import {credentialDigestOf as digest,bitstringStatusEntries} from '@agenticprimi
 import {emailAttemptKey,verifyEmailReceipt,type Hex,type TemporarySql,type Observation,type Reservation,type IssuerProfile,
   type ReceiptPin,type Sealed} from '@ap-federation/federated-email';
 import {createCodec,type Envelopes,type Wrapper} from './issuer-envelopes.js';
-import {issuerLedger,ensure,type StatusCore,type Head} from './issuer-ledger.js';
+import {issuerLedger,ensure,type StatusCore,type Head,type Opened} from './issuer-ledger.js';
 import type {Verified} from './challenge-release.js';
 import {emailVaultOperator} from './vault.js';
 import type {Services} from './worker.js';
@@ -24,6 +24,8 @@ export interface Ports {
   };
   /** Keeps work alive after the answer. Without it the work is only started. */
   background?:(work:Promise<unknown>)=>void;
+  /** What this holder already opened. Absent, every read is unwrapped by custody. */
+  opened?:Opened;
 }
 const hash=(s:unknown):s is Hex=>typeof s==='string'&&/^0x(?!0{64}$)[0-9a-f]{64}$/.test(s);
 const eq=(a:object,b:object)=>digest({value:a})===digest({value:b});
@@ -40,7 +42,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     /^0x(?!0{40}$)[a-f0-9]{40}$/.test(audience)&&profile.did.endsWith(':a:'+account)&&
     receipt.did===profile.did&&keyId!==tokenList&&hash(grantDigest)&&
     !('d' in receipt.publicKeyJwk)&&!('d' in profile.publicKeyJwk));
-  const ledger=issuerLedger(db,issuer,digest(input),createCodec(issuer,core,wrapper),core);
+  const ledger=issuerLedger(db,issuer,digest(input),createCodec(issuer,core,wrapper),core,ports.opened,now);
   // Stage names, elapsed and remaining milliseconds for the operator's live tail. No request data.
   const trace=(stage:string,ms?:number)=>console.log(JSON.stringify({vault:'email',stage,...(ms===undefined?{}:{ms})}));
   async function standing(){
