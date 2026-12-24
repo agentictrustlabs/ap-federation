@@ -22,10 +22,14 @@ const trace=(stage:string)=>console.log(JSON.stringify({facets:'email',stage}));
 // credential always read the chain in full. This object is the one copy.
 //
 // It resolves a key exactly as the Worker did. Once a key has resolved it
-// reads the view again every 15 seconds, ahead of the view's own end of
-// freshness (at most 30 seconds), so a verifier waits for no chain read
-// (spec 463 §3.1). The per-block signed trust record replaces this polling.
-export const viewEvery=15_000;
+// reads the view again 8 seconds after each read, ahead of the view's own
+// end of freshness (at most 30 seconds), so a verifier waits for no chain
+// read (spec 463 §3.1). A read takes about 4 seconds and a kept view answers
+// for 25. At 15 seconds one failed read left no usable view and the next
+// verifier waited for a full read. A failed read is therefore repeated after
+// one second. The per-block signed trust record replaces this polling.
+export const viewEvery=8_000;
+export const viewAgain=1_000;
 export function facetViews(core:FacetCore):new(ctx:DurableObjectState,env:Env)=>DurableObject<Env>&Resolve {
   return class extends DurableObject<Env> implements Resolve {
     readonly #recent:RecentView={};
@@ -38,8 +42,9 @@ export function facetViews(core:FacetCore):new(ctx:DurableObjectState,env:Env)=>
     }
     override async alarm() {
       // A failed read never ends the schedule.
-      await (async()=>reader(core,this.env,this.#recent).refreshView())().then(()=>trace('view_kept'),()=>trace('view_not_kept'));
-      await this.ctx.storage.setAlarm(Date.now()+viewEvery);
+      const kept=await (async()=>reader(core,this.env,this.#recent).refreshView())().then(()=>true,()=>false);
+      trace(kept?'view_kept':'view_not_kept');
+      await this.ctx.storage.setAlarm(Date.now()+(kept?viewEvery:viewAgain));
     }
   };
 }

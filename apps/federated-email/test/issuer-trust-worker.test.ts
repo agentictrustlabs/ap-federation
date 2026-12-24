@@ -1,6 +1,6 @@
 import {expect,it,vi} from 'vitest';
 import {issuerTrustDecisions,issuerTrustWorker,keepEvery} from '../src/issuer-trust-worker.js';
-import type {Core} from '../src/issuer-trust.js';
+import {refreshAhead,type Core} from '../src/issuer-trust.js';
 
 vi.mock('cloudflare:workers',()=>({
   WorkerEntrypoint:class {ctx:unknown;env:unknown;constructor(ctx:unknown,env:unknown){this.ctx=ctx;this.env=env;}},
@@ -22,7 +22,9 @@ it('keeps the decision holder to two callable methods and keeps nothing current 
   expect(alarm).toBeNull();
   await held.alarm!();
   expect(alarm).toBeNull();
-  expect(keepEvery).toBeLessThan(25_000);
+  // The read-ahead window opens 35 seconds before the end and a decision answers until 15 before it.
+  // The question and a 6 second read must both fit between the two.
+  expect(keepEvery/1000+6).toBeLessThan(refreshAhead);
 });
 
 it('sends every caller to the one holder when it is bound',async()=>{

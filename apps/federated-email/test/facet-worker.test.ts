@@ -3,7 +3,7 @@ vi.mock('cloudflare:workers',()=>({
   DurableObject:class{ctx:unknown;env:unknown;constructor(ctx:unknown,env:unknown){this.ctx=ctx;this.env=env;}},
   WorkerEntrypoint:class{ctx:unknown;env:unknown;constructor(ctx:unknown,env:unknown){this.ctx=ctx;this.env=env;}},
 }));
-import {facetViews,facetWorker,viewEvery} from '../src/facet-worker.js';
+import {facetViews,facetWorker,viewAgain,viewEvery} from '../src/facet-worker.js';
 
 const core={} as never;
 const methods=(prototype:object)=>Object.getOwnPropertyNames(prototype).filter(k=>k!=='constructor').sort();
@@ -18,11 +18,13 @@ it('keeps the view holder to two callable methods and schedules nothing before a
   const held=new Views(state as never,{EMAIL_TRUST_PINS:'not json',EMAIL_FACETS:'not json'} as never);
   expect(await held.resolveFacet('k',context)).toEqual({ok:false,reason:'issuer_key_unresolved'});
   expect(alarm).toBeNull();
-  // A running schedule continues after a failed read.
+  // A running schedule continues after a failed read, and asks again soon.
   const before=Date.now();
   await held.alarm!();
-  expect(alarm).toBeGreaterThanOrEqual(before+viewEvery);
-  expect(viewEvery).toBeLessThan(25_000);
+  expect(alarm).toBeGreaterThanOrEqual(before+viewAgain);
+  expect(alarm).toBeLessThan(before+viewEvery);
+  // Two reads in a row can fail before a kept view (25 seconds) ends.
+  expect(viewEvery+2*(4_000+viewAgain)).toBeLessThan(25_000);
 });
 
 it('sends key resolution to the one holder when it is bound and never exposes the refresh',async()=>{
