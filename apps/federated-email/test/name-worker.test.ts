@@ -11,6 +11,10 @@ import {createNameAuthority,type NameAction,type NameHolderRequest,type NameOper
 import {nameWorker,type NamePins,type NameServices} from '../src/name-worker.js';
 import {nameVaultOperator} from '../src/name-vault.js';
 import {testCustodian} from './test-custodian.js';
+import {loadCore as load} from './checked-core.js';
+import {dataKeys} from './vault-custody.js';
+import {createPrivateVault} from '../src/issuer-vault.js';
+import {NameRelease} from '../src/name-release.js';
 
 const databases:DatabaseSync[]=[];
 afterEach(()=>{for(const d of databases.splice(0)) d.close();});
@@ -47,7 +51,7 @@ async function setup() {
       originTx:word('1'),originBlockNumber:3n,originBlockHash:word('2'),paidLogIndex:2,message:word('f')}};
   const ids=nameEnrolment(digest,registration);
   const link={holder:id(),request:id(),...ids,name:registration.name};
-  const state={now:at,consent:true,grant:true,bound:true,signatures:0,releaseDigest:'',published:'valid' as 'valid'|'revoked'};
+  const state={now:at,consent:true,grant:true,bound:true,signatures:0,releaseDigest:'',published:'valid' as 'valid'|'revoked',chainReads:0};
   async function proof(operation:NameOperation,reference:string=ids.operationId) {
     const action:NameAction={operation,issuer:word('a',40),purpose:'name.register',reference};
     const intent={operation:'proof',scope,registration:link,action};
@@ -79,6 +83,7 @@ async function setup() {
     NAME_ISSUER:JSON.stringify(pins),
     AUTHORITY:authority,
     REGISTRATIONS:{async verifyNameRegistration(reg,subject){
+      state.chainReads++;
       return state.bound&&subject.account===reg.owner ? {ok:true,node:word('6'),owner:reg.owner,epoch:reg.epoch,binding:word('5'),
         finalizedBlockHash:word('7'),finalizedBlockNumber:12n} : {ok:false};
     }},
@@ -116,13 +121,29 @@ async function setup() {
     }},
   };
   const wire=(r:Registration)=>JSON.parse(JSON.stringify(r,(_,v)=>typeof v==='bigint'?v.toString():v));
+  // The private vault the deployment runs: encrypted ledger, its own trust
+  // read, its own read of the chain, and the approval the custody broker asks for.
+  const release=new NameRelease();
+  async function privateVault() {
+    const vc=await load('verifiable-credentials'),envelopes=await load('vault');
+    const {keyId,provider}=dataKeys(pins.profile.account,at,'names');
+    const open=()=>createPrivateVault({station:'names',profile:pins.profile,audience:scope.audience,grantDigest:word('f'),keyId},
+      storage,{...vc,...envelopes},provider,{
+        TRUST:env.TRUST,REGISTRATIONS:env.REGISTRATIONS,
+        CONFIRMED:{current:ref=>release.current(ref,authority,()=>state.now)},
+        PUBLISHED:{async current(head){return {...head,freshUntilMs:state.now+10_000};},
+          async held(){return {issuer:pins.profile.account,sequence:1,count:1,inventoryDigest:word('9'),freshUntilMs:state.now+10_000};}},
+      },()=>state.now);
+    env.ISSUER_VAULT=open().vault;
+    return open;
+  }
   async function post(path:string,input:object) {
-    const res=await nameWorker(env,()=>state.now).fetch(new Request('https://issuers.internal/'+path,{method:'POST',
+    const res=await nameWorker(env,()=>state.now,release).fetch(new Request('https://issuers.internal/'+path,{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify(input)}));
     expect(res.headers.get('cache-control')).toBe('no-store');
     return {status:res.status,body:await res.json() as Record<string,string>};
   }
-  return {post,proof,state,registration,ids,wire,pins,scope};
+  return {post,proof,state,registration,ids,wire,pins,scope,env,privateVault};
 }
 
 it('enrols an owned name, issues one credential and delivers it to its holder',async()=>{
@@ -163,4 +184,35 @@ it('refuses when a link is missing and serves no mailbox route',async()=>{
   expect(f.state.signatures).toBe(1);
   for (const path of ['send','confirm','resume','receipt'])
     expect((await f.post(path,{proof:await f.proof('registered')})).status).toBe(403);
+});
+
+it('issues through the private vault only while the holder release is live and the chain shows the binding',async()=>{
+  const f=await setup(),open=await f.privateVault();
+  expect((await f.post('enrol-name',{proof:await f.proof('enrol'),registration:f.wire(f.registration)})).status).toBe(200);
+  const registered=async()=>(await f.post('registered',{proof:await f.proof('registered'),operationId:f.ids.operationId})).body;
+  // The vault reads the chain itself. When its read disagrees with the issuer's, nothing is reserved or signed.
+  const reader=f.env.REGISTRATIONS.verifyNameRegistration;
+  let calls=0;
+  f.env.REGISTRATIONS.verifyNameRegistration=async(...args)=>++calls===2?{ok:false}:reader(...args);
+  expect((await registered()).state).toBe('pending');
+  expect(f.state.signatures).toBe(0);
+  f.env.REGISTRATIONS.verifyNameRegistration=reader;
+  // The custody broker's question is answered only inside the request that holds the proof.
+  const evidence=f.env.DELEGATION.issuanceEvidence;
+  let approved:unknown,reservation='';
+  f.env.DELEGATION.issuanceEvidence=async(r,claims)=>{
+    reservation=digest(r);
+    approved=await open().current(reservation);
+    return evidence(r,claims);
+  };
+  const recorded=await registered();
+  expect(recorded.state).toBe('recorded');
+  expect(approved).toMatchObject({reservationDigest:reservation,subject:f.scope.subject});
+  expect(await open().current(reservation)).toBeNull();
+  expect(f.state.signatures).toBe(1);
+  const offer=await f.post('offer',{proof:await f.proof('offer',recorded.offerRef),offerRef:recorded.offerRef!});
+  expect((decodeJwt(offer.body.credential!) as Record<string,any>).credentialSubject).toEqual({name:'sample.me',epoch:0});
+  // A repeat finds the sealed record and signs nothing.
+  expect(await registered()).toEqual(recorded);
+  expect(f.state.signatures).toBe(1);
 });

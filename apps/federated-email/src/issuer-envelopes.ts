@@ -15,11 +15,15 @@ export interface Envelopes {
 type Access={baseUrl:string;tenantId:string;keyId:string;purpose:string;operation:'data-key-generate'|'data-key-unwrap'};
 export interface VaultKeys {workload(access:Access):Promise<Access & {token:string;expiresAt:number}>}
 const baseUrl='https://email-kms.agenticprimitives.net';
-const tenantId='commons-email-vault-v1';
+// One data-key tenant per station. The operator's pins choose; a request never does.
+const tenants={email:'commons-email-vault-v1',names:'commons-names-vault-v1'} as const;
 function ensure(ok:unknown):asserts ok {if(!ok)throw Error('vault_unavailable');}
 
-export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,transport:{fetch(request:Request):Promise<Response>},now=Date.now):Wrapper {
+export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,transport:{fetch(request:Request):Promise<Response>},now=Date.now,
+  station:keyof typeof tenants='email'):Wrapper {
   const owner=account.split(':')[2]!;
+  ensure(Object.hasOwn(tenants,station));
+  const tenantId=tenants[station];
   ensure(typeof transport?.fetch==='function'&&/^eip155:[1-9]\d*:0x(?!0{40}$)[a-f0-9]{40}$/.test(account)&&
     /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(keyId));
   const purpose='vault-kek:'+owner;

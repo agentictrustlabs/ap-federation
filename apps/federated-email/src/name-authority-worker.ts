@@ -24,6 +24,7 @@ export class NameLedger extends DurableObject<Env> {
   async redeem(...args:Parameters<Port['redeem']>) {return this.#swept(()=>this.#port().redeem(...args));}
   async settled(...args:Parameters<Port['settled']>) {return this.#port().settled(...args);}
   async current(...args:Parameters<Port['current']>) {return this.#port().current(...args);}
+  async confirmedUntil(...args:Parameters<Port['confirmedUntil']>) {return this.#port().confirmedUntil(...args);}
   override async alarm() {
     const {storage}=this.ctx;
     storage.sql.exec('DELETE FROM name_proof WHERE expires<=?',Date.now());
@@ -38,5 +39,6 @@ export default class NameAuthority extends WorkerEntrypoint<Env> {
   async settled(...args:Parameters<Port['settled']>) {return this.#ledger().settled(...args);}
   async redeem(...args:Parameters<Port['redeem']>) {return this.#ledger().redeem(...args);}
   async current(...args:Parameters<Port['current']>) {return this.#ledger().current(...args);}
+  async confirmedUntil(...args:Parameters<Port['confirmedUntil']>) {return this.#ledger().confirmedUntil(...args);}
   override async fetch() {return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
 }

@@ -12,6 +12,7 @@ import {
   type IssuerVault, type IssuerCore, type Registration,
 } from '@ap-federation/federated-email';
 import type {NameAction} from './name-authority.js';
+import type {NameRelease} from './name-release.js';
 
 type Custody = NameIssuerConfig<string>['custody'];
 type Akcs = {baseUrl:string;tenantId:string;keyId:string};
@@ -27,6 +28,7 @@ export interface NameServices {
     settled(operationId:Hex):Promise<{operationId:Hex;quoteDigest:Hex;subject:string;registration:Registration}|null>;
     redeem(proof:string,action:NameAction):Promise<NameRequest|null>;
     current(request:NameRequest,action:NameAction,profile:IssuerProfile,proof:string):Promise<boolean>;
+    confirmedUntil(request:NameRequest,action:NameAction,profile:IssuerProfile,proof:string):Promise<number>;
   };
   /** Reads both chains at blocks their consensus proved final (name-registration.ts). */
   REGISTRATIONS:Pick<IssuerCore,'verifyNameRegistration'>;
@@ -119,12 +121,14 @@ async function body(request:Request,limit:number) {
   return JSON.parse(data+decoder.decode()) as Record<string,unknown>;
 }
 
-export function nameWorker(env:NameServices, now:()=>number=Date.now) {
+export function nameWorker(env:NameServices, now:()=>number=Date.now, release?:NameRelease) {
   const pins=operatorPins(env);
   const {profile}=pins;
   // Never share a holder proof between concurrent or retried requests.
   const forRequest=()=>{
     let redeemed='';
+    let holder:{action:NameAction;request:NameRequest}|undefined;
+    let clear:(()=>void)|undefined;
     const began=now();
     // Stage names and elapsed time for the operator's live tail. No request data.
     const trace=(stage:string)=>console.log(JSON.stringify({issuer:'name',stage,ms:now()-began}));
@@ -133,8 +137,21 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now) {
         typeof action.reference==='string');
       return {operation:action.operation,purpose:action.purpose,issuer:action.issuer,reference:action.reference};
     };
-    return createNameIssuerBinding<string>({
-      now,trace,profiles:{NameRegistered:profile},vaults:{NameRegistered:env.ISSUER_VAULT},
+    const store=env.ISSUER_VAULT;
+    const vault:IssuerVault={
+      read:key=>store.read(key),status:key=>store.status(key),enroll:(...args)=>store.enroll(...args),
+      async reserve(key,r) {
+        // The vault asks back, through the release, whether this exact
+        // reservation still has a live holder proof. Open it for this request only.
+        ensure(holder&&holder.action.operation==='registered'&&!clear);
+        try{clear=release?.enter(r,{...holder,proof:redeemed,profile});}
+        catch(e){trace('release_enter_refused');throw e;}
+        try{return await store.reserve(key,r);}
+        catch(e){trace('vault_reserve_refused');throw e;}
+      },
+    };
+    const api=createNameIssuerBinding<string>({
+      now,trace,profiles:{NameRegistered:profile},vaults:{NameRegistered:vault},
       custody:custodyFor(env,pins,now),
       settled:operationId=>env.AUTHORITY.settled(operationId),
       core:{
@@ -146,10 +163,12 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now) {
       },
       async authorize(proof,action) {
         ensure(typeof proof==='string' && proof.length>0 && proof.length<=16_384 && !/\s/.test(proof));
-        const request=await env.AUTHORITY.redeem(proof,named(action));
+        const wanted=named(action);
+        const request=await env.AUTHORITY.redeem(proof,wanted);
         if (!request) return null;
         ensure(Object.keys(request).sort().join(' ')==='audience estate holder name operationId origin quoteDigest request subject validUntil');
         redeemed=proof;
+        holder={action:wanted,request};
         return request;
       },
       async current(request,action,p) {
@@ -157,6 +176,9 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now) {
         return env.AUTHORITY.current(request,named(action),p,redeemed);
       },
     });
+    return {async fetch(request:Request){
+      try{return await api.fetch(request);}finally{clear?.();}
+    }};
   };
   const refused=(status=403)=>Response.json({state:'refused'},{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
   return {async fetch(request:Request){

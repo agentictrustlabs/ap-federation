@@ -98,7 +98,7 @@ export function createNameAuthority(pins:AuthorityPins,release:NameHolderRelease
         db.sql.exec('INSERT INTO name_proof VALUES (?,?,?)',nonce,binding,proof.expiresAt);
       } else ensure(rows.length===1&&rows[0]?.binding===binding);
     });
-    return request;
+    return {request,until:Math.min(proof.expiresAt,live.validUntil)};
   }
   const issuer=pins.issuer.split(':')[2]!;
   return {
@@ -112,7 +112,7 @@ export function createNameAuthority(pins:AuthorityPins,release:NameHolderRelease
           [registration.epoch,registration.blockNumber,act.originBlockNumber].every(n=>typeof n==='bigint'&&n>=0n&&n<=BigInt(Number.MAX_SAFE_INTEGER))&&
           [registration.chainId,registration.logIndex,act.originChainId,act.paidLogIndex].every(n=>Number.isSafeInteger(n)&&n>=0));
         const ids=nameEnrolment(digest,registration);
-        const request=await check(token,{operation:'enrol',purpose:'name.register',issuer,reference:ids.operationId},'redeem');
+        const {request}=await check(token,{operation:'enrol',purpose:'name.register',issuer,reference:ids.operationId},'redeem');
         ensure(request.operationId===ids.operationId&&request.quoteDigest===ids.quoteDigest&&request.name===registration.name&&
           request.subject==='eip155:'+act.originChainId+':'+registration.owner);
         db.transactionSync(()=>{
@@ -130,14 +130,17 @@ export function createNameAuthority(pins:AuthorityPins,release:NameHolderRelease
       return {operationId,quoteDigest:row.quote as Hex,subject:row.subject as string,registration:unpack(row.registration as string)};
     },
     async redeem(token:string,action:NameAction) {
-      try{return await check(token,action,'redeem');}catch{return null;}
+      try{return (await check(token,action,'redeem')).request;}catch{return null;}
     },
-    async current(request:NameRequest,action:NameAction,profile:IssuerProfile,token:string) {
+    /** The time until which the estate stands behind this redeemed proof, or 0. */
+    async confirmedUntil(request:NameRequest,action:NameAction,profile:IssuerProfile,token:string) {
       try {
         ensure(profile.account===pins.issuer&&digest(profile)===pins.profileDigest);
-        await check(token,action,'current',request);
-        return true;
-      }catch{return false;}
+        return (await check(token,action,'current',request)).until;
+      }catch{return 0;}
+    },
+    async current(request:NameRequest,action:NameAction,profile:IssuerProfile,token:string) {
+      return await this.confirmedUntil(request,action,profile,token)>now();
     },
   };
 }

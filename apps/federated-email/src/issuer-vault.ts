@@ -2,19 +2,26 @@
 // operation, an active broker reservation, or a status projection, never SQL.
 import {compactVerify} from 'jose';
 import {credentialDigestOf as digest,bitstringStatusEntries} from '@agenticprimitives/verifiable-credentials';
-import {emailAttemptKey,verifyEmailReceipt,type Hex,type TemporarySql,type Observation,type Reservation,type IssuerProfile,
-  type ReceiptPin,type Sealed} from '@ap-federation/federated-email';
+import {emailAttemptKey,nameEnrolment,verifyEmailReceipt,type Hex,type TemporarySql,type Observation,type Reservation,type IssuerProfile,
+  type ReceiptPin,type Registration,type Sealed} from '@ap-federation/federated-email';
 import {createCodec,type Envelopes,type Wrapper} from './issuer-envelopes.js';
 import {issuerLedger,ensure,type StatusCore,type Head,type Opened} from './issuer-ledger.js';
 import type {Verified} from './challenge-release.js';
 import {emailVaultOperator} from './vault.js';
+import {nameVaultOperator} from './name-vault.js';
+import type {NameConfirmation} from './name-release.js';
+import type {NameServices} from './name-worker.js';
+import {emailStation,nameStation} from './stations.js';
 import type {Services} from './worker.js';
 
 export type VaultCore=StatusCore & Envelopes;
-export interface VaultPins {profile:IssuerProfile;receipt:ReceiptPin;audience:string;grantDigest:Hex;keyId:string}
+/** With `station:'names'` (spec 464) there is no receipt pin: the evidence is the chain. */
+export interface VaultPins {profile:IssuerProfile;receipt?:ReceiptPin;station?:'names';audience:string;grantDigest:Hex;keyId:string}
 export interface VerifiedStatusHead extends Head {freshUntilMs:number}
 export interface Ports {
-  CONFIRMED:Verified;
+  CONFIRMED:Verified|{current(ref:Parameters<Verified['current']>[0]):Promise<NameConfirmation|null>};
+  /** Naming station only. The vault reads the registration itself. */
+  REGISTRATIONS?:NameServices['REGISTRATIONS'];
   TRUST:Services['TRUST'];
   PUBLISHED:{
     /** Publishes this exact inventory and waits for it. Only a writer calls it. */
@@ -40,19 +47,24 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
   const account=issuer.split(':')[2]!;
   ensure(/^eip155:[1-9]\d*:0x(?!0{40}$)[a-f0-9]{40}$/.test(issuer)&&
     /^0x(?!0{40}$)[a-f0-9]{40}$/.test(audience)&&profile.did.endsWith(':a:'+account)&&
-    receipt.did===profile.did&&keyId!==tokenList&&hash(grantDigest)&&
-    !('d' in receipt.publicKeyJwk)&&!('d' in profile.publicKeyJwk));
+    (input.station===undefined||input.station==='names')&&keyId!==tokenList&&hash(grantDigest)&&
+    !('d' in profile.publicKeyJwk));
+  const naming=input.station==='names';
+  const station=naming?nameStation:emailStation;
+  // One evidence source per station, fixed by the operator's pins.
+  ensure(naming ? receipt===undefined&&typeof ports.REGISTRATIONS?.verifyNameRegistration==='function'
+    : receipt&&receipt.did===profile.did&&!('d' in receipt.publicKeyJwk)&&ports.REGISTRATIONS===undefined);
   const ledger=issuerLedger(db,issuer,digest(input),createCodec(issuer,core,wrapper),core,ports.opened,now);
   // Stage names, elapsed and remaining milliseconds for the operator's live tail. No request data.
-  const trace=(stage:string,ms?:number)=>console.log(JSON.stringify({vault:'email',stage,...(ms===undefined?{}:{ms})}));
+  const trace=(stage:string,ms?:number)=>console.log(JSON.stringify({vault:naming?'name':'email',stage,...(ms===undefined?{}:{ms})}));
   async function standing(){
     const read=async()=>{
       const at=seconds(now());
-      const grant=await ports.TRUST.resolveProtectedRole('EmailVerified',{
+      const grant=await ports.TRUST.resolveProtectedRole(station.type,{
         subject:issuer,role:'issuer',rootDigest:profile.rootDigest,frameworkDigest:profile.frameworkDigest,
-        ...pins,now:at,assurance:'independent-mailbox-control',purpose:'email.connect',audience,
-        selectors:['mailboxVerified'],maxRetentionSeconds:0,onwardSharing:false,
-      });
+        ...pins,now:at,assurance:station.assurance,purpose:station.purpose,audience,
+        selectors:[...station.selectors],maxRetentionSeconds:0,onwardSharing:false,
+      } as Parameters<Ports['TRUST']['resolveProtectedRole']>[1]);
       return {at,grant};
     };
     // The trust read is indeterminate when the chain head moves under it.
@@ -71,7 +83,45 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
 
   // Challenge release exists only inside a current post-consumption issuer
   // call. Rebuild the exact holder binding, without storing a bearer proof.
-  async function confirmed(key:Hex,r:Omit<Reservation,'slots'>) {
+  // Spec 464 §2. The naming reservation carries public chain coordinates and
+  // nothing private. The release names the subject and the request the
+  // reservation's digest commits to. With `chain`, the vault reads the
+  // registration and its origin payment itself, at blocks proved final, and
+  // never takes the issuer's word for the binding.
+  async function registered(key:Hex,r:Omit<Reservation,'slots'>,chain:boolean) {
+    const {verification,...facts}=r.observation as Record<string,any>;
+    const o=facts,act=o.origin;
+    ensure(r.issuer===issuer&&r.type==='NameRegistered'&&r.profileDigest===digest(profile)&&r.receiptRef===undefined&&
+      verification&&act&&o.binding==='origin-act-v1'&&hash(o.operationId)&&
+      key===digest({issuer,type:r.type,operation:o.operationId})&&r.operationId===o.operationId&&
+      r.evidenceDigest===digest(facts)&&r.observedAt<=now()&&now()<r.observedAt+300_000&&
+      r.grant.leafDigest===grantDigest);
+    const release=await ports.CONFIRMED.current({requestDigest:r.requestDigest,evidenceDigest:r.evidenceDigest,operationId:r.operationId});
+    trace(release?'holder_release':'holder_release_none',release?release.freshUntil-now():undefined);
+    ensure(release&&'binding' in release&&Number.isSafeInteger(release.validUntil)&&Number.isSafeInteger(release.freshUntil));
+    const {subject,validUntil,binding:b}=release as NameConfirmation;
+    ensure(b&&typeof b==='object'&&typeof subject==='string');
+    ensure(b.audience===audience&&now()<release.freshUntil&&
+      digest({subject,request:b.request,holder:b.holder,origin:b.origin,audience,estate:b.estate,validUntil,
+        operationId:o.operationId,quoteDigest:o.quoteDigest,name:o.name})===r.requestDigest);
+    if(chain){
+      const registration:Registration={name:o.name,registry:o.registry,chainId:o.chainId,owner:o.owner,epoch:BigInt(o.epoch),
+        blockNumber:BigInt(o.blockNumber),blockHash:o.blockHash,transactionHash:o.transactionHash,logIndex:o.logIndex,
+        origin:{originChainId:act.chainId,credits:act.credits,bridge:act.bridge,originTx:act.transactionHash,
+          originBlockNumber:BigInt(act.blockNumber),originBlockHash:act.blockHash,paidLogIndex:act.paidLogIndex,message:act.message}};
+      const ids=nameEnrolment(digest,registration);
+      const parts=subject.split(':');
+      ensure(ids.operationId===o.operationId&&ids.quoteDigest===o.quoteDigest&&parts.length===3&&parts[0]==='eip155'&&
+        parts[1]===String(act.chainId)&&parts[2]===o.owner);
+      const result=await ports.REGISTRATIONS!.verifyNameRegistration(registration,{chainId:act.chainId,account:o.owner},seconds(now()));
+      trace(result.ok?'registration_final':'registration_refused');
+      ensure(result.ok&&result.owner===o.owner&&result.epoch===registration.epoch&&result.node===o.node&&hash(result.binding)&&
+        now()<release.freshUntil);
+    }
+    return release;
+  }
+  async function confirmed(key:Hex,r:Omit<Reservation,'slots'>,chain=true) {
+    if(naming)return registered(key,r,chain);
     const o=r.observation as unknown as Observation;
     ensure(r.issuer===issuer&&r.type==='EmailVerified'&&r.profileDigest===digest(profile)&&
       o.issuer===account&&o.purpose==='email.connect'&&o.audience===audience&&
@@ -87,10 +137,10 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       o.expiresAt===Math.min(o.verifiedAt+300_000,validUntil)&&now()<release.freshUntil);
     return release;
   }
-  async function authorize(key:Hex,r:Reservation){
+  async function authorize(key:Hex,r:Reservation,chain=true){
     // The authenticated reservation identifies both reads. Neither result
     // alone authorizes a release. Recheck both deadlines after the slower one.
-    const [grant,release]=await Promise.all([standing(),confirmed(key,r)]);
+    const [grant,release]=await Promise.all([standing(),confirmed(key,r,chain)]);
     if(!eq(r.grant.path,grant.path))trace('authorize_other_path');
     ensure(eq(r.grant.path,grant.path));
     const freshUntil=Math.min(release.freshUntil,release.validUntil,grant.freshUntil*1000,r.observedAt+300_000,now()+30_000);
@@ -118,7 +168,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     return {head,freshUntilMs,projected,meta,check,intact};
   }
 
-  const scopedStore=(until?:number)=>emailVaultOperator(profile,{
+  const scopedStore=(until?:number)=>(naming?nameVaultOperator:emailVaultOperator)(profile,{
     transaction:work=>ledger.transaction(work,()=>ensure(until===undefined||now()<until)),
     async status(d){
       try{
@@ -153,11 +203,18 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
   const store=scopedStore();
   async function verifyEnrollment(r:Reservation,subject:string,sealed:Sealed) {
     const o=r.observation as unknown as Observation;
-    const {request,holder,estate,origin,mailboxVersion}=o;
-    ensure(sealed.receipt&&r.receiptRef&&hash(sealed.digest));
-    const receiptPayload=await verifyEmailReceipt(sealed.receipt,receipt,{request,holder,estate,origin,mailboxVersion,
-      challenge:o.operationId,audience,offerRef:r.offerRef,receiptRef:r.receiptRef},now());
-    ensure(receiptPayload.iat===seconds(r.observedAt)&&receiptPayload.exp===seconds(o.expiresAt));
+    let credentialSubject:object={mailboxVerified:true};
+    if(naming){
+      const facts=r.observation as Record<string,unknown>;
+      ensure(!sealed.receipt&&!r.receiptRef&&hash(sealed.digest));
+      credentialSubject={name:facts.name,epoch:facts.epoch};
+    } else {
+      const {request,holder,estate,origin,mailboxVersion}=o;
+      ensure(receipt&&sealed.receipt&&r.receiptRef&&hash(sealed.digest));
+      const receiptPayload=await verifyEmailReceipt(sealed.receipt,receipt,{request,holder,estate,origin,mailboxVersion,
+        challenge:o.operationId,audience,offerRef:r.offerRef,receiptRef:r.receiptRef},now());
+      ensure(receiptPayload.iat===seconds(r.observedAt)&&receiptPayload.exp===seconds(o.expiresAt));
+    }
     // This is a pre-publication enrollment check. Full VC verification
     // remains at the recipient after the signed lists have been released.
     const {payload,protectedHeader}=await compactVerify(sealed.credential,profile.publicKeyJwk,{algorithms:['ES256']});
@@ -167,7 +224,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     const document={'@context':['https://www.w3.org/ns/credentials/v2',profile.context],
       id:'urn:uuid:'+r.offerRef,type:['VerifiableCredential',profile.typeId],issuer:profile.did,holder:subject,
       validFrom,validUntil:new Date((issuedAt+profile.lifetimeSeconds)*1000).toISOString(),
-      credentialSubject:{mailboxVerified:true},credentialProfile:pins,credentialStatus:bitstringStatusEntries({
+      credentialSubject,credentialProfile:pins,credentialStatus:bitstringStatusEntries({
         index:r.slots.bitstring,revocationList:profile.revocationList,suspensionList:profile.suspensionList,
       })};
     ensure(digest(document)===sealed.digest&&eq(document,JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(payload))));
@@ -192,7 +249,10 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       const entry=await store.read(key);
       ensure(entry&&digest(entry.reservation)===d);
       if(entry.sealed){ensure(entry.sealed.digest===sealed.digest);return entry;}
-      const release=await authorize(key,entry.reservation);
+      // The registration was read from the chain before the reservation
+      // existed and again before the key signed. Here only the holder release
+      // and the issuer's standing are rechecked.
+      const release=await authorize(key,entry.reservation,false);
       try{await verifyEnrollment(entry.reservation,release.subject,sealed);}
       catch(e){trace('enroll_verification_refused');throw e;}
       trace(now()<release.freshUntil?'enroll':'enroll_expired',release.freshUntil-now());
@@ -212,8 +272,8 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
         ensure(entry);
         step='authorize';
         const r=entry.reservation;
-        const mailbox=digest({issuer,type:r.type,operation:r.observation.request});
-        ensure(entry.key===mailbox || entry.key===emailAttemptKey({credentialDigestOf:digest},mailbox,r.operationId));
+        const mailbox=digest({issuer,type:r.type,operation:naming?r.observation.operationId:r.observation.request});
+        ensure(entry.key===mailbox || (!naming&&entry.key===emailAttemptKey({credentialDigestOf:digest},mailbox,r.operationId)));
         const approval=await authorize(mailbox,r);
         step='unchanged';
         entry.unchanged();

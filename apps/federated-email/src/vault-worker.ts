@@ -6,7 +6,9 @@ import {createPrivateVault,type Ports,type VaultCore,type VaultPins,type Verifie
 import type {Services} from './worker.js';
 
 interface Environment extends Ports {
-  EMAIL_VAULT:string;
+  /** Exactly one of the two. NAME_VAULT is the naming station's pins (spec 464). */
+  EMAIL_VAULT?:string;
+  NAME_VAULT?:string;
   RECORDS:DurableObjectNamespace<IssuerRecords>;
   VAULT_KEYS:VaultKeys;
   AKCS:Services['AKCS'];
@@ -32,10 +34,11 @@ export class IssuerRecords extends DurableObject<Environment> {
   }
   async closePublication(id:string){this.#publications.close(id);}
   #vault(){
-    const pins:VaultPins=JSON.parse(this.env.EMAIL_VAULT);
-    const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS,this.env.AKCS);
-    const {CONFIRMED,TRUST,PUBLISHED}=this.env;
-    return createPrivateVault(pins,this.ctx.storage,core,wrapper,{CONFIRMED,TRUST,PUBLISHED,
+    const pins=vaultPins(this.env);
+    const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS,this.env.AKCS,Date.now,
+      pins.station==='names'?'names':'email');
+    const {CONFIRMED,TRUST,PUBLISHED,REGISTRATIONS}=this.env;
+    return createPrivateVault(pins,this.ctx.storage,core,wrapper,{CONFIRMED,TRUST,PUBLISHED,...(REGISTRATIONS?{REGISTRATIONS}:{}),
       background:work=>this.ctx.waitUntil(work),opened:this.#opened});
   }
   async read(...args:Parameters<Vault['read']>){return this.#vault().vault.read(...args);}
@@ -50,10 +53,18 @@ export class IssuerRecords extends DurableObject<Environment> {
   async restore(head:VerifiedStatusHead){return this.#vault().source.restore(head);}
   async authorizeRelease(head:VerifiedStatusHead){return this.#vault().source.authorizeRelease(head);}
 }
+function vaultPins(env:Environment):VaultPins {
+  const {EMAIL_VAULT:email,NAME_VAULT:names}=env;
+  if(typeof email==='string'===(typeof names==='string'))throw Error('vault_unavailable');
+  const pins:VaultPins=JSON.parse((email??names)!);
+  // The setting's name and the pins must agree on the station.
+  if((pins.station==='names')!==(typeof names==='string'))throw Error('vault_unavailable');
+  return pins;
+}
 function records(env:Environment) {
   // A changed config must fail against existing ciphertext and pins. Never
   // silently create an empty second vault after a key or identity change.
-  return env.RECORDS.get(env.RECORDS.idFromName('email-issuer-v1'));
+  return env.RECORDS.get(env.RECORDS.idFromName(typeof env.NAME_VAULT==='string'?'name-issuer-v1':'email-issuer-v1'));
 }
 const unavailable=()=>new Response(null,{status:404});
 async function confined<T>(work:()=>Promise<T>) {

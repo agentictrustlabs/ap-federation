@@ -1,4 +1,5 @@
-# Spec 464 §4. The naming issuer: private, no route, no state of its own.
+# Spec 464 §4. The naming issuer: private, no route, nothing on disk. Its one
+# object keeps the in-flight holder releases in memory.
 # NAME_ISSUER (the issuer profile and custody key reference) is a secret.
 name = "ap-federation-names"
 main = "../src/name-index.ts"
@@ -13,6 +14,14 @@ name = "ap-federation-names-split"
 workers_dev = false
 preview_urls = false
 routes = []
+
+[[env.split.durable_objects.bindings]]
+name = "RELEASES"
+class_name = "NameService"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["NameService"]
 
 [[env.split.services]]
 binding = "AUTHORITY"
