@@ -39,8 +39,14 @@ const schemaId=keccak256(toBytes('ap.issuer-key-facet.v1'));
 function ensure(ok:unknown):asserts ok {if(!ok)throw Error('issuer_facets_unavailable');}
 const fields=(x:object,expected:string)=>Object.keys(x).sort().join(' ')===expected;
 
+/** Seconds before a view's own end of freshness at which it stops being reused. */
+export const viewMargin=5;
+type View={checked:{keyId:string;live:true;facet:any}[];point:Checkpoint;freshUntil:number};
+export interface RecentView {view?:View;reading?:Promise<View>}
 export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,options:{
   commons:CommonsFinality;headers?:HeaderReader;readToken?:string;client?:Client;now?:()=>number;
+  /** Holds the last verified view for repeated key resolution. Absent, every resolution reads in full. */
+  recent?:RecentView;
 }) {
   const p=structuredClone(input),{did,facets}=structuredClone(enrollment);
   const {issuer,resources}=issuerSettings(p);
@@ -131,6 +137,23 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
     ensure(!result.moved);
     return result.view;
   }
+  // A verifier resolves the same key several times while it checks one
+  // credential. The view is bound to a final block and carries its own end
+  // of freshness, at most 30 seconds. Inside that time, minus a margin, the
+  // same verified view answers again and callers that arrive during a read
+  // share it. The publisher's own checks never use this: they read in full.
+  async function keptView(){
+    const held=options.recent;
+    if(!held)return publicationView();
+    if(held.view&&clock()<held.view.freshUntil-viewMargin)return structuredClone(held.view);
+    if(!held.reading){
+      const mine=publicationView().then(view=>{held.view=view;return view;});
+      held.reading=mine;
+      const clear=()=>{if(held.reading===mine)held.reading=undefined;};
+      mine.then(clear,clear);
+    }
+    return structuredClone(await held.reading);
+  }
   async function liveness(){
     // The independent public DID read may restart once on a verified
     // transition. Any refusal, missing proof or second change fails closed.
@@ -170,7 +193,7 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
       try {
         ensure(fields(context,'issuerAddress issuerDid kid')&&context.issuerDid===did&&
           context.issuerAddress===issuer&&context.kid===did+'#'+keyId&&keyId===keys['es256-vc-jose']);
-        const vc=(await publicationView()).checked.find(entry=>entry.keyId===keyId);
+        const vc=(await keptView()).checked.find(entry=>entry.keyId===keyId);
         ensure(vc);
         return {ok:true as const,facet:vc.facet};
       }catch{return {ok:false as const,reason:'issuer_key_unresolved' as const};}

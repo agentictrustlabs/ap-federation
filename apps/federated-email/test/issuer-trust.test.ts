@@ -391,6 +391,25 @@ it('resolves both enrolled facets together on one canonical state, with separate
   expect(count).toBe(1);
   expect((await sequence([checkpoint]).resolveFacet(keyId,context)).ok).toBe(true);
   expect(count).toBe(1);
+  // Repeated key resolution inside the view's freshness reads once. Callers
+  // that arrive together share that read. Past the margin it reads again.
+  {
+    let heads=0,time=at;
+    const recent={};
+    const kept=createFacetReader(commonsPins,enrollment,core,{...options,recent,now:()=>time,
+      commons:{async verifiedHead(){heads++;return checkpoint;}}});
+    const both=await Promise.all([kept.resolveFacet(keyId,context),kept.resolveFacet(keyId,context)]);
+    expect(both.map(r=>r.ok)).toEqual([true,true]);
+    expect(heads).toBe(1);
+    expect((await kept.resolveFacet(keyId,context)).ok).toBe(true);
+    expect(heads).toBe(1);
+    // The publisher's own view is never the kept one.
+    await kept.publicationView();
+    expect(heads).toBe(2);
+    time=at+5;
+    expect((await kept.resolveFacet(keyId,context)).ok).toBe(true);
+    expect(heads).toBe(3);
+  }
   let served=0;
   const lost=createFacetReader(commonsPins,enrollment,core,{...options,commons:{async verifiedHead(){return checkpoint;}},
     client:{...client,async getBlock(q:{blockNumber:bigint}){
