@@ -87,13 +87,21 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     const key = digest({ issuer:profile.account, type, operation:'operationId' in request ? request.operationId : request.request });
 
     async function standing() {
-      const at = seconds(now());
       // These independent reads start only after the proof has been redeemed.
       // Neither result is reusable. Recheck both deadlines after the slower read.
-      const [grant,current] = await Promise.all([
-        core.resolveProtectedRole(type, issuerQuery(type,profile,request!.audience,at)),
-        cfg.current(structuredClone(request!), {...action}, structuredClone(profile)),
-      ]);
+      const read = async () => {
+        const at = seconds(now());
+        const [grant,current] = await Promise.all([
+          core.resolveProtectedRole(type, issuerQuery(type,profile,request!.audience,at)),
+          cfg.current(structuredClone(request!), {...action}, structuredClone(profile)),
+        ]);
+        return {at,grant,current};
+      };
+      // The trust read is indeterminate when the chain head moves under it.
+      // Repeat the same complete read once. Nothing from the first is kept.
+      let checked = await read();
+      if (checked.grant.decision === 'indeterminate') { trace('standing_repeat'); checked = await read(); }
+      const {at,grant,current} = checked;
       trace('standing_grant_'+(grant.decision === 'match' ? 'match' : grant.decision === 'indeterminate' ? 'indeterminate' : 'deny')+
         '_holder_'+(current === true ? 'current' : 'refused')+
         (grant.decision === 'match' && !(seconds(now()) < grant.freshUntil) ? '_stale' : ''));

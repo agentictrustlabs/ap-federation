@@ -37,12 +37,20 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
   // Stage names, elapsed and remaining milliseconds for the operator's live tail. No request data.
   const trace=(stage:string,ms?:number)=>console.log(JSON.stringify({vault:'email',stage,...(ms===undefined?{}:{ms})}));
   async function standing(){
-    const at=seconds(now());
-    const grant=await ports.TRUST.resolveProtectedRole('EmailVerified',{
-      subject:issuer,role:'issuer',rootDigest:profile.rootDigest,frameworkDigest:profile.frameworkDigest,
-      ...pins,now:at,assurance:'independent-mailbox-control',purpose:'email.connect',audience,
-      selectors:['mailboxVerified'],maxRetentionSeconds:0,onwardSharing:false,
-    });
+    const read=async()=>{
+      const at=seconds(now());
+      const grant=await ports.TRUST.resolveProtectedRole('EmailVerified',{
+        subject:issuer,role:'issuer',rootDigest:profile.rootDigest,frameworkDigest:profile.frameworkDigest,
+        ...pins,now:at,assurance:'independent-mailbox-control',purpose:'email.connect',audience,
+        selectors:['mailboxVerified'],maxRetentionSeconds:0,onwardSharing:false,
+      });
+      return {at,grant};
+    };
+    // The trust read is indeterminate when the chain head moves under it.
+    // Repeat the same complete read once. Nothing from the first is kept.
+    let checked=await read();
+    if(checked.grant.decision==='indeterminate'){trace('standing_repeat');checked=await read();}
+    const {at,grant}=checked;
     const shape=grant.decision==='match'&&grant.checkedAt===at&&grant.leafDigest===grantDigest&&
       grant.path.length===2&&grant.path[0]?.role==='accreditor'&&grant.path[1]?.subject===issuer&&
       grant.path[1]?.role==='issuer'&&Number.isSafeInteger(grant.freshUntil);
