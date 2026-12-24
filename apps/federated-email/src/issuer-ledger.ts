@@ -26,8 +26,36 @@ const sorted=(rows:Index[])=>rows.sort((a,b)=>a.tag<b.tag?-1:a.tag>b.tag?1:0);
 const alias=(digest:string)=>'credential.handoff:release:'+digest;
 export function ensure(ok:unknown):asserts ok {if(!ok)throw Error('issuer_vault_unavailable');}
 
-export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:ReturnType<typeof createCodec>,core:StatusCore) {
+// Every step of one issuance reads the same inventory and the same new batch,
+// and each read asked custody to unwrap the same data key again. The holder
+// of this object (one Durable Object) keeps what it has already opened or has
+// just sealed itself, in memory only. An entry answers only for the exact
+// ciphertext it came from, so a changed row is opened through custody as
+// before. The inventory holds digests, slots and statuses. A batch holds a
+// reservation and its sealed credential, so batches are few and short lived.
+export interface Opened {
+  inventory?:{sealed:string;meta:unknown};
+  batches:Map<number,{sealed:string;records:Record<string,object>;until:number}>;
+}
+export const openedBatches=4;
+export const openedBatchMs=120_000;
+export const opened=():Opened=>({batches:new Map()});
+
+export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:ReturnType<typeof createCodec>,core:StatusCore,
+                             kept?:Opened,now:()=>number=Date.now) {
   const {sql}=db;
+  const keepBatch=(n:number,sealed:string,records:Record<string,object>)=>{
+    if(!kept)return;
+    kept.batches.delete(n);
+    kept.batches.set(n,{sealed,records:structuredClone(records),until:now()+openedBatchMs});
+    for(const [k,v] of kept.batches)if(kept.batches.size>openedBatches||now()>=v.until)kept.batches.delete(k);else break;
+  };
+  const openInventory=async(version:number,sealed:string)=>{
+    if(kept?.inventory?.sealed===sealed)return structuredClone(kept.inventory.meta) as Meta;
+    const meta=await codec.open(metaResource(version),sealed) as Meta;
+    if(kept)kept.inventory={sealed,meta:structuredClone(meta)};
+    return meta;
+  };
   sql.exec('CREATE TABLE IF NOT EXISTS batches (revision INTEGER PRIMARY KEY, sealed TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS lookup (tag TEXT PRIMARY KEY, revision INTEGER NOT NULL REFERENCES batches(revision))');
   sql.exec('CREATE TABLE IF NOT EXISTS inventory (singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, sealed TEXT NOT NULL)');
@@ -39,7 +67,7 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Ret
     const keys=sql.exec('SELECT tag,revision FROM lookup ORDER BY tag').toArray() as Index[];
     const size=Number(sql.exec('SELECT COUNT(*) AS n FROM batches').toArray()[0]?.n);
     ensure(size===version && (version>0 || (!row&&!keys.length)));
-    const meta:Meta=row?await codec.open(metaResource(version),String(row.sealed)) as Meta:
+    const meta:Meta=row?await openInventory(version,String(row.sealed)):
       {binding,index:digest({keys}),batches:[],head:core.credentialStatusHead(issuer,0,[]),histories:[]};
     ensure(meta.binding===binding && meta.index===digest({keys}) && meta.head.issuer===issuer &&
       meta.batches.length===version);
@@ -83,7 +111,13 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Ret
         if(!opened.has(n)){
           const row=sql.exec('SELECT sealed FROM batches WHERE revision=?',n).toArray()[0];
           ensure(row&&meta.batches[n-1]===digest({sealed:row.sealed}));
-          const records=await codec.open(resource(n),String(row.sealed)) as Record<string,object>;
+          const text=String(row.sealed),held=kept?.batches.get(n);
+          let records:Record<string,object>;
+          if(held&&held.sealed===text&&now()<held.until)records=structuredClone(held.records);
+          else {
+            records=await codec.open(resource(n),text) as Record<string,object>;
+            keepBatch(n,text,records);
+          }
           opened.set(n,records);
         }
         const records=opened.get(n)!;
@@ -129,6 +163,9 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Ret
       for(const item of added)sql.exec('INSERT INTO lookup VALUES (?,?)',item.tag,next);
       sql.exec('INSERT OR REPLACE INTO inventory VALUES (1,?,?)',next,inventory);
     });
+    // Only after the commit: this object sealed both texts from these values.
+    if(kept)kept.inventory={sealed:inventory,meta:structuredClone(meta)};
+    keepBatch(next,batch,Object.fromEntries(staged) as Record<string,object>);
     return result;
   }
   return {
