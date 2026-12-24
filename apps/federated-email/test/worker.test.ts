@@ -54,7 +54,7 @@ async function setup(release?:ChallengeRelease) {
   };
   const row=new Map<string,object>();
   const proofs=new Map<string,Action>();
-  const state={allow:true,grant:true,version:approved.mailboxVersion,mailbox:'holder@example.invalid',
+  const state={now:at,allow:true,grant:true,version:approved.mailboxVersion,mailbox:'holder@example.invalid',
     code:'',sent:0,signatures:0,releaseDigest:'',authorityTokenLifetime:30_000,redirect:false,wrongKey:false,
     published:'unknown' as 'unknown'|'valid'|'revoked',checkProfile:true,level:'CVM_WRAPPED'};
   const vault=emailVaultOperator(pins.profile,{
@@ -100,7 +100,7 @@ async function setup(release?:ChallengeRelease) {
     }},
     ISSUER_VAULT:vault,
     DELEGATION:{
-      async workload(access){return {...access,token:'synthetic',expiresAt:at+state.authorityTokenLifetime};},
+      async workload(access){return {...access,token:'synthetic',expiresAt:state.now+state.authorityTokenLifetime};},
       async issuanceEvidence(r,claims) {
         expect(r.issuer).toBe(pins.profile.account);
         expect(claims.issuer_key_id).toBe(pins.profile.keyId);
@@ -140,7 +140,7 @@ async function setup(release?:ChallengeRelease) {
   }
   async function post(op:Action['operation'],input:Record<string,string>={},handle=proof(op,input)) {
     // Recreate the binding on every operation, keeping only the SQL and vault.
-    const binding=emailWorker(env,storage,()=>at,release);
+    const binding=emailWorker(env,storage,()=>state.now,release);
     const res=await binding.fetch(new Request('https://issuers.internal/'+op,{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({proof:handle,...input})}));
     expect(res.headers.get('cache-control')).toBe('no-store');
@@ -214,21 +214,57 @@ it('never echoes a service error or routes to a caller-selected challenge object
   expect(await res.json()).toEqual({state:'unavailable'});
 });
 
+it('recovers an expired reservation in the encrypted ledger under the same mailbox',async()=>{
+  const vc=await load('verifiable-credentials'),envelopes=await load('vault');
+  const release=new ChallengeRelease();
+  const {env,approved,pins,post,state,storage}=await setup(release);
+  const {keyId,provider}=dataKeys(pins.profile.account,at);
+  const config={profile:pins.profile,receipt:pins.receipt,audience:approved.audience,grantDigest:word('f'),keyId};
+  const clock=()=>state.now;
+  env.AUTHORITY.confirmedUntil=async()=>clock()+20_000;
+  const open=()=>createPrivateVault(config,storage,{...vc,...envelopes},provider,{
+    TRUST:env.TRUST,
+    CONFIRMED:{current:ref=>release.current(ref,env.AUTHORITY,clock)},
+    PUBLISHED:{async current(head){return {...head,freshUntilMs:clock()+10_000};}},
+  },clock);
+  const evidence=env.DELEGATION.issuanceEvidence;
+  let abandoned='';
+  env.ISSUER_VAULT=open().vault;
+  env.DELEGATION.issuanceEvidence=async r=>{abandoned=digest(r);throw Error('offline');};
+  const first=(await post('send')).challenge!;
+  expect((await post('confirm',{challenge:first,code:state.code})).state).toBe('pending');
+  expect(abandoned).toBeTruthy();
+  state.now+=300_000;
+  env.ISSUER_VAULT=open().vault;
+  env.DELEGATION.issuanceEvidence=async(r,claims)=>{
+    expect(await open().current(abandoned)).toBeNull();
+    expect(await open().current(digest(r))).toMatchObject({reservationDigest:digest(r),subject:approved.subject});
+    return evidence(r,claims);
+  };
+  const challenge=(await post('send')).challenge!;
+  const retry=await post('confirm',{challenge,code:state.code});
+  expect(retry.state).toBe('recorded');
+  expect(await post('resume',{challenge})).toEqual(retry);
+  expect((await post('receipt',{receiptRef:retry.receiptRef!})).receipt).toBeTruthy();
+  expect((await post('offer',{offerRef:retry.offerRef!})).format).toBe('vc+jwt');
+  expect(await open().source.current()).toMatchObject({sequence:1,count:1});
+});
+
 it('binds one verified challenge to an encrypted reservation, released inventory and signed handoff',async()=>{
   const vc=await load('verifiable-credentials'),envelopes=await load('vault');
   const release=new ChallengeRelease();
   const {env,approved,pins,db,post,state,storage}=await setup(release);
   const {keyId,provider}=dataKeys(pins.profile.account,at);
   const config={profile:pins.profile,receipt:pins.receipt,audience:approved.audience,grantDigest:word('f'),keyId};
-  let published=false,holder=true;
-  env.AUTHORITY.confirmedUntil=async()=>holder?at+20_000:0;
+  let published=false,holder=true,clock=at,confirmations=0;
+  env.AUTHORITY.confirmedUntil=async()=>{confirmations++;return holder?at+20_000:0;};
   const open=()=>createPrivateVault(config,storage,{...vc,...envelopes},provider,{
     TRUST:env.TRUST,
     CONFIRMED:{current:ref=>release.current(ref,env.AUTHORITY,()=>at)},
     PUBLISHED:{async current(head){
       return published?{...head,freshUntilMs:at+10_000}:null;
     }},
-  },()=>at);
+  },()=>clock);
   const port=open();
   env.ISSUER_VAULT=port.vault;
   const evidence=env.DELEGATION.issuanceEvidence;
@@ -242,6 +278,19 @@ it('binds one verified challenge to an encrypted reservation, released inventory
     state.grant=false;
     expect(await open().current(reservation)).toBeNull();
     state.grant=true;
+    const resolve=env.TRUST.resolveProtectedRole;
+    const before=confirmations;
+    let overlapped=false;
+    env.TRUST.resolveProtectedRole=async(...args)=>{
+      const grant=await resolve(...args);
+      overlapped=confirmations>before;
+      clock=at+20_000;
+      return grant;
+    };
+    expect(await open().current(reservation)).toBeNull();
+    expect(overlapped).toBe(true);
+    clock=at;
+    env.TRUST.resolveProtectedRole=resolve;
     expect(await open().current(reservation)).toEqual({reservationDigest:reservation,subject:approved.subject,
       validUntil:approved.validUntil,grantDigest:config.grantDigest,freshUntil:at+20_000});
     approvals++;

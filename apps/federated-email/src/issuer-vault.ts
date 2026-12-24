@@ -2,7 +2,7 @@
 // operation, an active broker reservation, or a status projection, never SQL.
 import {compactVerify} from 'jose';
 import {credentialDigestOf as digest,bitstringStatusEntries} from '@agenticprimitives/verifiable-credentials';
-import {verifyEmailReceipt,type Hex,type TemporarySql,type Observation,type Reservation,type IssuerProfile,
+import {emailAttemptKey,verifyEmailReceipt,type Hex,type TemporarySql,type Observation,type Reservation,type IssuerProfile,
   type ReceiptPin,type Sealed} from '@ap-federation/federated-email';
 import {createCodec,type Envelopes,type Wrapper} from './issuer-envelopes.js';
 import {issuerLedger,ensure,type StatusCore,type Head} from './issuer-ledger.js';
@@ -66,8 +66,9 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     return release;
   }
   async function authorize(key:Hex,r:Reservation){
-    const grant=await standing();
-    const release=await confirmed(key,r);
+    // The authenticated reservation identifies both reads. Neither result
+    // alone authorizes a release. Recheck both deadlines after the slower one.
+    const [grant,release]=await Promise.all([standing(),confirmed(key,r)]);
     ensure(eq(r.grant.path,grant.path));
     const freshUntil=Math.min(release.freshUntil,release.validUntil,grant.freshUntil*1000,r.observedAt+300_000,now()+30_000);
     ensure(now()<freshUntil);
@@ -169,7 +170,10 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
         ensure(hash(d));
         const entry=await ledger.lookup(d);
         ensure(entry);
-        const approval=await authorize(entry.key,entry.reservation);
+        const r=entry.reservation;
+        const mailbox=digest({issuer,type:r.type,operation:r.observation.request});
+        ensure(entry.key===mailbox || entry.key===emailAttemptKey({credentialDigestOf:digest},mailbox,r.operationId));
+        const approval=await authorize(mailbox,r);
         entry.unchanged();
         ensure(approval.reservationDigest===d);
         return approval;

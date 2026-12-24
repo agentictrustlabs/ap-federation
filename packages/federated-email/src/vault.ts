@@ -18,6 +18,13 @@ interface VaultStorage {
 interface AllocationCore extends Pick<IssuerCore,'credentialDigestOf'> {
   allocateStatusListIndex(opts:{ isAllocated:(index:number)=>Promise<boolean>; maxAttempts:number }): Promise<number>;
 }
+
+/** Physical key of a new attempt. The holder's private mailbox key stays
+ * stable across attempts and is still the only public vault API input. */
+export function emailAttemptKey(core:Pick<AllocationCore,'credentialDigestOf'>,mailbox:Hex,challenge:string) {
+  return core.credentialDigestOf({mailbox,challenge});
+}
+
 export function createIssuerVault(store:VaultStorage, issuer:string, tokenList:string, core:AllocationCore):IssuerVault {
   const digest = core.credentialDigestOf;
   if (!/^[a-zA-Z0-9:_-]{1,256}$/.test(tokenList) || tokenList === 'jose') throw Error('invalid_token_list');
@@ -25,6 +32,7 @@ export function createIssuerVault(store:VaultStorage, issuer:string, tokenList:s
   // about a person. The entity is the existing credential.issued record.
   const pending = (key:Hex) => 'credential.handoff:reserved:' + key;
   const complete = (key:Hex) => 'credential.handoff:sealed:' + key;
+  const successor = (key:Hex) => 'credential.handoff:successor:' + key;
   const issued = (key:Hex) => 'credential.issued:' + key;
   const history = (key:Hex) => 'credential.status:' + key;
   const allocation = (list:string,i:number) => 'credential.handoff:allocated:' + list + ':' + i;
@@ -43,13 +51,44 @@ export function createIssuerVault(store:VaultStorage, issuer:string, tokenList:s
         current.issuer !== issuer) throw Error('incomplete_enrollment');
     return {reservation,sealed};
   }
+
+  // A mailbox can outlive an unfinished OTP. Each successor and its slots are
+  // appended in a single transaction. Pre-existing rows have no successor.
+  async function latest(tx:IssuerTransaction,mailbox:Hex) {
+    let key=mailbox;
+    let entry=await load(tx,key);
+    while(entry && entry.reservation.type==='EmailVerified' && !entry.sealed) {
+      const link=await tx.read(successor(key)) as {challenge:string}|null;
+      if(link===null)break;
+      if(typeof link.challenge!=='string'||!link.challenge)throw Error('reservation_conflict');
+      key=emailAttemptKey(core,mailbox,link.challenge);
+      const next=await load(tx,key);
+      if(!next || next.reservation.operationId!==link.challenge || !canFollow(entry,next.reservation))
+        throw Error('reservation_conflict');
+      entry=next;
+    }
+    return {key,entry};
+  }
+  function canFollow(previous:Entry,proposal:Omit<Entry['reservation'],'slots'>) {
+    const old=previous.reservation;
+    return !previous.sealed && old.type==='EmailVerified' && proposal.type===old.type &&
+      old.requestDigest===proposal.requestDigest && old.profileDigest===proposal.profileDigest &&
+      old.operationId!==proposal.operationId && old.observation.operationId===old.operationId &&
+      proposal.observation.operationId===proposal.operationId &&
+      old.observation.verifiedAt===old.observedAt && proposal.observation.verifiedAt===proposal.observedAt &&
+      Number.isSafeInteger(old.observedAt) && Number.isSafeInteger(proposal.observedAt) &&
+      old.observation.expiresAt===old.observedAt+300_000 &&
+      proposal.observedAt>=old.observation.expiresAt;
+  }
   return {
-    read:key => store.transaction(tx=>load(tx,key)),
-    async reserve(key,proposed) {
+    read:key => store.transaction(async tx=>(await latest(tx,key)).entry),
+    async reserve(mailbox,proposed) {
       if (proposed.issuer !== issuer) throw Error('wrong_issuer');
       return store.transaction(async tx=>{
-        const existing = await load(tx,key);
-        if (existing) return existing;
+        const {key:previous,entry}=await latest(tx,mailbox);
+        if (entry && !canFollow(entry,proposed)) return entry;
+        const key=entry ? emailAttemptKey(core,mailbox,proposed.operationId) : mailbox;
+        if(entry)await tx.create(successor(previous),{challenge:proposed.operationId});
         async function select(list:string) {
           const index = await core.allocateStatusListIndex({
             isAllocated:async i => (await tx.read(allocation(list,i))) !== null || await tx.allocated(list,i),
@@ -64,9 +103,9 @@ export function createIssuerVault(store:VaultStorage, issuer:string, tokenList:s
         return {reservation};
       });
     },
-    async enroll(key, reservationDigest, sealed) {
+    async enroll(mailbox, reservationDigest, sealed) {
       return store.transaction(async tx=>{
-        const previous = await load(tx,key);
+        const {key,entry:previous}=await latest(tx,mailbox);
         if (!previous || digest(previous.reservation) !== reservationDigest ||
             sealed.issuance.reservationDigest !== reservationDigest) throw Error('reservation_conflict');
         if (previous.sealed) {
