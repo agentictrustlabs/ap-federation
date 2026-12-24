@@ -23,14 +23,19 @@ const trace=(stage:string,ms?:number,left?:number)=>console.log(JSON.stringify({
 //
 // It decides exactly as the Worker did: the same pins, one final block and
 // the two signed status records, kept until 15 seconds before their signed
-// freshness ends. While a caller has asked in the last ten minutes it asks
-// again every 20 seconds, which starts the read-ahead before the kept
-// decision ends. Idle, it reads nothing and holds nothing current.
-export const keepEvery=20_000,keepFor=600_000;
+// freshness ends. Once a caller's question has matched, the object asks the
+// same question again every 20 seconds, which starts the read-ahead before
+// the kept decision ends. The question is stored, so the object keeps the
+// decision current across restarts and idle hours. A person who arrives
+// after a quiet day therefore waits for no chain read (spec 463 §3.1). The
+// cost is one read of the final block and the status records every 20
+// seconds. The per-block signed trust record replaces this polling.
+export const keepEvery=20_000;
+const question=([type,query]:RoleArgs)=>JSON.stringify([type,{...query,now:0}]);
 export function issuerTrustDecisions(core:Core):new(ctx:DurableObjectState,env:Environment)=>DurableObject<Environment>&Role {
   return class extends DurableObject<Environment> implements Role {
     readonly #recent=new RecentEndorsements();
-    #last?:{args:RoleArgs;at:number};
+    #last?:RoleArgs;
     #decide(...args:RoleArgs) {
       const pins:Pins=JSON.parse(this.env.EMAIL_TRUST_PINS);
       return createIssuerTrust(pins,core,this.env.ROLE_STATUS,{
@@ -42,17 +47,19 @@ export function issuerTrustDecisions(core:Core):new(ctx:DurableObjectState,env:E
       try {
         const out=await this.#decide(...args);
         if(out.decision==='match'){
-          this.#last={args,at:Date.now()};
+          if(!this.#last||question(this.#last)!==question(args))await this.ctx.storage.put('question',args);
+          this.#last=args;
           if(await this.ctx.storage.getAlarm()===null)await this.ctx.storage.setAlarm(Date.now()+keepEvery);
         }
         return out;
       }catch{return undecided;}
     }
     override async alarm() {
-      const last=this.#last;
-      if(!last||Date.now()-last.at>=keepFor)return;
-      const [type,query]=last.args;
-      await this.#decide(type,{...query,now:Math.floor(Date.now()/1000)}).then(()=>trace('kept_current'),()=>trace('keep_failed'));
+      const last=this.#last??=await this.ctx.storage.get<RoleArgs>('question');
+      if(!last)return;
+      const [type,query]=last;
+      // A failed read never ends the schedule.
+      await (async()=>this.#decide(type,{...query,now:Math.floor(Date.now()/1000)}))().then(()=>trace('kept_current'),()=>trace('keep_failed'));
       await this.ctx.storage.setAlarm(Date.now()+keepEvery);
     }
   };

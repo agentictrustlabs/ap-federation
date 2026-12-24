@@ -154,6 +154,11 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
     }
     return structuredClone(await held.reading);
   }
+  // The one holder of the kept view replaces it ahead of its end.
+  async function refreshView(){
+    ensure(options.recent);
+    options.recent.view=await publicationView();
+  }
   async function liveness(){
     // The independent public DID read may restart once on a verified
     // transition. Any refusal, missing proof or second change fails closed.
@@ -188,7 +193,7 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
     }catch{return false;}
   }
   return {
-    liveness,publicationView,samePublicationHead,
+    liveness,publicationView,samePublicationHead,refreshView,
     async resolveFacet(keyId:string,context:{issuerDid:string;issuerAddress:Address;kid:string}){
       try {
         ensure(fields(context,'issuerAddress issuerDid kid')&&context.issuerDid===did&&

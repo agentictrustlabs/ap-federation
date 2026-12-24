@@ -1,4 +1,4 @@
-import {WorkerEntrypoint} from 'cloudflare:workers';
+import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {createFacetReader,type FacetCore,type RecentView} from './facet-reader.js';
 import type {CommonsFinality} from './commons-qbft.js';
 
@@ -7,14 +7,53 @@ interface Env {
   EMAIL_FACETS:string;
   COMMONS_RPC_TOKEN:string;
   COMMONS_QBFT:CommonsFinality;
+  /** One holder for the verified key view. Unbound, each caller's copy of the Worker keeps its own. */
+  VIEWS?:DurableObjectNamespace;
 }
-export function facetWorker(core:FacetCore):new(ctx:ExecutionContext,env:Env)=>WorkerEntrypoint<Env> & ReturnType<typeof createFacetReader> {
+type Reader=ReturnType<typeof createFacetReader>;
+type Resolve=Pick<Reader,'resolveFacet'>;
+const reader=(core:FacetCore,env:Env,recent:RecentView)=>createFacetReader(JSON.parse(env.EMAIL_TRUST_PINS),JSON.parse(env.EMAIL_FACETS),core,
+  {commons:env.COMMONS_QBFT,readToken:env.COMMONS_RPC_TOKEN,recent});
+const unresolved={ok:false as const,reason:'issuer_key_unresolved' as const};
+const trace=(stage:string)=>console.log(JSON.stringify({facets:'email',stage}));
+
+// A Worker reached through a service binding runs beside its caller, so the
+// kept view was one copy per caller and a verifier that asks once per saved
+// credential always read the chain in full. This object is the one copy.
+//
+// It resolves a key exactly as the Worker did. Once a key has resolved it
+// reads the view again every 15 seconds, ahead of the view's own end of
+// freshness (at most 30 seconds), so a verifier waits for no chain read
+// (spec 463 §3.1). The per-block signed trust record replaces this polling.
+export const viewEvery=15_000;
+export function facetViews(core:FacetCore):new(ctx:DurableObjectState,env:Env)=>DurableObject<Env>&Resolve {
+  return class extends DurableObject<Env> implements Resolve {
+    readonly #recent:RecentView={};
+    async resolveFacet(...args:Parameters<Reader['resolveFacet']>) {
+      try{
+        const out=await reader(core,this.env,this.#recent).resolveFacet(...args);
+        if(out.ok&&await this.ctx.storage.getAlarm()===null)await this.ctx.storage.setAlarm(Date.now()+viewEvery);
+        return out;
+      }catch{return unresolved;}
+    }
+    override async alarm() {
+      // A failed read never ends the schedule.
+      await (async()=>reader(core,this.env,this.#recent).refreshView())().then(()=>trace('view_kept'),()=>trace('view_not_kept'));
+      await this.ctx.storage.setAlarm(Date.now()+viewEvery);
+    }
+  };
+}
+
+export function facetWorker(core:FacetCore):new(ctx:ExecutionContext,env:Env)=>WorkerEntrypoint<Env> & Omit<Reader,'refreshView'> {
   const recent:RecentView={};
-  const open=(env:Env)=>createFacetReader(JSON.parse(env.EMAIL_TRUST_PINS),JSON.parse(env.EMAIL_FACETS),core,
-    {commons:env.COMMONS_QBFT,readToken:env.COMMONS_RPC_TOKEN,recent});
+  const open=(env:Env)=>reader(core,env,recent);
   return class extends WorkerEntrypoint<Env> {
     async resolveFacet(...args:Parameters<ReturnType<typeof open>['resolveFacet']>) {
-      try{return await open(this.env).resolveFacet(...args);}
+      try{
+        const held=this.env.VIEWS;
+        if(held)return await (held.get(held.idFromName('email-facets-v1')) as unknown as Resolve).resolveFacet(...args);
+        return await open(this.env).resolveFacet(...args);
+      }
       catch{return {ok:false as const,reason:'issuer_key_unresolved' as const};}
     }
     async liveness(...args:unknown[]){
