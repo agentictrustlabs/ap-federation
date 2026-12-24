@@ -67,7 +67,8 @@ it('never substitutes the latest block for unavailable finality',async()=>{
       tags.push(blockTag);throw Error('Unknown block');
     }}));
   expect(await service.resolveProtectedRole('EmailVerified',query)).toEqual({decision:'indeterminate'});
-  expect(tags).toEqual(['finalized']);
+  // An undecided read is repeated once. It asks for the finalized block again, never the latest.
+  expect(tags).toEqual(['finalized','finalized']);
 });
 
 it.each([false,true])('authenticates the current role at one block with Core (QBFT %s)',async qbft=>{
@@ -88,9 +89,11 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
   let prior:Parameters<GrantStatus['read']>[0]|undefined;
   let mismatched=false;
   let observations=0;
+  // Reads of the verified block from our own gateway. The second is the closing check.
+  let looks=0;
   const commons={async verifiedHead(){
     observations++;
-    return mode==='unproven'||(mode==='moved'&&observations===2)?null:checkpoint;
+    return mode==='unproven'?null:checkpoint;
   }};
   type Selector={blockNumber?:bigint;blockHash?:Hex;requireCanonical?:boolean};
   const checkBlock=(s:Selector)=>{
@@ -101,14 +104,16 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
   const client={
     async getChainId(){return chainId;},
     async getBlockNumber(){
-      return BigInt(checkpoint.height+(mode==='advanced'&&observations===2?1:0));
+      return BigInt(checkpoint.height+(mode==='advanced'?1:mode==='behind'?-1:0));
     },
     async getBlock({blockTag,blockNumber}:{blockTag?:string;blockNumber?:bigint}){
       if(blockNumber===0n)return {hash:mode==='genesis'?word(700):configured.genesis};
       if(qbft) {
         if(blockTag!==undefined||blockNumber!==BigInt(checkpoint.height))mismatched=true;
-        return {number:blockNumber,hash:checkpoint.hash,timestamp:BigInt(checkpoint.timestamp-(mode==='old'?301:0)),
-          stateRoot:(mode==='state'&&observations===2)?word(66):checkpoint.stateRoot};
+        looks++;
+        return {number:blockNumber,hash:mode==='forked'||(mode==='replaced'&&looks>=2)?word(67):checkpoint.hash,
+          timestamp:BigInt(checkpoint.timestamp-(mode==='old'?301:0)),
+          stateRoot:(mode==='state'&&looks>=2)?word(66):checkpoint.stateRoot};
       }
       if(blockTag!=='finalized')checkBlock({blockNumber});
       return {hash:mode==='moved'&&blockNumber===42n?word(82):word(81),number:42n,timestamp:BigInt(at-(mode==='old'?301:4))};
@@ -142,21 +147,24 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
     return {record,signature:mode==='forged'?word(401,65):signature};
   }};
   const service:Services['TRUST']=createIssuerTrust(configured,core,status,{...options(client),commons,
-    now:()=>mode==='late'&&observations>=2?at+20:at});
+    now:()=>mode==='late'&&looks>=2?at+20:at});
   expect(await service.checkIssuanceProfile('EmailVerified',pins,facts)).toEqual({decision:'match'});
   for(const patch of [{evidence:[facts.evidence[0]!,facts.evidence[0]!]},{expiresAt:at+86401},{assurance:'local'}])
     expect(await service.checkIssuanceProfile('EmailVerified',pins,{...facts,...patch})).toEqual({decision:'deny'});
   for(const [condition,decision] of Object.entries({
     active:'match',revoked:'deny',org:'deny',suspended:'deny',invalid:'deny',foreign:'deny',signature:'deny',
-    forged:'indeterminate',stale:'indeterminate',moved:'indeterminate',old:'indeterminate',genesis:'indeterminate',
+    forged:'indeterminate',stale:'indeterminate',old:'indeterminate',genesis:'indeterminate',
     replay:'indeterminate',unavailable:'indeterminate',reinstated:'match',
-    ...(qbft?{advanced:'indeterminate',state:'indeterminate',unproven:'indeterminate',late:'indeterminate'}:{}),
+    // A final QBFT block stays valid after the head moves on. It must stay
+    // canonical, unchanged and fresh, and our gateway must have reached it.
+    ...(qbft?{advanced:'match',behind:'indeterminate',replaced:'indeterminate',forked:'indeterminate',
+      state:'indeterminate',unproven:'indeterminate',late:'indeterminate'}:{moved:'indeterminate'}),
   })) {
-    mode=condition;observations=0;reads={};
+    mode=condition;observations=0;looks=0;reads={};
     const result=await service.resolveProtectedRole('EmailVerified',query);
     expect(result.decision,condition).toBe(decision);
     if(result.decision==='match') {
-      expect(observations).toBe(qbft?2:0);
+      expect([observations,looks]).toEqual(qbft?[1,2]:[0,0]);
       // Each call (including after reinstatement) reads both account types
       // and both anchors once, and verifies four distinct signatures.
       if(qbft)expect(reads).toMatchObject({getAttestation:2,isContentRevoked:2,isValid:2,
@@ -177,34 +185,42 @@ it.each([false,true])('authenticates the current role at one block with Core (QB
       },
     };
     let checks=0;
-    const fast={...commons,async sameLiveHead(point:typeof checkpoint){
-      expect(point).toEqual(checkpoint);
-      observations++;checks++;
-      return true;
-    }};
+    const fast={...commons,async sameLiveHead(){checks++;return true;}};
     const live=createIssuerTrust(configured,core,source,{...options(client),commons:fast,now:()=>t,recent:new RecentEndorsements()});
     const resolve=()=>live.resolveProtectedRole('EmailVerified',{...query,now:t});
     mode='active';observations=0;
     const original=await resolve();
     expect(original).toMatchObject({decision:'match',freshUntil:at+20});
+    // Inside the signed freshness the same two records serve the same final
+    // block. Every chain read and signature check is repeated at that block.
     t=at+1;
     reads={};observations=0;
     expect(await resolve()).toMatchObject({decision:'match',checkedAt:t,freshUntil:at+20});
     expect(reads).toMatchObject({getAttestation:2,isValidSignature:4,isCustodian:2});
-    expect(observations).toBe(2);
-    expect([issued,rechecks,checks]).toEqual([2,1,2]);
+    expect([observations,issued]).toEqual([0,2]);
+    // The head moving on does not disturb a final block.
+    mode='advanced';
+    expect(await resolve()).toMatchObject({decision:'match',checkedAt:t});
+    expect(issued).toBe(2);
     mode='signature';
     expect((await resolve()).decision).not.toBe('match');
-    mode='advanced';observations=0;
-    expect((await resolve()).decision).not.toBe('match');
-    mode='changed';observations=0;
+    expect(issued).toBe(2);
+    // A block our gateway no longer serves at that height ends the reuse.
+    mode='forked';
+    expect((await resolve()).decision).toBe('indeterminate');
+    mode='active';
+    expect((await resolve()).decision).toBe('match');
+    expect(issued).toBe(4);
+    // Too close to the signed deadline, the authority is asked again and its new answer rules.
+    t=at+6;
     const fresh=source.read;
     source.read=async q=>{mode='suspended';return fresh(q);};
     expect((await resolve()).decision).not.toBe('match');
-    expect(issued).toBeGreaterThan(2);
+    expect(issued).toBeGreaterThan(4);
     mode='unavailable';t=at+20;
     source.read=async()=>null;
     expect((await resolve()).decision).toBe('indeterminate');
+    expect([rechecks,checks]).toEqual([0,0]);
   }
   expect(mismatched).toBe(false);
 });
