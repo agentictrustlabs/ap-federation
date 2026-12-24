@@ -207,7 +207,9 @@ export async function finalizedSnapshot(client:Client,p:Pins,query:Pick<GrantQue
 }
 
 export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
-  options:{now?:()=>number;client?:Client;commons?:CommonsFinality;readToken?:string;recent?:RecentEndorsements}={}):Trust {
+  options:{now?:()=>number;client?:Client;commons?:CommonsFinality;readToken?:string;recent?:RecentEndorsements;
+    /** Private fixed stage words and milliseconds for the operator. Never request data. */
+    trace?:(stage:string,ms:number,left?:number)=>void}={}):Trust {
   const p=structuredClone(input);
   const {root,issuer,resources,expected}=issuerSettings(p);
   const now=options.now??clock;
@@ -226,14 +228,21 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
       return {decision:'deny'};
     },
     async resolveProtectedRole(type,inputQuery) {
+      const began=Date.now();
+      let step='query';
+      const trace=(stage:string,left?:number)=>{try{options.trace?.(stage,Date.now()-began,left);}catch{/* diagnostics never change a verdict */}};
       try {
         const q=structuredClone(inputQuery);
         const at=now();
         if(type!=='EmailVerified'|| !Number.isSafeInteger(q.now)||q.now>at || at-q.now>15 ||
-          !equal(q,{...expected,now:q.now})) return {decision:'deny'};
+          !equal(q,{...expected,now:q.now})) {trace('deny_query');return {decision:'deny'};}
         const recent=qbft?options.recent:undefined;
         const scope=digest(p);
-        const snap=await finalizedSnapshot(client,p,q,now,options.commons,recent?.point(scope,q.now,now));
+        const carried=recent?.point(scope,q.now,now);
+        step=carried?'snapshot_carried':'snapshot_head';
+        const snap=await finalizedSnapshot(client,p,q,now,options.commons,carried);
+        trace(step);
+        step='accounts';
         // Core authenticates links in order. Prefetch only the immutable
         // chain reads for the two operator-pinned links, never a status.
         // Core still checks every proof, in order, against those responses.
@@ -252,8 +261,12 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
           core.readAgentType(chain,p.agentProfileResolver,issuer),core.readAgentType(chain,p.agentProfileResolver,root),
           ...(qbft?p.links.map(prepare):[]),
         ] as const);
-        if(!service||!authority||subject.type!=='service'||parent.type!=='org')return {decision:'deny'};
+        if(!service||!authority||subject.type!=='service'||parent.type!=='org'){trace('deny_accounts');return {decision:'deny'};}
+        trace('accounts');
+        step='endorsement';
         const pair=await recent?.current(scope,snap.blockHash,q.now,now,status);
+        trace(pair?'endorsement_reused':'endorsement_new',pair?pair.until-now():undefined);
+        step='core';
         const signed:SignedStatus[]=[];
         const result=await core.resolveProtectedRole(q,p.links,{
           async finalized(id,when) {
@@ -289,14 +302,23 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
               freshUntil:Math.min(record.freshUntil,pair?.until??record.freshUntil)};
           },
         });
-        if(result.decision!=='match')return {decision:result.decision};
-        if(result.checkedAt!==q.now || result.path.length!==2 || result.leafDigest!==digest(p.links[1]!.grant) ||
-          !await snap.recheck() || now()<at || result.freshUntil<=now() || result.freshUntil>snap.freshUntil)
+        if(result.decision!=='match'){trace('core_'+(result.decision==='indeterminate'?'indeterminate':'deny')+'_statuses_'+signed.length);return {decision:result.decision};}
+        trace('core_match');
+        step='recheck';
+        if(result.checkedAt!==q.now || result.path.length!==2 || result.leafDigest!==digest(p.links[1]!.grant)) {
+          trace('indeterminate_result_shape');
           return {decision:'indeterminate'};
+        }
+        if(!await snap.recheck()) {trace('indeterminate_head_moved');return {decision:'indeterminate'};}
+        if(now()<at || result.freshUntil<=now() || result.freshUntil>snap.freshUntil) {
+          trace(result.freshUntil<=now()?'indeterminate_expired':'indeterminate_fresh_bound',result.freshUntil-now());
+          return {decision:'indeterminate'};
+        }
+        trace('match',result.freshUntil-now());
         if(!pair)recent?.remember(scope,result.freshUntil,signed,snap.point);
         return {decision:'match',checkedAt:q.now,freshUntil:result.freshUntil,leafDigest:result.leafDigest,
           path:result.path.map(({role,subject})=>({role,subject}))} satisfies Grant;
-      }catch{return {decision:'indeterminate'};}
+      }catch{trace('threw_at_'+step);return {decision:'indeterminate'};}
     },
   };
 }
