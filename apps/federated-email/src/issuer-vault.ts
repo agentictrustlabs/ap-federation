@@ -66,8 +66,9 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     return release;
   }
   async function authorize(key:Hex,r:Reservation){
-    const grant=await standing();
-    const release=await confirmed(key,r);
+    // The authenticated reservation identifies both reads. Neither result
+    // alone authorizes a release. Recheck both deadlines after the slower one.
+    const [grant,release]=await Promise.all([standing(),confirmed(key,r)]);
     ensure(eq(r.grant.path,grant.path));
     const freshUntil=Math.min(release.freshUntil,release.validUntil,grant.freshUntil*1000,r.observedAt+300_000,now()+30_000);
     ensure(now()<freshUntil);

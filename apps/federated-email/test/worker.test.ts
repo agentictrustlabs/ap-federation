@@ -220,15 +220,15 @@ it('binds one verified challenge to an encrypted reservation, released inventory
   const {env,approved,pins,db,post,state,storage}=await setup(release);
   const {keyId,provider}=dataKeys(pins.profile.account,at);
   const config={profile:pins.profile,receipt:pins.receipt,audience:approved.audience,grantDigest:word('f'),keyId};
-  let published=false,holder=true;
-  env.AUTHORITY.confirmedUntil=async()=>holder?at+20_000:0;
+  let published=false,holder=true,clock=at,confirmations=0;
+  env.AUTHORITY.confirmedUntil=async()=>{confirmations++;return holder?at+20_000:0;};
   const open=()=>createPrivateVault(config,storage,{...vc,...envelopes},provider,{
     TRUST:env.TRUST,
     CONFIRMED:{current:ref=>release.current(ref,env.AUTHORITY,()=>at)},
     PUBLISHED:{async current(head){
       return published?{...head,freshUntilMs:at+10_000}:null;
     }},
-  },()=>at);
+  },()=>clock);
   const port=open();
   env.ISSUER_VAULT=port.vault;
   const evidence=env.DELEGATION.issuanceEvidence;
@@ -242,6 +242,19 @@ it('binds one verified challenge to an encrypted reservation, released inventory
     state.grant=false;
     expect(await open().current(reservation)).toBeNull();
     state.grant=true;
+    const resolve=env.TRUST.resolveProtectedRole;
+    const before=confirmations;
+    let overlapped=false;
+    env.TRUST.resolveProtectedRole=async(...args)=>{
+      const grant=await resolve(...args);
+      overlapped=confirmations>before;
+      clock=at+20_000;
+      return grant;
+    };
+    expect(await open().current(reservation)).toBeNull();
+    expect(overlapped).toBe(true);
+    clock=at;
+    env.TRUST.resolveProtectedRole=resolve;
     expect(await open().current(reservation)).toEqual({reservationDigest:reservation,subject:approved.subject,
       validUntil:approved.validUntil,grantDigest:config.grantDigest,freshUntil:at+20_000});
     approvals++;
