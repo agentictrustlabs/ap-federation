@@ -184,6 +184,29 @@ it('one code links the exact mailbox and delivers a signed email credential afte
   expect((await post('registered',{operationId:word('7')})).state).toBe('refused');
 });
 
+it('confirm delivers the receipt and the credential in its own answer when the release gate passes',async()=>{
+  const {post,state,approved,pins}=await setup();
+  const {challenge}=await post('send');
+  // The gate does not pass: the references stand and nothing is delivered.
+  const held=await post('confirm',{challenge:challenge!,code:state.code}) as Record<string,any>;
+  expect(held.state).toBe('recorded');
+  expect(held.delivered).toBeUndefined();
+  // The lists are live. A resume of the same challenge delivers what that one code produced, signed once.
+  state.published='valid';
+  const result=await post('resume',{challenge:challenge!}) as Record<string,any>;
+  expect(result).toMatchObject({state:'recorded',receiptRef:held.receiptRef,offerRef:held.offerRef});
+  expect(state.signatures).toBe(1);
+  const {request,holder,audience,estate,origin,mailboxVersion}=approved;
+  await verifyEmailReceipt(result.delivered.receipt,pins.receipt,{receiptRef:result.receiptRef,offerRef:result.offerRef,
+    request,holder,audience,estate,origin,challenge:challenge!,mailboxVersion},at);
+  const {payload}=await jwtVerify(result.delivered.credential,pins.profile.publicKeyJwk,{algorithms:['ES256']});
+  expect(payload.holder).toBe(approved.subject);
+  expect((await post('offer',{offerRef:result.offerRef})).credential).toBe(result.delivered.credential);
+  // A revoked credential is never delivered.
+  state.published='revoked';
+  expect((await post('resume',{challenge:challenge!}) as Record<string,any>).delivered).toBeUndefined();
+});
+
 it('mail delivery refuses substituted versions, extra recipients and withdrawn grants without enumeration',async()=>{
   for(const update of [{version:opaque()},{mailbox:'wrong@example.invalid,other@example.invalid'},{grant:false},{allow:false}]) {
     const {post,state}=await setup();
