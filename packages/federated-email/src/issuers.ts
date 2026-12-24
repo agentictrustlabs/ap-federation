@@ -194,7 +194,19 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     const credentialDigest = digest(document);
     await live(session,r);
     trace('seal_sign');
-    const credential = await core.issueVcJwt(document,{
+    // Spec 463 §3.4. The credential and the connection receipt are two
+    // documents fixed by the same reservation and signed under separate
+    // evidence. Neither depends on the other, so they are signed together.
+    const signReceipt = async () => {
+      if (!('mailboxVersion' in request)) return undefined;
+      const expected = binding(request,r);
+      const unsigned = emailReceipt(pin,expected,r.observedAt,Math.min(r.observedAt+300_000,request.validUntil));
+      const signed = await custody.signConnection(unsigned, structuredClone(r));
+      const claims = await verifyEmailReceipt(signed,pin,expected,now());
+      requireFact(claims.iat === seconds(r.observedAt) && claims.exp === seconds(Math.min(r.observedAt+300_000, request.validUntil)));
+      return signed;
+    };
+    const [credential,receipt] = await Promise.all([core.issueVcJwt(document,{
       facet:{subjectAgent:session.issuer, keyId:profile.keyId, suite:'es256-vc-jose',
         publicKeyJwk:profile.publicKeyJwk, credentialTypes:[profile.typeId]},
       async evidence(claims) {
@@ -206,16 +218,8 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
         requireFact(context?.evidenceToken && context.audience);
         return custody.signCredential(profile.account, profile.keyId, message, context);
       }},
-    });
-    let receipt:string|undefined;
-    trace('seal_receipt');
-    if ('mailboxVersion' in request) {
-      const expected = binding(request,r);
-      const unsigned = emailReceipt(pin,expected,r.observedAt,Math.min(r.observedAt+300_000,request.validUntil));
-      receipt = await custody.signConnection(unsigned, structuredClone(r));
-      const claims = await verifyEmailReceipt(receipt,pin,expected,now());
-      requireFact(claims.iat === seconds(r.observedAt) && claims.exp === seconds(Math.min(r.observedAt+300_000, request.validUntil)));
-    }
+    }),signReceipt()]);
+    trace('seal_signed');
     const issuance = {type:'ap.issuance.v1', digest:credentialDigest, issuerKeyId:profile.keyId,
       credentialType:profile.typeId, issuedTo:account(request.subject).account, subject:request.subject,
       issuedAt:document.validFrom, ...profile.pins, observationDigest:r.evidenceDigest,
@@ -246,7 +250,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     requireFact(r.operationId === operationId && r.evidenceDigest === evidenceDigest);
     const completed = entry.sealed ? entry : await seal(session,r);
     requireFact(digest(matches(session,completed)) === digest(r) && completed.sealed?.digest === digest(await documentFor(session,r)));
-    return r;
+    return {r, sealed:completed.sealed};
   }
 
   function mailbox() {
@@ -265,8 +269,19 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
         return cfg.sendCode(version,code,structuredClone(session.request));
       },
       async recordOnce(value:Readonly<Observation>) {
-        const r = await record(session,{...value},value.verifiedAt,value.operationId);
-        return {receiptRef:r.receiptRef!, offerRef:r.offerRef};
+        const {r,sealed} = await record(session,{...value},value.verifiedAt,value.operationId);
+        const refs = {receiptRef:r.receiptRef!, offerRef:r.offerRef};
+        // Spec 463 §3.3. Confirm delivers to the holder whose proof this request
+        // redeemed. The same gate as a later offer read applies: the issuer's
+        // ledger and the live lists say valid, and the receipt verifies. When
+        // the gate does not pass the references stand and nothing is delivered.
+        try {
+          requireFact(sealed?.receipt && 'mailboxVersion' in session.request &&
+            await session.vault.status(sealed.digest) === 'valid');
+          await verifyEmailReceipt(sealed.receipt,pin,binding(session.request,r),now());
+          await live(session,r);
+          return {...refs, delivered:{receipt:sealed.receipt, credential:sealed.credential}};
+        } catch { trace('not_delivered'); return refs; }
       },
     });
   }
@@ -291,7 +306,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
         requireFact(hash(operationId));
         const session = await authorize(proof,naming,'registered',operationId);
         const { observation, verification } = await ownership(session.request as NameRequest);
-        const r = await record(session,observation,now(),operationId,verification);
+        const {r} = await record(session,observation,now(),operationId,verification);
         return {state:'recorded',offerRef:r.offerRef} as const;
       } catch (e) { return e instanceof Refusal ? {state:'refused'} as const : {state:'pending'} as const; }
     },

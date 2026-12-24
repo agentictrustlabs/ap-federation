@@ -33,6 +33,12 @@ export interface Observation {
 export interface Handoff {
   receiptRef: string;
   offerRef: string;
+  /**
+   * Spec 463 §3.3. The signed receipt and credential this challenge produced,
+   * for the holder whose proof was just redeemed. Present only when the
+   * issuer's own release gate passed. The holder verifies both independently.
+   */
+  delivered?: {receipt: string; credential: string};
 }
 export interface ServicePorts<Proof> {
   issuer: string;
@@ -110,7 +116,11 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
         }));
         if (!opaque(result.receiptRef) || !opaque(result.offerRef)) return {state:'pending'} as const;
         trace('recorded');
-        return {state:'recorded',receiptRef:result.receiptRef,offerRef:result.offerRef} as const;
+        const made = result.delivered;
+        const jwt = (value:unknown):value is string => typeof value === 'string' && value.length <= 48_000 && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(value);
+        const delivered = made && jwt(made.receipt) && jwt(made.credential) ? {receipt:made.receipt, credential:made.credential} : undefined;
+        if (delivered) trace('delivered');
+        return {state:'recorded',receiptRef:result.receiptRef,offerRef:result.offerRef,...(delivered ? {delivered} : {})} as const;
       } catch (e) { trace('record_failed_'+word(e)); return {state:'pending'} as const; }
     } catch (e) { trace('authorize_failed_'+word(e)); return {state:'refused'} as const; }
   }
