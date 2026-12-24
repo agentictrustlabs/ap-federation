@@ -48,6 +48,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
   const pin = structuredClone(cfg.emailReceipt);
   const digest = core.credentialDigestOf;
   const now = cfg.now ?? Date.now;
+  const trace = (stage:string) => { try { cfg.trace?.(stage); } catch { /* diagnostics never change an outcome */ } };
   const addresses = { [email]:account(profiles[email].account).account, [naming]:profiles[naming] && account(profiles[naming].account).account };
   requireFact(addresses[email] !== addresses[naming] && profiles[email].did === pin.did &&
     pin.kid !== pin.did + '#' + profiles[email].keyId && !('d' in pin.publicKeyJwk) &&
@@ -73,6 +74,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     if (op === 'confirm' || op === 'resume') action.challenge = reference;
     else if (reference !== undefined) action.reference = reference;
     const request = structuredClone(await cfg.authorize(proof, {...action}));
+    trace(request ? 'proof_redeemed' : 'proof_refused');
     requireFact(request && Number.isSafeInteger(now()) && now() >= 0 && Number.isSafeInteger(request.validUntil) && request.validUntil > now() &&
       opaque.test(request.request) && opaque.test(request.holder) && /^[a-z][a-z0-9-]{1,62}$/.test(request.estate) &&
       /^0x[0-9a-f]{40}$/.test(request.audience) && !/^0x0+$/.test(request.audience) &&
@@ -92,6 +94,9 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
         core.resolveProtectedRole(type, issuerQuery(type,profile,request!.audience,at)),
         cfg.current(structuredClone(request!), {...action}, structuredClone(profile)),
       ]);
+      trace('standing_grant_'+(grant.decision === 'match' ? 'match' : grant.decision === 'indeterminate' ? 'indeterminate' : 'deny')+
+        '_holder_'+(current === true ? 'current' : 'refused')+
+        (grant.decision === 'match' && !(seconds(now()) < grant.freshUntil) ? '_stale' : ''));
       if (grant.decision === 'indeterminate') throw Error('standing_unavailable');
       requireFact(grant.decision === 'match' && hash(grant.leafDigest) && grant.checkedAt === at &&
         Number.isSafeInteger(grant.freshUntil) && grant.path.length >= 2 &&
@@ -176,9 +181,11 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
   async function seal(session:Session, r:Reservation) {
     const { profile, request, type } = session;
     requireFact(now() - r.observedAt < 300_000);
+    trace('seal_profile');
     const document = await documentFor(session,r);
     const credentialDigest = digest(document);
     await live(session,r);
+    trace('seal_sign');
     const credential = await core.issueVcJwt(document,{
       facet:{subjectAgent:session.issuer, keyId:profile.keyId, suite:'es256-vc-jose',
         publicKeyJwk:profile.publicKeyJwk, credentialTypes:[profile.typeId]},
@@ -193,6 +200,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       }},
     });
     let receipt:string|undefined;
+    trace('seal_receipt');
     if ('mailboxVersion' in request) {
       const expected = binding(request,r);
       const unsigned = emailReceipt(pin,expected,r.observedAt,Math.min(r.observedAt+300_000,request.validUntil));
@@ -209,6 +217,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       slots:[{list:'jose',index:r.slots.bitstring},{list:profile.tokenList,index:r.slots.token}]});
     await live(session,r);
     requireFact(now() - r.observedAt < 300_000);
+    trace('seal_enroll');
     return session.vault.enroll(session.key,digest(r),{credential,digest:credentialDigest,issuance,history,...(receipt ? {receipt} : {})});
   }
 
@@ -218,11 +227,13 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     const evidenceDigest = digest(observation);
     // Route opaque offer handles to the correct issuer before any private read.
     const offerRef = (type === email ? 'e' : 'a') + crypto.randomUUID().slice(1);
+    trace('reserve');
     const entry = await session.vault.reserve(key,{
       type, issuer:profile.account, requestDigest, operationId, grant, observedAt, offerRef,
       ...(type === email ? {receiptRef:crypto.randomUUID()} : {}),
       profileDigest:digest(profile), evidenceDigest, observation:verification ? {...observation,verification} : observation,
     });
+    trace(entry.reservation.operationId === operationId ? (entry.sealed ? 'reserved_sealed' : 'reserved') : 'reserved_earlier_attempt');
     const r = matches(session,entry);
     requireFact(r.operationId === operationId && r.evidenceDigest === evidenceDigest);
     const completed = entry.sealed ? entry : await seal(session,r);
@@ -235,7 +246,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     // authorized subject between consuming a challenge and recording the fact.
     let session:Session;
     return federationEmail<Proof>({
-      now, challenges, issuer:addresses[email],
+      now, challenges, issuer:addresses[email], trace,
       async authorize(proof,action) {
         session = await authorize(proof,email,action.operation,action.challenge);
         return session.request as EmailRequest;
