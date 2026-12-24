@@ -90,6 +90,59 @@ describe('federated issuance and private delivery',()=>{
     expect((await f.service.confirm('confirm',challenge,f.state.code)).state).toBe('refused');
     expect([...f.mail.rows.keys()].filter(k=>k.startsWith('credential.issued:'))).toHaveLength(1);
   });
+  it('keeps allocated slots through multiple expired attempts and never supersedes a sealed handoff',async()=>{
+    const f=await setup();
+    const confirm=async()=>{
+      const {challenge}=await f.service.send('send');
+      return f.make().confirm('confirm',challenge,f.state.code);
+    };
+    f.state.receiptFail=true;
+    expect((await confirm()).state).toBe('pending');
+    const first=structuredClone(f.mail.rows);
+    f.state.time+=300_000;
+    expect((await confirm()).state).toBe('pending');
+    f.state.time+=300_000;
+    f.state.receiptFail=false;
+    const done=await confirm();
+    if(done.state!=='recorded')throw Error('no sealed credential');
+    expect(f.controls.slots).toBe(6);
+    for(const [k,v] of first)expect(f.mail.rows.get(k)).toEqual(v);
+    const credential=await f.make().offer('offer',done.offerRef);
+    const sealed=structuredClone(f.mail.rows);
+    f.state.time+=900_000;
+    expect((await confirm()).state).not.toBe('recorded');
+    expect(f.mail.rows).toEqual(sealed);
+    expect(await f.make().offer('offer',done.offerRef)).toEqual(credential);
+    f.mail.state.status='revoked';
+    await expect(f.make().offer('offer',done.offerRef)).rejects.toThrow();
+  });
+  it('rejects a different subject and rolls back a torn successor without consuming new slots',async()=>{
+    const f=await setup();
+    const confirm=async()=>{
+      const {challenge}=await f.service.send('send');
+      const result=await f.service.confirm('confirm',challenge,f.state.code);
+      expect(result.state).not.toBe('recorded');
+      return challenge;
+    };
+    f.state.receiptFail=true;
+    const first=await confirm();
+    const rows=structuredClone(f.mail.rows);
+    f.state.receiptFail=false;
+    f.state.time+=300_000;
+    const subject=f.request.subject;
+    f.request.subject='eip155:44:'+hex('6',40);
+    await confirm();
+    expect(f.mail.rows).toEqual(rows);
+    f.request.subject=subject;
+    f.state.time+=300_000;
+    f.mail.state.failOn='credential.handoff:reserved:';
+    const next=await confirm();
+    expect(f.mail.rows).toEqual(rows);
+    f.mail.state.failOn='';
+    expect((await f.make().resume('resume',first)).state).toBe('refused');
+    expect((await f.make().resume('resume',next)).state).toBe('recorded');
+    expect([...f.mail.rows.keys()].filter(k=>k.startsWith('credential.handoff:allocated:'))).toHaveLength(4);
+  });
   it('refuses inactive service wires and withdrawn issuer grants before sending',async()=>{
     const f=await setup();
     f.state.active=false;

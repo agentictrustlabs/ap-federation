@@ -132,4 +132,4 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
 export { verifyEmailReceipt, type ReceiptPin, type ReceiptBinding, type EmailReceipt } from './receipt.js';
 export * from './issuers.js';
 export { createIssuerBinding, createEmailIssuerBinding, createConnectReceiptBinding } from './binding.js';
-export { createIssuerVault, type IssuerTransaction } from './vault.js';
+export { createIssuerVault, emailAttemptKey, type IssuerTransaction } from './vault.js';
