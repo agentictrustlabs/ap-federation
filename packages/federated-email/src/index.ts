@@ -46,6 +46,8 @@ export interface ServicePorts<Proof> {
    * issuer wire and current consent. Store the observation and schedule both outputs atomically. */
   recordOnce(observation: Readonly<Observation>): Promise<Handoff>;
   now?: () => number;
+  /** Private, low-cardinality stage names for the operator. Never a code, address, proof or reference. */
+  trace?(stage: string): void;
 }
 
 const purpose = 'email.connect' as const;
@@ -76,6 +78,8 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
   if (!/^0x[0-9a-f]{40}$/.test(ports.issuer)) throw new Error('A federation issuer account is required');
   const now = ports.now ?? Date.now;
   const issuer = ports.issuer;
+  const trace = (stage: string) => { try { ports.trace?.(stage); } catch { /* diagnostics never change an outcome */ } };
+  const word = (e: unknown) => e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? e.message : 'error';
   async function authenticated(proof: Proof, operation: Operation, challenge?: string) {
     const resolved = await ports.authorize(proof, {operation, challenge, issuer, purpose});
     if (!resolved) return null;
@@ -88,15 +92,16 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
     if (!opaque(challenge)) return {state:'refused'} as const;
     try {
       const bound = await authenticated(proof,operation,challenge);
-      if (!bound) return {state:'refused'} as const;
+      if (!bound) { trace('authorize_null'); return {state:'refused'} as const; }
       const {c,binding} = bound;
       // Invalid encodings count as a guess. Values never enter the persistent vault.
       const guess = operation === 'confirm' ? await digest([binding,challenge,
         typeof code === 'string' && /^[0-9]{8}$/.test(code) ? code : 'invalid']) : undefined;
       const at = now();
-      if (!validConnection(c,at)) return {state:'refused'} as const;
+      if (!validConnection(c,at)) { trace('connection_expired'); return {state:'refused'} as const; }
       const observation = ports.challenges.consume(c.request,binding,challenge,at,guess);
-      if (observation === null) return {state:'refused'} as const;
+      if (observation === null) { trace('consume_'+ports.challenges.refusal); return {state:'refused'} as const; }
+      trace('code_accepted');
       try {
         const result = await ports.recordOnce(Object.freeze({
           operationId:challenge, purpose, issuer, request:c.request, holder:c.holder, estate:c.estate,
@@ -104,9 +109,10 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
           verifiedAt:observation, expiresAt:Math.min(observation+ttl,c.validUntil),
         }));
         if (!opaque(result.receiptRef) || !opaque(result.offerRef)) return {state:'pending'} as const;
+        trace('recorded');
         return {state:'recorded',receiptRef:result.receiptRef,offerRef:result.offerRef} as const;
-      } catch { return {state:'pending'} as const; }
-    } catch { return {state:'refused'} as const; }
+      } catch (e) { trace('record_failed_'+word(e)); return {state:'pending'} as const; }
+    } catch (e) { trace('authorize_failed_'+word(e)); return {state:'refused'} as const; }
   }
   return {
     async send(proof: Proof) {
@@ -114,14 +120,19 @@ export function federationEmail<Proof>(ports: ServicePorts<Proof>) {
       const response = {state:'accepted' as const,challenge};
       try {
         const bound = await authenticated(proof,'send');
-        if (!bound) return response;
+        if (!bound) { trace('authorize_null'); return response; }
         const {c,binding} = bound;
         const code = verificationCode();
         const check = await digest([binding,challenge,code]);
         const at = now();
-        if (!validConnection(c,at) || !ports.challenges.start(c,challenge,binding,check,at,Math.min(c.validUntil,at+ttl))) return response;
+        if (!validConnection(c,at)) { trace('connection_expired'); return response; }
+        if (!ports.challenges.start(c,challenge,binding,check,at,Math.min(c.validUntil,at+ttl))) {
+          trace('start_'+ports.challenges.refusal);
+          return response;
+        }
         await ports.sendCode(c.mailboxVersion,code);
-      } catch { /* uniform public result, including provider errors */ }
+        trace('sent');
+      } catch (e) { trace('send_failed_'+word(e)); /* uniform public result, including provider errors */ }
       return response;
     },
     confirm: (proof: Proof, challenge: string, code: string) => finish(proof,challenge,'confirm',code),

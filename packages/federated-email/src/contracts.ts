@@ -167,6 +167,8 @@ export interface IssuerVault {
 
 export interface IssuerConfig<Proof> {
   now?: () => number;
+  /** Private, low-cardinality stage names for the operator. Never a code, address, proof or reference. */
+  trace?(stage:string): void;
   challenges: MailboxChallenges;
   core: IssuerCore;
   emailReceipt: ReceiptPin;

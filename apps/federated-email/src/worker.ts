@@ -105,18 +105,26 @@ export function emailWorker(env:Services, storage:TemporarySql, now:()=>number=D
     let holder:{action:Action;request:EmailRequest}|undefined;
     let clear:(()=>void)|undefined;
     const store=env.ISSUER_VAULT;
+    // Stage names and elapsed time for the operator's live tail. No request data.
+    const began=now();
+    const trace=(stage:string)=>console.log(JSON.stringify({issuer:'email',stage,ms:now()-began}));
     const vault:IssuerVault={
-      read:key=>store.read(key),enroll:(...args)=>store.enroll(...args),status:key=>store.status(key),
+      read:key=>store.read(key),status:key=>store.status(key),
+      async enroll(...args){
+        try{return await store.enroll(...args);}catch(e){trace('vault_enroll_refused');throw e;}
+      },
       async reserve(key,r) {
         // The issuer reaches this call only after MailboxChallenges.consume
         // committed the verified OTP, including the authorized resume path.
         ensure(holder&&!clear);
-        clear=release?.enter(r,{...holder,proof:redeemed,profile},continuation?.run);
-        return store.reserve(key,r);
+        try{clear=release?.enter(r,{...holder,proof:redeemed,profile},continuation?.run);}
+        catch(e){trace('release_enter_refused');throw e;}
+        try{return await store.reserve(key,r);}
+        catch(e){trace('vault_reserve_refused');throw e;}
       },
     };
     const api=createEmailIssuerBinding<string>({
-      now,challenges,profiles:{EmailVerified:profile},emailReceipt:receipt,
+      now,trace,challenges,profiles:{EmailVerified:profile},emailReceipt:receipt,
       custody:custodyFor(env,pins,now),vaults:{EmailVerified:vault},
       core:{
         credentialDigestOf, issueVcJwt, parseIssuerDidWeb, bitstringStatusEntries,
