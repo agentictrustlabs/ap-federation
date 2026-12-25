@@ -5,8 +5,9 @@
 // never evidence. `settled` hands it to the reader, which checks the chain.
 import {jwtVerify} from 'jose';
 import {credentialDigestOf as digest} from '@agenticprimitives/verifiable-credentials';
-import {nameEnrolment,type Hex,type IssuerProfile,type NameRequest,type Registration,type TemporarySql} from '@ap-federation/federated-email';
+import {nameEnrolment,type Hex,type IssuerProfile,type MemberRequest,type NameRequest,type Registration,type TemporarySql} from '@ap-federation/federated-email';
 import {validatePins,type AuthorityPins} from './authority.js';
+import {memberRequestDigest,verifyMemberHolder,type MemberAction,type MemberAttestation,type MemberHolderRequest} from './member-authority.js';
 
 export type NameOperation='enrol'|'registered'|'offer';
 export interface NameAction { operation:NameOperation; purpose:'name.register'; issuer:string; reference:string }
@@ -23,8 +24,11 @@ export interface NameHolderRequest {
 /** The estate resolves the session, consent and current custody of the
  * subject independently, for this exact proof. No mailbox is involved. */
 export interface NameHolderRelease {
-  inspect(proof:NameHolderRequest):Promise<{proofDigest:string;validUntil:number}|null>;
+  inspect(proof:NameHolderRequest|MemberHolderRequest):Promise<{proofDigest:string;validUntil:number}|null>;
 }
+/** Spec 465 §4. Present, this authority also verifies member proofs for the
+ * naming issuer's second type. Its profile has its own digest. */
+export interface MemberApproval { profileDigest:string }
 function ensure(ok:unknown):asserts ok {if(!ok) throw Error('holder_unavailable');}
 const exact=(x:object,fields:string)=>x && Object.keys(x).sort().join(' ')===fields;
 const hash=(s:unknown):s is Hex=>typeof s==='string' && /^0x(?!0{64}$)[a-f0-9]{64}$/.test(s);
@@ -77,13 +81,22 @@ export async function verifyNameHolder(proof:string,pins:AuthorityPins,action:Na
 const pack=(r:Registration)=>JSON.stringify(r,(_,v)=>typeof v==='bigint'?{$n:v.toString()}:v);
 const unpack=(s:string)=>JSON.parse(s,(_,v)=>v&&typeof v==='object'&&typeof v.$n==='string'&&Object.keys(v).length===1?BigInt(v.$n):v) as Registration;
 
-export function createNameAuthority(pins:AuthorityPins,release:NameHolderRelease,db:TemporarySql,now=Date.now) {
+export function createNameAuthority(pins:AuthorityPins,release:NameHolderRelease,db:TemporarySql,now=Date.now,member?:MemberApproval) {
   validatePins(pins);
+  if(member!==undefined) ensure(exact(member,'profileDigest')&&hash(member.profileDigest)&&member.profileDigest!==pins.profileDigest);
   db.sql.exec('CREATE TABLE IF NOT EXISTS name_proof (nonce TEXT PRIMARY KEY, binding TEXT NOT NULL, expires INTEGER NOT NULL)');
   db.sql.exec('CREATE INDEX IF NOT EXISTS name_proof_expiry ON name_proof(expires)');
   db.sql.exec('CREATE TABLE IF NOT EXISTS name_enrolment (operation TEXT PRIMARY KEY, subject TEXT NOT NULL, quote TEXT NOT NULL, registration TEXT NOT NULL, at INTEGER NOT NULL)');
-  async function check(token:string,action:NameAction,stage:'redeem'|'current',expected?:NameRequest) {
-    const proof=await verifyNameHolder(token,pins,action,now());
+  // What this authority itself verified for a member proof: the subject and
+  // the private request a reservation's digest commits to. The issuer vault
+  // reads it directly and never takes the issuing Worker's word for it.
+  db.sql.exec('CREATE TABLE IF NOT EXISTS member_proof (nonce TEXT PRIMARY KEY, request TEXT NOT NULL, operation TEXT NOT NULL, record TEXT NOT NULL, expires INTEGER NOT NULL)');
+  db.sql.exec('CREATE INDEX IF NOT EXISTS member_proof_request ON member_proof(request,operation)');
+  async function check(token:string,action:NameAction|MemberAction,stage:'redeem'|'current',expected?:NameRequest|MemberRequest) {
+    // One purpose, one verifier. Any other purpose fails the name verifier.
+    const membership=action.purpose==='estate.member';
+    if(membership) ensure(member);
+    const proof=membership?await verifyMemberHolder(token,pins,action,now()):await verifyNameHolder(token,pins,action as NameAction,now());
     const proofDigest=digest(proof);
     const live=await release.inspect(structuredClone(proof));
     ensure(live&&live.proofDigest===proofDigest&&time(live.validUntil)&&live.validUntil>now());
@@ -99,6 +112,14 @@ export function createNameAuthority(pins:AuthorityPins,release:NameHolderRelease
       if(stage==='redeem'){
         ensure(rows.length===0);
         db.sql.exec('INSERT INTO name_proof VALUES (?,?,?)',nonce,binding,proof.expiresAt);
+        db.sql.exec('DELETE FROM member_proof WHERE expires<=?',at);
+        if(membership&&proof.action.operation==='member'){
+          const b=request as MemberRequest;
+          const record:Omit<MemberAttestation,'freshUntil'>={subject:b.subject,validUntil:b.validUntil,
+            binding:{request:b.request,holder:b.holder,estate:b.estate,origin:b.origin,audience:b.audience}};
+          db.sql.exec('INSERT INTO member_proof VALUES (?,?,?,?,?)',nonce,memberRequestDigest(b),b.operationId,
+            JSON.stringify(record),Math.min(proof.expiresAt,live.validUntil));
+        }
       } else ensure(rows.length===1&&rows[0]?.binding===binding);
     });
     return {request,until:Math.min(proof.expiresAt,live.validUntil)};
@@ -115,7 +136,7 @@ export function createNameAuthority(pins:AuthorityPins,release:NameHolderRelease
           [registration.epoch,registration.blockNumber,act.originBlockNumber].every(n=>typeof n==='bigint'&&n>=0n&&n<=BigInt(Number.MAX_SAFE_INTEGER))&&
           [registration.chainId,registration.logIndex,act.originChainId,act.paidLogIndex].every(n=>Number.isSafeInteger(n)&&n>=0));
         const ids=nameEnrolment(digest,registration);
-        const {request}=await check(token,{operation:'enrol',purpose:'name.register',issuer,reference:ids.operationId},'redeem');
+        const request=(await check(token,{operation:'enrol',purpose:'name.register',issuer,reference:ids.operationId},'redeem')).request as NameRequest;
         ensure(request.operationId===ids.operationId&&request.quoteDigest===ids.quoteDigest&&request.name===registration.name&&
           request.subject==='eip155:'+act.originChainId+':'+registration.owner);
         db.transactionSync(()=>{
@@ -132,18 +153,39 @@ export function createNameAuthority(pins:AuthorityPins,release:NameHolderRelease
       if(rows.length!==1||!row) return null;
       return {operationId,quoteDigest:row.quote as Hex,subject:row.subject as string,registration:unpack(row.registration as string)};
     },
-    async redeem(token:string,action:NameAction) {
+    async redeem(token:string,action:NameAction|MemberAction) {
       try{return (await check(token,action,'redeem')).request;}catch{return null;}
     },
     /** The time until which the estate stands behind this redeemed proof, or 0. */
-    async confirmedUntil(request:NameRequest,action:NameAction,profile:IssuerProfile,token:string) {
+    async confirmedUntil(request:NameRequest|MemberRequest,action:NameAction|MemberAction,profile:IssuerProfile,token:string) {
       try {
-        ensure(profile.account===pins.issuer&&digest(profile)===pins.profileDigest);
+        // Each type has its own profile and its digest is pinned here.
+        const wanted=action.purpose==='estate.member'?member?.profileDigest:pins.profileDigest;
+        ensure(wanted&&profile.account===pins.issuer&&digest(profile)===wanted);
         return (await check(token,action,'current',request)).until;
       }catch{return 0;}
     },
-    async current(request:NameRequest,action:NameAction,profile:IssuerProfile,token:string) {
+    async current(request:NameRequest|MemberRequest,action:NameAction|MemberAction,profile:IssuerProfile,token:string) {
       return await this.confirmedUntil(request,action,profile,token)>now();
+    },
+    /** Spec 465 §4. The record of a member proof this authority verified and
+     * redeemed for `member`, while that proof is live. The newest one answers.
+     * It names the subject and the request; it is never a proof and grants nothing. */
+    async attested(ref:{requestDigest:string;operationId:string}):Promise<MemberAttestation|null> {
+      try {
+        ensure(member&&exact(ref,'operationId requestDigest')&&hash(ref.requestDigest)&&hash(ref.operationId));
+        const at=now();
+        const rows=db.sql.exec('SELECT record,expires FROM member_proof WHERE request=? AND operation=? AND expires>? ORDER BY expires DESC LIMIT 1',
+          ref.requestDigest,ref.operationId,at).toArray();
+        const row=rows[0];
+        if(!row) return null;
+        const record=JSON.parse(row.record as string) as Omit<MemberAttestation,'freshUntil'>;
+        const freshUntil=Number(row.expires);
+        ensure(time(freshUntil)&&at<freshUntil&&time(record.validUntil)&&record.validUntil>at&&
+          record.binding.request===ref.operationId&&
+          memberRequestDigest({subject:record.subject,...record.binding,operationId:ref.operationId as Hex})===ref.requestDigest);
+        return {...record,freshUntil};
+      }catch{return null;}
     },
   };
 }
