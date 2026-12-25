@@ -1,0 +1,40 @@
+# Naming station (spec 464): the issuer's private records. NAME_VAULT (secret) selects the naming pins and the object "name-issuer-v1". It reads the registration from both chains itself before it reserves or releases.
+name = "ap-federation-names-vault"
+main = "../../vault/dist/worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+[build]
+command = "node ../../vault/bundle.mjs"
+[env.split]
+name = "ap-federation-names-vault-split"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.split.durable_objects.bindings]]
+name = "RECORDS"
+class_name = "IssuerRecords"
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["IssuerRecords"]
+[[env.split.services]]
+binding = "TRUST"
+service = "ap-federation-names-trust-split"
+[[env.split.services]]
+binding = "VAULT_KEYS"
+service = "ap-federation-names-vault-keys-split"
+[[env.split.services]]
+binding = "CONFIRMED"
+service = "ap-federation-names-split"
+entrypoint = "VerifiedRegistration"
+[[env.split.services]]
+binding = "REGISTRATIONS"
+service = "ap-federation-names-registrations-split"
+[[env.split.services]]
+binding = "PUBLISHED"
+service = "ap-federation-names-publication-split"
+[[env.split.services]]
+binding = "AKCS"
+service = "ap-federation-names-custody-split"
