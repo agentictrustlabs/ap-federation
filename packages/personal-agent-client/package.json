@@ -11,9 +11,9 @@
   },
   "dependencies": {
     "@agenticprimitives/admission": "0.0.0-alpha.27",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.53",
-    "@agenticprimitives/intent-engagement": "0.0.0-alpha.32",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.53"
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.54",
+    "@agenticprimitives/intent-engagement": "0.0.0-alpha.33",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.54"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

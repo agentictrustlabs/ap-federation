@@ -1,6 +1,6 @@
 ap-federation | Dependency licenses
 
-Dependency lock SHA-256 dd1cf2cd1c77fb540004cafbfba19717966366ff56a5d61358d69b29a0438bd9
+Dependency lock SHA-256 442612afa366e6382ef1f736706094b3692c862bd091f5ea7431868b8c6f8ef7
 
 This appendix includes notices from installed production dependencies. Some components are server-only or optional.
 
@@ -70,31 +70,31 @@ SOFTWARE.
 
 ======================================================================
 
-@agenticprimitives/a2a@0.0.0-alpha.55
+@agenticprimitives/a2a@0.0.0-alpha.56
 @agenticprimitives/admission@0.0.0-alpha.27
-@agenticprimitives/agent-account@1.0.0-alpha.53
-@agenticprimitives/agent-profile@1.0.0-alpha.53
-@agenticprimitives/agreements@0.0.0-alpha.50
-@agenticprimitives/attestations@0.0.0-alpha.49
-@agenticprimitives/audit@1.0.0-alpha.53
-@agenticprimitives/capability-claims@0.0.0-alpha.53
+@agenticprimitives/agent-account@1.0.0-alpha.54
+@agenticprimitives/agent-profile@1.0.0-alpha.54
+@agenticprimitives/agreements@0.0.0-alpha.51
+@agenticprimitives/attestations@0.0.0-alpha.50
+@agenticprimitives/audit@1.0.0-alpha.54
+@agenticprimitives/capability-claims@0.0.0-alpha.54
 @agenticprimitives/chain-state-viem@0.0.0-alpha.11
 @agenticprimitives/chain-state@0.0.0-alpha.7
-@agenticprimitives/connect-auth@1.0.0-alpha.53
+@agenticprimitives/connect-auth@1.0.0-alpha.54
 @agenticprimitives/content-primitives@1.0.0-alpha.47
-@agenticprimitives/delegation@1.0.0-alpha.53
-@agenticprimitives/estate-projection@0.0.0-alpha.28
-@agenticprimitives/fulfillment@0.0.0-alpha.50
-@agenticprimitives/intent-engagement@0.0.0-alpha.32
-@agenticprimitives/issuer-trust@0.0.0-alpha.2
-@agenticprimitives/key-custody@1.0.0-alpha.53
-@agenticprimitives/ontology@1.0.0-alpha.53
+@agenticprimitives/delegation@1.0.0-alpha.54
+@agenticprimitives/estate-projection@0.0.0-alpha.29
+@agenticprimitives/fulfillment@0.0.0-alpha.51
+@agenticprimitives/intent-engagement@0.0.0-alpha.33
+@agenticprimitives/issuer-trust@0.0.0-alpha.3
+@agenticprimitives/key-custody@1.0.0-alpha.54
+@agenticprimitives/ontology@1.0.0-alpha.54
 @agenticprimitives/privacy-credentials@0.0.0-alpha.27
 @agenticprimitives/registry-kit@0.0.0-alpha.34
-@agenticprimitives/situations@0.0.0-alpha.37
-@agenticprimitives/types@1.0.0-alpha.53
+@agenticprimitives/situations@0.0.0-alpha.38
+@agenticprimitives/types@1.0.0-alpha.54
 @agenticprimitives/vault@0.0.0-alpha.7
-@agenticprimitives/verifiable-credentials@0.0.0-alpha.50
+@agenticprimitives/verifiable-credentials@0.0.0-alpha.51
 @agenticprimitives/verification-receipts@0.0.0-alpha.27
 
 
