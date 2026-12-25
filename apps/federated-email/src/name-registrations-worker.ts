@@ -28,10 +28,19 @@ function reads(env:Environment,chainId:number) {
   return one&&typeof one.rpc==='string'&&typeof one.token==='string'?one:null;
 }
 
+// A sealed head stays final. One issuance verifies a registration three
+// times inside a holder proof that lives 30 seconds, and proving the head
+// again each time cost about four seconds a call. The head proved in the last
+// ten seconds answers instead. It is only ever compared with the block of a
+// payment that AP Commons has already settled, which is minutes older.
+export const keepHeadMs=10_000;
 export class OriginCheckpoint extends DurableObject<Environment> {
+  #kept=new Map<number,{head:Checkpoint;at:number}>();
   async verifiedHead(chainId:number):Promise<Checkpoint|null> {
     return this.ctx.blockConcurrencyWhile(async()=>{
       const storage=this.ctx.storage;
+      const kept=this.#kept.get(chainId);
+      if(kept&&Date.now()-kept.at<keepHeadMs)return kept.head;
       try {
         const chain=Object.hasOwn(originChains,chainId)?originChains[chainId]:undefined;
         const read=reads(this.env,chainId);
@@ -42,7 +51,7 @@ export class OriginCheckpoint extends DurableObject<Environment> {
             load:()=>storage.get<Checkpoint>('head'),
             save:p=>storage.put('head',p),
           },()=>Math.floor(Date.now()/1000));
-          if(head)return head;
+          if(head){this.#kept.set(chainId,{head,at:Date.now()});return head;}
         }
         return null;
       }catch{return null;} // no diagnostics containing HTTP client options
