@@ -22,3 +22,27 @@ it('refuses weaker protection, key substitution or transport redirects',async()=
     expect(calls()).toBe(1);
   }
 });
+
+it('uses one role token per operation kind until ten seconds before it ends (spec 463 §3.4)',async()=>{
+  const {provider,state,calls,mints,clock}=dataKeys(issuer,at);
+  state.tokenUntil=at+30_000;
+  const input={aadContext:{owner:issuer,resource:'credential.handoff:batch:1'}};
+  const made=[];
+  for(let i=0;i<3;i++)made.push(await provider.generateSessionDataKey(input));
+  const {plaintextDataKey,...wrapped}=made[0]!;
+  expect(await provider.decryptSessionDataKey({...input,...wrapped})).toEqual(plaintextDataKey);
+  expect(await provider.decryptSessionDataKey({...input,...wrapped})).toEqual(plaintextDataKey);
+  // Five custody calls, two tokens: one to generate, one to unwrap.
+  expect([calls(),mints()]).toEqual([5,2]);
+  clock.at=at+20_000;
+  state.tokenUntil=clock.at+30_000;
+  await provider.generateSessionDataKey(input);
+  expect(mints()).toBe(3);
+  // A kept token is never used past its own end, and a failed mint keeps nothing.
+  clock.at+=31_000;
+  state.tokenUntil=clock.at;
+  await expect(provider.generateSessionDataKey(input)).rejects.toThrow();
+  state.tokenUntil=clock.at+30_000;
+  await provider.generateSessionDataKey(input);
+  expect(mints()).toBe(5);
+});
