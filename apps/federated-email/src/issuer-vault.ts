@@ -94,7 +94,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     ensure(r.issuer===issuer&&r.type==='NameRegistered'&&r.profileDigest===digest(profile)&&r.receiptRef===undefined&&
       verification&&act&&o.binding==='origin-act-v1'&&hash(o.operationId)&&
       key===digest({issuer,type:r.type,operation:o.operationId})&&r.operationId===o.operationId&&
-      r.evidenceDigest===digest(facts)&&r.observedAt<=now()&&now()<r.observedAt+300_000&&
+      r.evidenceDigest===digest(facts)&&r.observedAt<=now()&&
       r.grant.leafDigest===grantDigest);
     const release=await ports.CONFIRMED.current({requestDigest:r.requestDigest,evidenceDigest:r.evidenceDigest,operationId:r.operationId});
     trace(release?'holder_release':'holder_release_none',release?release.freshUntil-now():undefined);
@@ -102,7 +102,8 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     const {subject,validUntil,binding:b}=release as NameConfirmation;
     ensure(b&&typeof b==='object'&&typeof subject==='string');
     ensure(b.audience===audience&&now()<release.freshUntil&&
-      digest({subject,request:b.request,holder:b.holder,origin:b.origin,audience,estate:b.estate,validUntil,
+      Number.isSafeInteger(validUntil)&&validUntil>now()&&
+      digest({subject,request:b.request,holder:b.holder,origin:b.origin,audience,estate:b.estate,
         operationId:o.operationId,quoteDigest:o.quoteDigest,name:o.name})===r.requestDigest);
     if(chain){
       const registration:Registration={name:o.name,registry:o.registry,chainId:o.chainId,owner:o.owner,epoch:BigInt(o.epoch),
@@ -143,7 +144,8 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     const [grant,release]=await Promise.all([standing(),confirmed(key,r,chain)]);
     if(!eq(r.grant.path,grant.path))trace('authorize_other_path');
     ensure(eq(r.grant.path,grant.path));
-    const freshUntil=Math.min(release.freshUntil,release.validUntil,grant.freshUntil*1000,r.observedAt+300_000,now()+30_000);
+    const freshUntil=Math.min(release.freshUntil,release.validUntil,grant.freshUntil*1000,
+      ...(r.type==='NameRegistered'?[]:[r.observedAt+300_000]),now()+30_000);
     trace(now()<freshUntil?'authorized':release.freshUntil<=now()?'authorize_holder_expired':
       grant.freshUntil*1000<=now()?'authorize_grant_expired':'authorize_expired',freshUntil-now());
     ensure(now()<freshUntil);

@@ -29,8 +29,13 @@ function account(value:string) {
 function connection(request:Authorized) {
   const { subject, request:id, holder, origin, audience, estate, validUntil } = request;
   const common = { subject, request:id, holder, origin, audience, estate, validUntil };
-  return 'mailboxVersion' in request ? { ...common, mailboxVersion:request.mailboxVersion } :
-    { ...common, operationId:request.operationId, quoteDigest:request.quoteDigest, name:request.name };
+  if ('mailboxVersion' in request) return { ...common, mailboxVersion:request.mailboxVersion };
+  // A name binding is the registration and its holder. The holder stamps a new
+  // validity on every proof, so it is checked when the proof is redeemed and is
+  // not part of the reservation's identity: a later proof (the offer, or a retry
+  // after a failed sealing) is the same request.
+  const { validUntil:_perProof, ...stable } = common;
+  return { ...stable, operationId:request.operationId, quoteDigest:request.quoteDigest, name:request.name };
 }
 
 export function issuerQuery(type:Claim,profile:IssuerProfile,audience:string,now:number) {
@@ -211,9 +216,15 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     };
   }
 
+  // A mailbox code is evidence of one moment and is sealed within five minutes
+  // of it. A name's evidence is chain state, proved again by `live` at every
+  // stage, so an unsealed name reservation is resumed at any later time by a
+  // new proof from the same holder (spec 464 §6.4).
+  const fresh = (type:Claim, r:Reservation) => type === naming ? r.observedAt <= now() : now() - r.observedAt < 300_000;
+
   async function seal(session:Session, r:Reservation) {
     const { profile, request, type } = session;
-    requireFact(now() - r.observedAt < 300_000);
+    requireFact(fresh(type,r));
     trace('seal_profile');
     const document = await documentFor(session,r);
     const credentialDigest = digest(document);
@@ -254,7 +265,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       issuanceDigest:digest(issuance), policyDigest:profile.pins.policyDigest, issuedAt:seconds(r.observedAt),
       slots:[{list:'jose',index:r.slots.bitstring},{list:profile.tokenList,index:r.slots.token}]});
     await live(session,r);
-    requireFact(now() - r.observedAt < 300_000);
+    requireFact(fresh(type,r));
     trace('seal_enroll');
     return session.vault.enroll(session.key,digest(r),{credential,digest:credentialDigest,issuance,history,...(receipt ? {receipt} : {})});
   }

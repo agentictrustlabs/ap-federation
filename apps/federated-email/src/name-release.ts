@@ -25,7 +25,7 @@ export class NameRelease {
     const {subject,request,holder,origin,audience,estate,validUntil,operationId,quoteDigest,name}=a.request;
     if(a.action.operation!=='registered'||a.action.reference!==r.operationId||operationId!==r.operationId||
       a.profile.account!==r.issuer||r.type!=='NameRegistered'||!verification||
-      digest({subject,request,holder,origin,audience,estate,validUntil,operationId,quoteDigest,name})!==r.requestDigest||
+      !Number.isSafeInteger(validUntil)||digest({subject,request,holder,origin,audience,estate,operationId,quoteDigest,name})!==r.requestDigest||
       digest(facts)!==r.evidenceDigest||this.pending.has(key))
       throw Error('release_unavailable');
     this.pending.set(key,structuredClone(a));
