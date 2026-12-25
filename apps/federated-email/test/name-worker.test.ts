@@ -1,4 +1,4 @@
-// Spec 464 §5 N2. Disposable local ceremony: enrol, registered, offer. The
+// Spec 464 §5 N2. Disposable local ceremony: enrol, registered, offer, verified. The
 // authority is the real one over SQLite; chain readers, trust and custody are
 // narrow doubles.
 import {DatabaseSync} from 'node:sqlite';
@@ -9,6 +9,7 @@ import {credentialDigestOf as digest} from '@agenticprimitives/verifiable-creden
 import {nameEnrolment,type Hex,type IssuerTransaction,type Registration,type TemporarySql} from '@ap-federation/federated-email';
 import {createNameAuthority,type NameAction,type NameHolderRequest,type NameOperation} from '../src/name-authority.js';
 import {nameWorker,type NamePins,type NameServices} from '../src/name-worker.js';
+import {verifyOwner} from '../src/name-registration.js';
 import {nameVaultOperator} from '../src/name-vault.js';
 import {testCustodian} from './test-custodian.js';
 import {loadCore as load} from './checked-core.js';
@@ -145,7 +146,7 @@ async function setup() {
     expect(res.headers.get('cache-control')).toBe('no-store');
     return {status:res.status,body:await res.json() as Record<string,string>};
   }
-  return {post,proof,state,registration,ids,wire,pins,scope,env,privateVault};
+  return {post,proof,state,registration,ids,wire,pins,scope,env,privateVault,testHsm};
 }
 
 it('enrols an owned name, issues one credential and delivers it to its holder',async()=>{
@@ -218,6 +219,66 @@ it('issues through the private vault only while the holder release is live and t
   // A repeat finds the sealed record and signs nothing.
   expect(await registered()).toEqual(recorded);
   expect(f.state.signatures).toBe(1);
+});
+
+it('yields a credential a stranger verifies: issuer key, both signed status lists and the current owner',async()=>{
+  const f=await setup();
+  await f.privateVault();
+  const vc=await load('verifiable-credentials');
+  await f.post('enrol-name',{proof:await f.proof('enrol'),registration:f.wire(f.registration)});
+  const recorded=(await f.post('registered',{proof:await f.proof('registered'),operationId:f.ids.operationId})).body;
+  const {credential}=(await f.post('offer',{proof:await f.proof('offer',recorded.offerRef),offerRef:recorded.offerRef!})).body;
+  const p=f.pins.profile;
+  const facet={subjectAgent:p.account.split(':')[2],keyId:p.keyId,suite:'es256-vc-jose',publicKeyJwk:p.publicKeyJwk,credentialTypes:[p.typeId]};
+  const entries=(decodeJwt(credential!) as {credentialStatus:{statusPurpose:string;statusListIndex:string;statusListCredential:string}[]}).credentialStatus;
+  expect(entries.map(e=>e.statusListCredential).sort()).toEqual([p.revocationList,p.suspensionList].sort());
+  const lists={fetched:[] as string[],set:'' as ''|'revocation'|'suspension'};
+  // The publisher's part: one list per purpose, signed by the same facet key.
+  async function fetchStatusList(url:string) {
+    lists.fetched.push(url);
+    const purpose=url===p.revocationList?'revocation':'suspension';
+    const bits=vc.createStatusBitstring();
+    const entry=entries.find(e=>e.statusPurpose===purpose)!;
+    if(lists.set===purpose) vc.setStatusBit(bits,Number(entry.statusListIndex),true);
+    const second=Math.floor(f.state.now/1000)*1000;
+    return vc.issueVcJwt(vc.buildStatusListCredential({issuerDid:p.did,listId:url,purpose,
+      validFrom:new Date(second-1000).toISOString(),validUntil:new Date(second+60_000).toISOString(),
+      encodedList:await vc.encodeStatusList(bits)}),{facet,signer:{alg:'ES256',sign:async(bytes:Uint8Array)=>f.testHsm.signList(bytes)}});
+  }
+  const readers={expectedIssuerDid:p.did,nowMs:f.state.now,fetchStatusList,
+    async resolveFacet(keyId:string,{issuerDid}:{issuerDid:string}) {
+      return keyId===p.keyId&&issuerDid===p.did?{ok:true,facet}:{ok:false,reason:'issuer_key_unresolved'};
+    }};
+  const result=await vc.verifyVcJwt(credential,readers);
+  expect(result.valid,result.reason).toBe(true);
+  expect(result.statusChecked).toBe(true);
+  expect(lists.fetched.sort()).toEqual([p.revocationList,p.suspensionList].sort());
+  expect(result.credential.holder).toBe(f.scope.subject);
+  expect(result.credential.credentialSubject).toEqual({name:'sample.me',epoch:0});
+  // The relying side then asks the chain who owns the name now (spec 464 §4).
+  const pointers={async settled(id:string){return id===f.ids.operationId?{subject:f.scope.subject,registration:f.registration}:null;}};
+  const owner=()=>verifyOwner(pointers,f.env.REGISTRATIONS.verifyNameRegistration,{subject:f.scope.subject,name:'sample.me',
+    operationId:f.ids.operationId,epoch:0,nowSeconds:Math.floor(f.state.now/1000)},()=>f.state.now);
+  expect(await owner()).toBe(true);
+  f.state.bound=false;
+  expect(await owner()).toBe(false);
+  // Suspended or revoked on the signed list, the same credential no longer verifies.
+  for(const purpose of ['suspension','revocation'] as const) {
+    lists.set=purpose;
+    const refused=await vc.verifyVcJwt(credential,readers);
+    expect(refused.valid).toBe(false);
+    expect(refused.status).toBe(purpose==='suspension'?'suspended':'revoked');
+  }
+  // Another issuer's key, or a list signed by another key, proves nothing.
+  lists.set='';
+  expect((await vc.verifyVcJwt(credential,{...readers,expectedIssuerDid:p.did.replace(/a{40}$/,'b'.repeat(40))})).valid).toBe(false);
+  const other=testCustodian();
+  expect((await vc.verifyVcJwt(credential,{...readers,fetchStatusList:async(url:string)=>{
+    const purpose=url===p.revocationList?'revocation':'suspension';
+    return vc.issueVcJwt(vc.buildStatusListCredential({issuerDid:p.did,listId:url,purpose,
+      validFrom:new Date(f.state.now-1000).toISOString(),validUntil:new Date(f.state.now+60_000).toISOString(),
+      encodedList:await vc.encodeStatusList(vc.createStatusBitstring())}),{facet,signer:{alg:'ES256',sign:async(b:Uint8Array)=>other.signList(b)}});
+  }})).valid).toBe(false);
 });
 
 it('answers where an owned name was registered in the form the enrolment accepts, and nothing else',async()=>{
