@@ -1,7 +1,7 @@
 // Spec 464 §§3–4. A naming-only station: no mailbox, code or receipt pin.
 import { createHash } from 'node:crypto';
 import { afterEach,describe,expect,it } from 'vitest';
-import { createFederatedIssuers, nameEnrolment, type Hex, type NameIssuerConfig, type Registration } from '../src/issuers.js';
+import { createFederatedIssuers, memberOperation, nameEnrolment, type Hex, type MemberRequest, type NameIssuerConfig, type Registration } from '../src/issuers.js';
 import { createNameIssuerBinding } from '../src/binding.js';
 import { fixture,hex } from './fixture.js';
 
@@ -94,5 +94,178 @@ describe('naming-only station',()=>{
     expect(()=>createFederatedIssuers({...f.cfg,sendCode:f.config.sendCode} as never)).toThrow();
     expect(()=>createFederatedIssuers({...f.cfg,emailReceipt:f.pin} as never)).toThrow();
     expect(()=>createFederatedIssuers({...f.cfg,profiles:{} } as never)).toThrow();
+  });
+});
+
+// Spec 465 §4. The member credential is a second type of the naming issuer.
+async function members() {
+  const f=await station();
+  const naming=f.cfg.profiles.NameRegistered;
+  const profile={...naming,typeId:'https://catalog.example.invalid/EstateMember',
+    pins:{definitionDigest:hex('1'),policyDigest:hex('2')},rootDigest:hex('5'),lifetimeSeconds:30*86400};
+  const scope={subject:f.name.subject,estate:f.name.estate,origin:f.name.origin};
+  const operationId=memberOperation(digest,scope);
+  const request:MemberRequest={...scope,audience:f.name.audience,holder:f.name.holder,request:operationId,operationId,
+    validUntil:f.name.validUntil};
+  const answers={member:request as object|null,names:null as object|null,fail:false,actions:[] as object[]};
+  const cfg:NameIssuerConfig<string>={...f.cfg,
+    profiles:{NameRegistered:naming,EstateMember:profile},
+    vaults:{NameRegistered:f.cfg.vaults.NameRegistered,EstateMember:f.cfg.vaults.NameRegistered},
+    core:{...f.cfg.core,async resolveProtectedRole(type,q) {
+      if(type!=='EstateMember') return f.cfg.core.resolveProtectedRole(type,q);
+      if(q.purpose!=='estate.member'||q.assurance!=='estate-attested-membership'||q.rootDigest!==profile.rootDigest||
+          q.selectors.join(' ')!=='estate origin') return {decision:'deny'};
+      return {decision:'match',checkedAt:q.now,freshUntil:q.now+10,leafDigest:hex('8'),
+        path:[{subject:'root',role:'accreditor'},{subject:q.subject,role:'issuer'}]};
+    }},
+    async authorize(proof,action) {
+      if(action.purpose!=='estate.member') return answers.names ? structuredClone(answers.names) as never : f.cfg.authorize(proof,action);
+      answers.actions.push(action);
+      return proof===action.operation && answers.member ? structuredClone(answers.member) as MemberRequest : null;
+    },
+    custody:{issuanceEvidence:f.cfg.custody.issuanceEvidence,async signCredential(...args) {
+      if(answers.fail) throw Error('custody offline');
+      return f.cfg.custody.signCredential(...args);
+    }},
+  };
+  const reserved=()=>[...f.names.rows].filter(([k])=>k.startsWith('credential.handoff:reserved:')).map(([,v])=>v as {offerRef:string;type:string});
+  return {...f,cfg,profile,scope,request,operationId,answers,reserved,service:createFederatedIssuers(cfg)};
+}
+
+describe('member credential on the naming station',()=>{
+  it('issues a member credential from the estate attestation, for thirty days, beside the name',async()=>{
+    const f=await members();
+    const result=await f.service.member('member');
+    if (result.state!=='recorded') throw Error('missing member');
+    expect(result.offerRef[0]).toBe('b');
+    // The caller names no operation. The action the proof is checked against has none either.
+    expect(f.answers.actions[0]).toEqual({operation:'member',purpose:'estate.member',issuer:f.profile.account.split(':')[2]});
+    const offer=await f.service.offer('offer',result.offerRef);
+    expect(offer.type).toBe('EstateMember');
+    const vc=JSON.parse(offer.credential);
+    expect(vc.credentialSubject).toEqual({id:f.scope.subject,estate:f.scope.estate,origin:f.scope.origin});
+    expect(vc.type).toEqual(['VerifiableCredential',f.profile.typeId]);
+    expect(vc.holder).toBe(f.scope.subject);
+    expect(vc.issuer).toBe(f.cfg.profiles.NameRegistered.did);
+    expect(vc.credentialProfile).toEqual(f.profile.pins);
+    expect(Date.parse(vc.validUntil)-Date.parse(vc.validFrom)).toBe(30*86400_000);
+    // The evidence is the attestation and nothing of one proof.
+    const [row]=[...f.names.rows].filter(([k])=>k.startsWith('credential.handoff:reserved:')).map(([,v])=>v as Record<string,any>);
+    expect(row!.observation).toEqual({binding:'estate-attestation-v1',operationId:f.operationId,...f.scope,
+      audience:f.request.audience,verification:{binding:'estate-attestation-v1'}});
+    expect(row!.requestDigest).toBe(digest({subject:f.scope.subject,request:f.operationId,holder:f.request.holder,
+      origin:f.scope.origin,audience:f.request.audience,estate:f.scope.estate,operationId:f.operationId}));
+    // The name is issued by the same issuer from the same vault and is not disturbed.
+    const name=await f.service.registered('registered',f.ids.operationId);
+    if (name.state!=='recorded') throw Error('missing name');
+    expect(name.offerRef[0]).toBe('a');
+    expect((await f.service.offer('offer',name.offerRef)).type).toBe('NameRegistered');
+    expect((await f.service.offer('offer',result.offerRef)).type).toBe('EstateMember');
+    expect(f.state.signed).toBe(2);
+  });
+
+  it('meets the same reservation with a later proof of another validity and seals it',async()=>{
+    const f=await members();
+    f.answers.fail=true;
+    expect((await f.service.member('member')).state).toBe('pending');
+    const [first]=f.reserved();
+    expect(first!.type).toBe('EstateMember');
+    expect(f.state.signed).toBe(0);
+    // Twenty minutes later the estate signs a new proof with a new validity.
+    f.answers.fail=false;
+    f.state.time+=1_200_000;
+    f.answers.member={...f.request,validUntil:f.request.validUntil+1_200_000};
+    const result=await f.service.member('member');
+    expect(result).toEqual({state:'recorded',offerRef:first!.offerRef});
+    expect(f.reserved()).toHaveLength(1);
+    expect(f.state.signed).toBe(1);
+    // A repeat signs nothing more.
+    expect(await f.service.member('member')).toEqual(result);
+    expect(f.state.signed).toBe(1);
+  });
+
+  it('refuses an id that is not the recomputed one, and another estate, origin, subject or audience',async()=>{
+    const f=await members();
+    const refused=async(patch:object)=>{
+      f.answers.member={...f.request,...patch};
+      expect((await f.service.member('member')).state).toBe('refused');
+    };
+    await refused({operationId:hex('c'),request:hex('c')});
+    await refused({estate:'second'});
+    await refused({origin:'https://second.example'});
+    await refused({subject:'eip155:44:'+hex('6',40)});
+    await refused({request:f.request.holder});
+    await refused({holder:f.operationId});
+    await refused({name:'sample.me'});
+    await refused({quoteDigest:hex('a'),name:'sample.me'});
+    await refused({mailboxVersion:'v1'.padEnd(32,'-')});
+    expect(f.reserved()).toHaveLength(0);
+    f.answers.member=f.request;
+    const issued=await f.service.member('member');
+    if (issued.state!=='recorded') throw Error('missing member');
+    // The audience is in the reservation and the evidence. Another one is another request.
+    await refused({audience:hex('9',40)});
+    f.answers.member={...f.request,audience:hex('9',40)};
+    await expect(f.service.offer('offer',issued.offerRef)).rejects.toThrow();
+    // Another member of the same estate is another reservation and never this offer.
+    const other={subject:'eip155:44:'+hex('6',40),estate:f.scope.estate,origin:f.scope.origin};
+    const id=memberOperation(digest,other);
+    f.answers.member={...f.request,...other,operationId:id,request:id};
+    await expect(f.service.offer('offer',issued.offerRef)).rejects.toThrow();
+    f.answers.member=f.request;
+    expect((await f.service.offer('offer',issued.offerRef)).type).toBe('EstateMember');
+    expect(f.state.signed).toBe(1);
+  });
+
+  it('never gives a member credential for a name proof, or a name for a member proof',async()=>{
+    const f=await members();
+    f.answers.member=structuredClone(f.name);
+    expect((await f.service.member('member')).state).toBe('refused');
+    f.answers.member=f.request;
+    f.answers.names=f.request;
+    expect((await f.service.registered('registered',f.ids.operationId)).state).toBe('refused');
+    expect((await f.service.registered('registered',f.operationId)).state).toBe('refused');
+    f.answers.names=null;
+    const name=await f.service.registered('registered',f.ids.operationId);
+    const issued=await f.service.member('member');
+    if (name.state!=='recorded'||issued.state!=='recorded') throw Error('missing credentials');
+    // A handle of one type is never read as the other, and an unknown prefix is no type.
+    await expect(f.service.offer('offer','b'+name.offerRef.slice(1))).rejects.toThrow();
+    await expect(f.service.offer('offer','a'+issued.offerRef.slice(1))).rejects.toThrow();
+    await expect(f.service.offer('offer','c'+issued.offerRef.slice(1))).rejects.toThrow();
+    expect(f.reserved().map(r=>r.type).sort()).toEqual(['EstateMember','NameRegistered']);
+  });
+
+  it('serves /member only where the naming issuer carries the member type',async()=>{
+    const f=await members();
+    const post=async(cfg:NameIssuerConfig<string>,path:string)=>createNameIssuerBinding(cfg).fetch(new Request('https://issuers.internal/'+path,
+      {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({proof:'member'})}));
+    const served=await post(f.cfg,'member');
+    expect(served.status).toBe(200);
+    expect((await served.json() as {state:string}).state).toBe('recorded');
+    // A naming station without the type refuses, and so does an operation named by the caller.
+    const plain=await station();
+    expect((await post(plain.cfg,'member')).status).toBe(200);
+    expect(await plain.service.member('member')).toEqual({state:'refused'});
+    const named=await createNameIssuerBinding(f.cfg).fetch(new Request('https://issuers.internal/member',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({proof:'member',operationId:f.operationId})}));
+    expect(named.status).toBe(403);
+  });
+
+  it('refuses a member type that is not the naming issuer\'s own second type',async()=>{
+    const f=await members();
+    const make=(patch:object,rest:object={})=>()=>createFederatedIssuers({...f.cfg,...rest,
+      profiles:{...f.cfg.profiles,EstateMember:{...f.profile,...patch}}} as never);
+    expect(make({})).not.toThrow();
+    expect(make({account:'eip155:1:'+hex('9',40),did:'did:web:issuer9.example.invalid:a:'+hex('9',40)})).toThrow();
+    expect(make({keyId:'issuer-key:vc-jose:other'})).toThrow();
+    expect(make({publicKeyJwk:f.config.profiles.EmailVerified.publicKeyJwk})).toThrow();
+    expect(make({tokenList:'other'})).toThrow();
+    expect(make({revocationList:f.profile.revocationList+'2'})).toThrow();
+    expect(make({pins:f.cfg.profiles.NameRegistered.pins})).toThrow();
+    expect(make({rootDigest:f.cfg.profiles.NameRegistered.rootDigest})).toThrow();
+    expect(make({typeId:f.cfg.profiles.NameRegistered.typeId})).toThrow();
+    expect(make({},{vaults:{NameRegistered:f.cfg.vaults.NameRegistered}})).toThrow();
+    expect(()=>createFederatedIssuers({...f.cfg,profiles:{EstateMember:f.profile},vaults:{EstateMember:f.cfg.vaults.EstateMember}} as never)).toThrow();
   });
 });

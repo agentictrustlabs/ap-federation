@@ -2,16 +2,22 @@
 // calling estate supplies a holder proof. It never supplies the facts to sign.
 import { federationEmail, validConnection, type Observation } from './index.js';
 import { emailReceipt, verifyEmailReceipt } from './receipt.js';
-import type { Action, Authorized, Claim, EmailIssuerConfig, EmailRequest, Entry, Hex, IssuerConfig, IssuerProfile, NameIssuerConfig, NameRequest, Registration, Reservation } from './contracts.js';
+import type { Action, Authorized, Claim, EmailIssuerConfig, EmailRequest, Entry, Hex, IssuerConfig, IssuerProfile, MemberObservation, MemberRequest, MemberVerification, NameIssuerConfig, NameRequest, Registration, Reservation } from './contracts.js';
 export type * from './contracts.js';
 
 const email = 'EmailVerified';
 const naming = 'NameRegistered';
+const member = 'EstateMember';
+// Route opaque offer handles to the correct type before any private read.
+const prefix = { [email]:'e', [naming]:'a', [member]:'b' } as const;
+const memberFields = 'audience estate holder operationId origin request subject validUntil';
 const pinned = {
   [email]: { purpose:'email.connect', assurance:'independent-mailbox-control',
     selectors:['mailboxVerified'], evidence:['mailbox-challenge','holder-binding'] },
   [naming]: { purpose:'name.register', assurance:'finalized-registry-ownership',
     selectors:['name','epoch'], evidence:['finalized-owner','chain-bound-holder','registration-epoch'] },
+  [member]: { purpose:'estate.member', assurance:'estate-attested-membership',
+    selectors:['estate','origin'], evidence:['estate-attestation','holder-binding'] },
 } as const;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const opaque = /^[A-Za-z0-9_-]{22,128}$/;
@@ -26,16 +32,31 @@ function account(value:string) {
   requireFact(parts && Number.isSafeInteger(Number(parts[1])) && !/^0x0+$/.test(parts[2]!));
   return { chainId:Number(parts[1]), account:parts[2] as Hex };
 }
-function connection(request:Authorized) {
+function connection(type:Claim, request:Authorized) {
   const { subject, request:id, holder, origin, audience, estate, validUntil } = request;
   const common = { subject, request:id, holder, origin, audience, estate, validUntil };
-  if ('mailboxVersion' in request) return { ...common, mailboxVersion:request.mailboxVersion };
+  if (type === email) {
+    requireFact('mailboxVersion' in request);
+    return { ...common, mailboxVersion:request.mailboxVersion };
+  }
   // A name binding is the registration and its holder. The holder stamps a new
   // validity on every proof, so it is checked when the proof is redeemed and is
   // not part of the reservation's identity: a later proof (the offer, or a retry
-  // after a failed sealing) is the same request.
+  // after a failed sealing) is the same request. A membership is the same.
   const { validUntil:_perProof, ...stable } = common;
+  requireFact('operationId' in request);
+  if (type === member) {
+    requireFact(!('quoteDigest' in request));
+    return { ...stable, operationId:request.operationId };
+  }
+  requireFact(type === naming && 'quoteDigest' in request);
   return { ...stable, operationId:request.operationId, quoteDigest:request.quoteDigest, name:request.name };
+}
+
+/** Spec 465 §4. One membership per subject and estate. Anyone who knows the
+ * three values can recompute the id, and every layer does. */
+export function memberOperation(digest:(value:object)=>Hex, scope:{subject:string; estate:string; origin:string}) {
+  return digest({ type:'estate.member.v1', subject:scope.subject, estate:scope.estate, origin:scope.origin });
 }
 
 export function issuerQuery(type:Claim,profile:IssuerProfile,audience:string,now:number) {
@@ -67,15 +88,26 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
   const now = cfg.now ?? Date.now;
   const trace = (stage:string) => { try { cfg.trace?.(stage); } catch { /* diagnostics never change an outcome */ } };
   const addresses = { [email]:profiles[email] && account(profiles[email].account).account,
-    [naming]:profiles[naming] && account(profiles[naming].account).account };
+    [naming]:profiles[naming] && account(profiles[naming].account).account,
+    [member]:profiles[member] && account(profiles[member].account).account };
   requireFact((profiles[email] || profiles[naming]) && addresses[email] !== addresses[naming]);
+  // The member type belongs to the naming issuer. It shares that issuer's
+  // account, DID, key and status lists and nothing of its definition or grant.
+  if (profiles[member] || vaults[member]) {
+    const m = profiles[member], n = profiles[naming];
+    requireFact(m && n && vaults[member] && vaults[naming] && m.account === n.account && m.did === n.did && m.keyId === n.keyId &&
+      digest(m.publicKeyJwk) === digest(n.publicKeyJwk) && m.revocationList === n.revocationList &&
+      m.suspensionList === n.suspensionList && m.tokenList === n.tokenList && m.frameworkDigest === n.frameworkDigest &&
+      m.typeId !== n.typeId && m.pins.definitionDigest !== n.pins.definitionDigest &&
+      m.pins.policyDigest !== n.pins.policyDigest && m.rootDigest !== n.rootDigest);
+  }
   // A station with an email profile has the whole mailbox authority or none of it.
   const sends = typeof cfg.sendCode === 'function', signsConnection = typeof custody.signConnection === 'function';
   if (profiles[email]) requireFact(pin && challenges && sends && signsConnection && profiles[email].did === pin.did &&
     pin.kid !== pin.did + '#' + profiles[email].keyId && !('d' in pin.publicKeyJwk) &&
     (pin.publicKeyJwk.x !== profiles[email].publicKeyJwk.x || pin.publicKeyJwk.y !== profiles[email].publicKeyJwk.y));
   else requireFact(!pin && !challenges && !sends && !signsConnection && !vaults[email]);
-  for (const type of [email,naming] as const) {
+  for (const type of [email,naming,member] as const) {
     const profile = profiles[type];
     if (!profile && !vaults[type]) continue;
     requireFact(profile && vaults[type]);
@@ -103,9 +135,15 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       new URL(request.origin).protocol === 'https:' && new URL(request.origin).origin === request.origin);
     account(request.subject);
     if (type === email) requireFact('mailboxVersion' in request && !('operationId' in request) && validConnection(request, now()));
-    else requireFact(!('mailboxVersion' in request) && hash(request.operationId) && hash(request.quoteDigest) &&
+    else if (type === naming) requireFact(!('mailboxVersion' in request) && 'quoteDigest' in request && hash(request.operationId) && hash(request.quoteDigest) &&
       /^[a-z0-9][a-z0-9-]{0,62}\.me$/.test(request.name) && (op !== 'registered' || request.operationId === reference));
-    const requestDigest = digest(connection(request));
+    // A membership request has exactly these fields. Its id is recomputed here
+    // and is never taken from the proof, the estate or the caller.
+    else requireFact(type === member && (op === 'member' || op === 'offer') && !('mailboxVersion' in request) &&
+      !('quoteDigest' in request) && Object.keys(request).sort().join(' ') === memberFields && hash(request.operationId) &&
+      request.request === request.operationId && request.holder !== request.request &&
+      request.operationId === memberOperation(digest, request));
+    const requestDigest = digest(connection(type, request));
     const key = digest({ issuer:profile.account, type, operation:'operationId' in request ? request.operationId : request.request });
 
     async function standing() {
@@ -168,11 +206,24 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       finalizedBlockNumber:result.finalizedBlockNumber.toString()} };
   }
 
+  // The whole evidence of a membership. Nothing of one proof is in it: no
+  // nonce, validity, key or block. A later proof observes the same thing.
+  function attestation(request:MemberRequest) {
+    const { subject, estate, origin, audience, operationId } = request;
+    requireFact(operationId === memberOperation(digest, request));
+    const observation:MemberObservation = { binding:'estate-attestation-v1', operationId, subject, estate, origin, audience };
+    const verification:MemberVerification = { binding:'estate-attestation-v1' };
+    return { observation, verification };
+  }
+
   async function live(session:Session, r:Reservation) {
-    if ('operationId' in session.request) {
-      const current = await ownership(session.request);
+    if (session.type === naming) {
+      const current = await ownership(session.request as NameRequest);
       requireFact(digest(current.observation) === r.evidenceDigest);
-    }
+    } else if (session.type === member) {
+      // The estate attested again with the proof this call redeemed.
+      requireFact(digest(attestation(session.request as MemberRequest).observation) === r.evidenceDigest);
+    } else requireFact(session.type === email);
     const fresh = await session.standing();
     requireFact(fresh.leafDigest === r.grant.leafDigest);
   }
@@ -181,7 +232,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     const r = entry.reservation;
     requireFact(r.type === session.type && r.issuer === session.profile.account && r.requestDigest === session.requestDigest &&
       r.profileDigest === digest(session.profile) && hash(r.evidenceDigest) && Number.isSafeInteger(r.observedAt) &&
-      r.observedAt <= now() && uuid.test(r.offerRef) && (r.offerRef.startsWith('e') === (session.type === email)) &&
+      r.observedAt <= now() && uuid.test(r.offerRef) && r.offerRef[0] === prefix[session.type] &&
       (session.type !== email || (r.receiptRef && uuid.test(r.receiptRef))) &&
       Number.isSafeInteger(r.slots.bitstring) && r.slots.bitstring >= 0 &&
       Number.isSafeInteger(r.slots.token) && r.slots.token >= 0);
@@ -209,7 +260,9 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       '@context':['https://www.w3.org/ns/credentials/v2', profile.context],
       id:'urn:uuid:' + r.offerRef, type:['VerifiableCredential',profile.typeId], issuer:profile.did,
       holder:request.subject, validFrom:new Date(start*1000).toISOString(), validUntil:new Date(expires*1000).toISOString(),
-      credentialSubject:type === email ? {mailboxVerified:true} : {name:r.observation.name,epoch:r.observation.epoch},
+      credentialSubject:type === email ? {mailboxVerified:true} :
+        type === member ? {id:r.observation.subject,estate:r.observation.estate,origin:r.observation.origin} :
+        {name:r.observation.name,epoch:r.observation.epoch},
       credentialProfile:profile.pins, credentialStatus:core.bitstringStatusEntries({
         index:r.slots.bitstring, revocationList:profile.revocationList, suspensionList:profile.suspensionList,
       }),
@@ -219,8 +272,9 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
   // A mailbox code is evidence of one moment and is sealed within five minutes
   // of it. A name's evidence is chain state, proved again by `live` at every
   // stage, so an unsealed name reservation is resumed at any later time by a
-  // new proof from the same holder (spec 464 §6.4).
-  const fresh = (type:Claim, r:Reservation) => type === naming ? r.observedAt <= now() : now() - r.observedAt < 300_000;
+  // new proof from the same holder (spec 464 §6.4). A membership is attested
+  // again by the estate with every proof, so it resumes the same way.
+  const fresh = (type:Claim, r:Reservation) => type === email ? now() - r.observedAt < 300_000 : r.observedAt <= now();
 
   async function seal(session:Session, r:Reservation) {
     const { profile, request, type } = session;
@@ -274,8 +328,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
                         operationId:string, verification?:Record<string,unknown>) {
     const { type, requestDigest, profile, grant, key } = session;
     const evidenceDigest = digest(observation);
-    // Route opaque offer handles to the correct issuer before any private read.
-    const offerRef = (type === email ? 'e' : 'a') + crypto.randomUUID().slice(1);
+    const offerRef = prefix[type] + crypto.randomUUID().slice(1);
     trace('reserve');
     const entry = await session.vault.reserve(key,{
       type, issuer:profile.account, requestDigest, operationId, grant, observedAt, offerRef,
@@ -349,6 +402,16 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
         return {state:'recorded',offerRef:r.offerRef} as const;
       } catch (e) { return e instanceof Refusal ? {state:'refused'} as const : {state:'pending'} as const; }
     },
+    /** Spec 465 §4. The proof is the estate's attestation. No caller names the operation. */
+    async member(proof:Proof) {
+      try {
+        const session = await authorize(proof,member,'member');
+        const request = session.request as MemberRequest;
+        const { observation, verification } = attestation(request);
+        const {r} = await record(session,{...observation},now(),request.operationId,{...verification});
+        return {state:'recorded',offerRef:r.offerRef} as const;
+      } catch (e) { return e instanceof Refusal ? {state:'refused'} as const : {state:'pending'} as const; }
+    },
     async receipt(proof:Proof,receiptRef:string) {
       try {
         const {request,r,sealed} = await read(proof,email,'receipt',receiptRef);
@@ -359,7 +422,9 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     },
     async offer(proof:Proof,offerRef:string) {
       try {
-        const type = offerRef.startsWith('e') ? email : naming;
+        // An unknown prefix is no type. Never a default.
+        const type = ([email,naming,member] as const).find(t => typeof offerRef === 'string' && offerRef[0] === prefix[t]);
+        requireFact(type);
         const {sealed} = await read(proof,type,'offer',offerRef);
         return { type, format:'vc+jwt', credential:sealed.credential } as const;
       } catch { throw Error('unavailable'); }
