@@ -7,6 +7,7 @@ import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {GrantQuery,Grant,IssuerCore} from '@ap-federation/federated-email';
 import {stationResources} from './email-resources.js';
 import {emailStation,nameStation} from './stations.js';
+import {memberStation} from './member-station.js';
 import {profile,requireFresh,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
 import {commonsClient} from './commons-reader.js';
 
@@ -62,8 +63,10 @@ export class RecentEndorsements {
 }
 type Link={grant:Record<string,unknown>;uid:Hex;signature:Hex};
 export interface Pins {
-  /** Absent, these are the email station's pins. `names` selects spec 464's. */
-  station?:'names';
+  /** Absent, these are the email station's pins. `names` selects spec 464's.
+   * `member` selects the naming issuer's second type (spec 465 §4): the same
+   * issuer and root, with its own definition, grant pair and root digest. */
+  station?:'names'|'member';
   finality?:'rpc-finalized'|'commons-qbft-v1'; deploymentEpoch?:string;
   rpc:string; chainId:number; genesis:Hex; attestationRegistry:Address; agentProfileResolver:Address;
   factory:Address; root:string; rootCustodian:Address; issuer:string; issuerCustodian:Address;
@@ -117,8 +120,8 @@ export function issuerSettings(p:Pins){
   requireThat(https(p.rpc) && https(p.resourceOrigin) && Number.isSafeInteger(p.chainId) && p.chainId>0 &&
     addresses.every(address) && new Set(addresses).size===addresses.length &&
     [p.genesis,p.rootDigest,p.frameworkDigest,p.resourceDigest].every(hash));
-  requireThat(p.station===undefined||p.station==='names');
-  const station=p.station==='names'?nameStation:emailStation;
+  requireThat(p.station===undefined||p.station==='names'||p.station==='member');
+  const station=p.station==='member'?memberStation:p.station==='names'?nameStation:emailStation;
   const resources=stationResources(station,p.resourceOrigin);
   requireThat(digest(resources.descriptor)===p.resourceDigest);
   const scope={...resources.pins,frameworkDigest:p.frameworkDigest,assurance:station.assurance,

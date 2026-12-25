@@ -18,6 +18,9 @@ STATION = "names"
 PUBLIC_ORIGIN = "https://names.agenticprimitives.net"
 RESOURCE_DIGEST = "0x334b93b93e89f7b7907e7b9742f6cbcab7a7b6a0a9b5ed6803f3b1f89d6a5c53"
 ISSUER_ADDRESS = "0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20"
+# Spec 465 §4. The digest of the member type's descriptor at this origin. A
+# function of the code and PUBLIC_ORIGIN (test/name-resources.test.ts recomputes it).
+MEMBER_RESOURCE_DIGEST = "0xb1d06bfdd39c063d2fa1b7173461c8d473a7e9308c20b4375183fb13afb30e6b"
 
 [[env.split.services]]
 binding = "TRUST_FACETS"

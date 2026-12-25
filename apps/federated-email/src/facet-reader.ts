@@ -6,6 +6,8 @@ import {parseIssuerDidWeb} from '@agenticprimitives/verifiable-credentials';
 import {checkBlock,checkGenesis,profile,requireFresh,samePoint,type Checkpoint,type CommonsFinality,type HeaderReader} from './commons-qbft.js';
 import {commonsClient,commonsHeaders} from './commons-reader.js';
 import {finalizedSnapshot,issuerSettings,type Client,type Core,type Pins} from './issuer-trust.js';
+import {stationResources} from './email-resources.js';
+import {facetTypeSets,sameTypes} from './member-station.js';
 
 type Suite='es256-vc-jose'|'es256-sd-jwt';
 interface Facet {
@@ -53,7 +55,10 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
   const parsed=parseIssuerDidWeb(did);
   ensure(p.finality===profile.finality&&parsed?.address===issuer&&'https://'+parsed.host===p.resourceOrigin&&
     typeof options.commons?.verifiedHead==='function'&&Array.isArray(facets)&&facets.length===2);
-  const seen=new Set<string>(),points=new Set<string>(),ids=new Set<string>();
+  // A key facet lists this station's type, or for the naming issuer its two
+  // types (spec 465 §4). Both facets list the same types.
+  const types=facetTypeSets(station,s=>s===station?resources.definition.id:stationResources(s,p.resourceOrigin).definition.id);
+  const seen=new Set<string>(),points=new Set<string>(),ids=new Set<string>(),listed=new Set<number>();
   for(const entry of facets) {
     const {suite,attestation,akcsKeyId}=entry;
     const {facet,facetHash,signature}=entry.document;
@@ -61,15 +66,15 @@ export function createFacetReader(input:Pins,enrollment:Enrolled,core:FacetCore,
     ensure((suite==='es256-vc-jose'||suite==='es256-sd-jwt')&&facet.suite===suite&&
       facet.type==='IssuerKeyFacetV1'&&facet.subjectAgent===issuer&&facet.keyId===keys[suite]&&
       fields(facet,'credentialTypes keyId publicKeyJwk subjectAgent suite type validFrom'+(facet.validUntil===undefined?'':' validUntil'))&&
-      Array.isArray(facet.credentialTypes)&&facet.credentialTypes.length===1&&facet.credentialTypes[0]===resources.definition.id&&
+      sameTypes(facet.credentialTypes,types)&&
       typeof facet.validFrom==='string'&&(facet.validUntil===undefined||typeof facet.validUntil==='string')&&
       fields(jwk,'crv kty x y')&&jwk.kty==='EC'&&jwk.crv==='P-256'&&
       [jwk.x,jwk.y].every(x=>typeof x==='string'&&/^[\w-]{43}$/.test(x))&&
       typeof akcsKeyId==='string'&&akcsKeyId.length>0&&/^0x(?!0{64}$)[0-9a-f]{64}$/.test(attestation)&&
       /^sha256:[0-9a-f]{64}$/.test(facetHash)&&/^0x[0-9a-fA-F]{130}$/.test(signature));
-    seen.add(suite);points.add(jwk.x+'.'+jwk.y);ids.add(akcsKeyId);
+    seen.add(suite);points.add(jwk.x+'.'+jwk.y);ids.add(akcsKeyId);listed.add(facet.credentialTypes.length);
   }
-  ensure(seen.size===2&&points.size===2&&ids.size===2);
+  ensure(seen.size===2&&points.size===2&&ids.size===2&&listed.size===1);
   const client=options.client??commonsClient(options.readToken);
   const clock=options.now??(()=>Math.floor(Date.now()/1000));
   const newer=(next:Checkpoint,prior:Checkpoint)=>next.height>prior.height&&next.timestamp>prior.timestamp&&
