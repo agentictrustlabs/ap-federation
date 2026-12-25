@@ -8,13 +8,13 @@ routes = []
 
 # The operator supplies OBSERVER and OBSERVER_ENROLMENT (public references),
 # the caller token AKCS_TOKEN_<TENANT> and each row's RPC read token. Tokens
-# are secrets, never variables. See README.md. No route is declared here: the
-# operator adds the public hostname in its own deployment change.
+# are secrets, never variables. See README.md. The split environment declares the public
+# hostname.
 [env.split]
 name = "ap-federation-observer-split"
 workers_dev = false
 preview_urls = false
-routes = []
+routes = [{ pattern = "observer.agenticprimitives.foundation", custom_domain = true }]
 
 # One object per enrolled issuer. It keeps the last reading and its witness.
 [[env.split.durable_objects.bindings]]

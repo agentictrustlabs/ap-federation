@@ -11,12 +11,8 @@ routes = []
 name = "ap-federation-commons-qbft-split"
 workers_dev = false
 preview_urls = false
-routes = []
 # Public GET /v1/head, /v1/profile and /v1/status for estates in other accounts.
-# Placeholder only: the operator chooses the hostname and deploys. Uncomment one
-# of these in place of the two settings above.
-# workers_dev = true
-# routes = [{ pattern = "<finality host>", custom_domain = true }]
+routes = [{ pattern = "commons-finality.agenticprimitives.foundation", custom_domain = true }]
 
 [[env.split.durable_objects.bindings]]
 name = "CONTINUITY"
