@@ -1,5 +1,6 @@
 // The public configuration identifies the issuer. A private RPC redeems each
 // fresh holder proof. A mailbox, delegation or signing key never comes from HTTP.
+import {workloadLeases} from './workload-lease.js';
 import { createAkcsEs256Signer } from '@agenticprimitives/key-custody';
 import {
   credentialDigestOf, issueVcJwt, parseIssuerDidWeb, bitstringStatusEntries,
@@ -64,9 +65,14 @@ function operatorPins(env:Services) {
   return pins;
 }
 
+// One per isolate, per delegation binding.
+const signingLeases=new WeakMap<object,ReturnType<typeof workloadLeases>>();
 function custodyFor(env:Services,pins:EmailPins,now:()=>number):Custody {
   const {profile,akcs} = pins;
   const access:KeyRequest = {...akcs,issuer:profile.account,purpose:'ES256_ISSUE_SHA256'};
+  let leased=signingLeases.get(env.DELEGATION);
+  if(!leased)signingLeases.set(env.DELEGATION,leased=workloadLeases(now));
+  const lease=leased;
   return {
     // A different delegated worker signs only bound connection payloads.
     // The issuer verifies the JWT against its own receipt pin before enrollment.
@@ -76,15 +82,13 @@ function custodyFor(env:Services,pins:EmailPins,now:()=>number):Custody {
       ensure(issuer===profile.account && keyId===profile.keyId);
       const signer = await createAkcsEs256Signer({
         baseUrl:akcs.baseUrl,tenantId:akcs.tenantId,
-        tokenProvider:async()=>{
-          const grant=await env.DELEGATION.workload({...access});
-          const at=now();
+        // One role token serves the key read and the signature. The evidence
+        // bound to this exact digest is still required for the signature.
+        tokenProvider:()=>lease(access,()=>env.DELEGATION.workload({...access}),(grant,at)=>
           ensure(grant.issuer===issuer && grant.purpose===access.purpose &&
             grant.baseUrl===akcs.baseUrl && grant.tenantId===akcs.tenantId && grant.keyId===akcs.keyId &&
             typeof grant.token==='string' && grant.token.length>0 && Number.isSafeInteger(grant.expiresAt) &&
-            grant.expiresAt>at && grant.expiresAt<=at+60_000);
-          return grant.token;
-        },
+            grant.expiresAt>at && grant.expiresAt<=at+60_000)),
         fetch:(url,init)=>env.AKCS.fetch(new Request(url,init)),
       },{keyId:akcs.keyId,signingPurpose:access.purpose});
       const point=signer.publicJwk();
