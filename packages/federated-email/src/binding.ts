@@ -1,6 +1,6 @@
 // Cloudflare service-binding handlers. Keep these workers private (no routes,
 // workers.dev or preview URLs). Never forward headers, query strings or errors.
-import type { IssuerConfig, EmailIssuerConfig } from './contracts.js';
+import type { IssuerConfig, EmailIssuerConfig, NameIssuerConfig } from './contracts.js';
 import { createFederatedIssuers } from './issuers.js';
 import { verifyEmailReceipt, type ReceiptBinding, type ReceiptPin } from './receipt.js';
 
@@ -40,7 +40,7 @@ function privateBinding(run:(path:string, input:unknown)=>Promise<unknown>) {
 }
 
 /** Only the authenticated private service agent can call this entrypoint. */
-export function createIssuerBinding<Proof>(config: IssuerConfig<Proof> | EmailIssuerConfig<Proof>) {
+export function createIssuerBinding<Proof>(config: IssuerConfig<Proof> | EmailIssuerConfig<Proof> | NameIssuerConfig<Proof>) {
   const service = createFederatedIssuers(config);
   return privateBinding(async (path,input)=>{
     switch (path) {
@@ -73,6 +73,19 @@ export function createEmailIssuerBinding<Proof>(config:EmailIssuerConfig<Proof>)
   return {
     fetch(request:Request): Promise<Response> {
       if (new URL(request.url).pathname === '/registered') return Promise.resolve(
+        Response.json({state:'refused'}, {status:403,headers:{'Cache-Control':'no-store'}}));
+      return service.fetch(request);
+    },
+  };
+}
+
+/** Spec 464 §4. A naming station serves `/registered` and `/offer` only. */
+export function createNameIssuerBinding<Proof>(config:NameIssuerConfig<Proof>) {
+  const service = createIssuerBinding(config);
+  return {
+    fetch(request:Request): Promise<Response> {
+      const path = new URL(request.url).pathname;
+      if (path !== '/registered' && path !== '/offer') return Promise.resolve(
         Response.json({state:'refused'}, {status:403,headers:{'Cache-Control':'no-store'}}));
       return service.fetch(request);
     },
