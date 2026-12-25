@@ -18,7 +18,7 @@ An estate in another account reads the verified head over HTTPS. Service binding
 | `GET /v1/profile` | `200 {"profile":{…}}`, the public pins and the checkpoint. The node address is left out. |
 | `GET /v1/status` | `200 {"status":{height,refusal}}`: the stored height and the last refusal as a fixed word with its time. |
 
-`/v1/head` runs the same verification as the service call, so public requests queue on the same Durable Object and spend the same gateway token. Limit the request rate before publishing a hostname. The manifest publishes no hostname yet.
+`/v1/head` uses the same verification as the service call. Public requests start at most one run in 15 seconds. In between they get that run's result, and never a head past its age limit. The service calls are not limited. Public requests still reach the same Durable Object and `/v1/status` reads it, so limit the request rate before publishing a hostname. The manifest publishes no hostname yet.
 
 ## Operation
 

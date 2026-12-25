@@ -1,5 +1,5 @@
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
-import {advance,checkpoint,profile,sameLiveHead,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
+import {advance,checkpoint,profile,requireFresh,sameLiveHead,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
 import {commonsHeaders} from './commons-reader.js';
 
 interface Environment {
@@ -8,8 +8,30 @@ interface Environment {
 }
 
 type Refusal={word:string;at:number};
+type HttpRun={head:Checkpoint|null;at:number};
+const HTTP_RUN_WINDOW_MS=15_000;
 
 export class CommonsCheckpoint extends DurableObject<Environment> {
+  #httpRun?:Promise<Checkpoint|null>;
+
+  // For the public route only. Anonymous callers start at most one verification
+  // in each window, so they cannot keep this object from the service callers.
+  async recentHead():Promise<Checkpoint|null> {
+    return this.#httpRun??=this.#keptOrVerified().finally(()=>{this.#httpRun=undefined;});
+  }
+  async #keptOrVerified():Promise<Checkpoint|null> {
+    const kept=await this.ctx.storage.get<HttpRun>('http-run');
+    if(kept&&Date.now()-kept.at<HTTP_RUN_WINDOW_MS) {
+      // A failed run is kept too. A head past its age limit is never served.
+      try {
+        if(kept.head)requireFresh(kept.head,Math.floor(Date.now()/1000));
+        return kept.head;
+      }catch{return null;}
+    }
+    const head=await this.verifiedHead();
+    await this.ctx.storage.put('http-run',{head,at:Date.now()});
+    return head;
+  }
   // Stored values only. A status read never calls the chain.
   async status():Promise<{height:number|null;refusal:Refusal|null}> {
     const head=await this.ctx.storage.get<Checkpoint>('head');
@@ -80,7 +102,8 @@ export default class CommonsReader extends WorkerEntrypoint<Environment> impleme
     }
     let head:Checkpoint|null=null;
     try {
-      const point=await this.verifiedHead();
+      const ns=this.env.CONTINUITY;
+      const point=await ns.get(ns.idFromName(profile.deploymentEpoch)).recentHead();
       // timestamp is the block header's, in unix seconds.
       if(point)head={height:point.height,hash:point.hash,stateRoot:point.stateRoot,timestamp:point.timestamp,epoch:point.epoch};
     }catch{/* an unavailable reader has no head */}

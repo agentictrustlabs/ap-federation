@@ -1,4 +1,4 @@
-import {expect,it,vi} from 'vitest';
+import {afterEach,expect,it,vi} from 'vitest';
 import CommonsReader,{CommonsCheckpoint} from '../src/commons-finality-worker.js';
 import {checkpoint,profile} from '../src/commons-qbft.js';
 
@@ -11,11 +11,21 @@ const reader=(stub:object)=>{
   const Reader=CommonsReader as unknown as new(ctx:unknown,env:unknown)=>CommonsReader;
   return new Reader({},{CONTINUITY:{idFromName:(name:string)=>name,get:()=>stub}});
 };
+const object=()=>{
+  const values=new Map<string,unknown>();
+  const Checkpoint=CommonsCheckpoint as unknown as new(ctx:unknown,env:unknown)=>CommonsCheckpoint;
+  const holder=new Checkpoint({
+    storage:{get:async(key:string)=>values.get(key),put:async(key:string,value:unknown)=>{values.set(key,value);}},
+    blockConcurrencyWhile:(work:()=>Promise<unknown>)=>work(),
+  },{}); // no read token: the reader refuses before any request
+  return {values,holder};
+};
+afterEach(()=>{vi.useRealTimers();});
 const get=(worker:CommonsReader,path:string,method='GET')=>worker.fetch(new Request('https://finality.test'+path,{method}));
 const shared=(response:Response)=>expect(response.headers.get('cache-control')).toBe('no-store');
 
 it('serves the verified head as five public fields with unix seconds',async()=>{
-  const response=await get(reader({verifiedHead:async()=>({...checkpoint,extra:'kept back'})}),'/v1/head');
+  const response=await get(reader({recentHead:async()=>({...checkpoint,extra:'kept back'})}),'/v1/head');
   expect(response.status).toBe(200);
   shared(response);
   expect(await response.json()).toEqual({head:{height:checkpoint.height,hash:checkpoint.hash,
@@ -23,8 +33,8 @@ it('serves the verified head as five public fields with unix seconds',async()=>{
 });
 
 it('answers 503 with a null head when there is none or the reader fails, without the error',async()=>{
-  for(const verifiedHead of [async()=>null,async()=>{throw Error('Bearer secret-sentinel');}]) {
-    const response=await get(reader({verifiedHead}),'/v1/head');
+  for(const recentHead of [async()=>null,async()=>{throw Error('Bearer secret-sentinel');}]) {
+    const response=await get(reader({recentHead}),'/v1/head');
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('10');
     shared(response);
@@ -45,12 +55,7 @@ it('publishes the pins and the checkpoint without the node address',async()=>{
 });
 
 it('reports the stored height and only a fixed refusal word',async()=>{
-  const values=new Map<string,unknown>();
-  const Checkpoint=CommonsCheckpoint as unknown as new(ctx:unknown,env:unknown)=>CommonsCheckpoint;
-  const holder=new Checkpoint({
-    storage:{get:async(key:string)=>values.get(key),put:async(key:string,value:unknown)=>{values.set(key,value);}},
-    blockConcurrencyWhile:(work:()=>Promise<unknown>)=>work(),
-  },{}); // no read token: the reader refuses before any request
+  const {values,holder}=object();
   const worker=reader(holder);
   expect(await (await get(worker,'/v1/status')).json()).toEqual({status:{height:null,refusal:null}});
   expect((await get(worker,'/v1/head')).status).toBe(503);
@@ -82,4 +87,51 @@ it('refuses other paths, query strings and methods before reading anything',asyn
 it('adds no method to the service binding surface',()=>{
   expect(Object.getOwnPropertyNames(CommonsReader.prototype).filter(k=>k!=='constructor').sort())
     .toEqual(['fetch','sameLiveHead','scheduled','verifiedHead']);
+});
+
+it('starts one verification for many public calls in 15 seconds, and one more after',async()=>{
+  vi.useFakeTimers({now:checkpoint.timestamp*1000});
+  const {holder}=object();
+  const run=vi.spyOn(holder,'verifiedHead').mockResolvedValue(checkpoint);
+  const worker=reader(holder);
+  const many=()=>Promise.all(Array.from({length:50},async()=>(await get(worker,'/v1/head')).status));
+  expect(new Set(await many())).toEqual(new Set([200]));
+  vi.advanceTimersByTime(14_999);
+  expect(new Set(await many())).toEqual(new Set([200]));
+  expect(run).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(1);
+  await many();
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a failed run for the window too',async()=>{
+  vi.useFakeTimers({now:checkpoint.timestamp*1000});
+  const {holder}=object();
+  const run=vi.spyOn(holder,'verifiedHead').mockResolvedValue(null);
+  const worker=reader(holder);
+  for(let i=0;i<5;i++)expect((await get(worker,'/v1/head')).status).toBe(503);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it('never serves a kept head past its age limit',async()=>{
+  // Verified 5 seconds before the block reaches maxAgeMs.
+  vi.useFakeTimers({now:checkpoint.timestamp*1000+profile.maxAgeMs-5000});
+  const {holder}=object();
+  const run=vi.spyOn(holder,'verifiedHead').mockResolvedValue(checkpoint);
+  const worker=reader(holder);
+  expect((await get(worker,'/v1/head')).status).toBe(200);
+  vi.advanceTimersByTime(5000);
+  const stale=await get(worker,'/v1/head');
+  expect(stale.status).toBe(503);
+  expect(await stale.json()).toEqual({head:null});
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it('leaves the service call to verify every time',async()=>{
+  const verifiedHead=vi.fn(async()=>checkpoint),recentHead=vi.fn();
+  const worker=reader({verifiedHead,recentHead});
+  await worker.verifiedHead();
+  await worker.verifiedHead();
+  expect(verifiedHead).toHaveBeenCalledTimes(2);
+  expect(recentHead).not.toHaveBeenCalled();
 });
