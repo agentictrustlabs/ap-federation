@@ -1,4 +1,4 @@
-# Naming station (spec 464): the issuer's private records. NAME_VAULT (secret) selects the naming pins and the object "name-issuer-v1". It reads the registration from both chains itself before it reserves or releases.
+# Naming station (spec 464): the issuer's private records. NAME_VAULT (secret) selects the naming pins and the object "name-issuer-v1". Its optional `member` (spec 465) adds the issuer's second type and is outside the ledger binding. It reads the registration from both chains itself before it reserves or releases.
 name = "ap-federation-names-vault"
 main = "../../vault/dist/worker.mjs"
 compatibility_date = "2026-06-01"
@@ -32,6 +32,10 @@ entrypoint = "VerifiedRegistration"
 [[env.split.services]]
 binding = "REGISTRATIONS"
 service = "ap-federation-names-registrations-split"
+# Spec 465 §4. The proof authority's own record of a redeemed member proof. The vault reads the subject and the request from it and not from the issuing Worker.
+[[env.split.services]]
+binding = "AUTHORITY"
+service = "ap-federation-names-authority-split"
 [[env.split.services]]
 binding = "PUBLISHED"
 service = "ap-federation-names-publication-split"

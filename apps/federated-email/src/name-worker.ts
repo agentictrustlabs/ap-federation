@@ -8,10 +8,12 @@ import {
 } from '@agenticprimitives/verifiable-credentials';
 import {
   createNameIssuerBinding, issuerQuery,
-  type NameIssuerConfig, type NameRequest, type Action, type Hex, type IssuerProfile,
+  type NameIssuerConfig, type NameRequest, type MemberRequest, type Action, type Hex, type IssuerProfile,
   type IssuerVault, type IssuerCore, type Registration,
 } from '@ap-federation/federated-email';
 import type {NameAction} from './name-authority.js';
+import {memberBinding,type MemberAction,type MemberAttestation} from './member-authority.js';
+import {memberLifetimeSeconds} from './member-station.js';
 import type {NameRelease} from './name-release.js';
 
 type Custody = NameIssuerConfig<string>['custody'];
@@ -19,16 +21,22 @@ type Akcs = {baseUrl:string;tenantId:string;keyId:string};
 type KeyRequest = Akcs & {issuer:string;purpose:'ES256_ISSUE_SHA256'};
 type SlotOrigin = Parameters<IssuerCore['createCredentialStatusHistory']>[0];
 export interface NamePins { profile:IssuerProfile; akcs:Akcs }
+/** Spec 465 §4. The member type's profile. The key and its custody are the naming issuer's. */
+export interface MemberPins { profile:IssuerProfile }
 
 /** Each interface is a private service binding. */
 export interface NameServices {
   NAME_ISSUER:string;
+  /** Spec 465 §4. Absent, this station issues names only. */
+  MEMBER_ISSUER?:string;
   AUTHORITY:{
     enrol(proof:string,registration:Registration):Promise<{state:'enrolled';operationId:Hex}|{state:'refused'}>;
     settled(operationId:Hex):Promise<{operationId:Hex;quoteDigest:Hex;subject:string;registration:Registration}|null>;
-    redeem(proof:string,action:NameAction):Promise<NameRequest|null>;
-    current(request:NameRequest,action:NameAction,profile:IssuerProfile,proof:string):Promise<boolean>;
-    confirmedUntil(request:NameRequest,action:NameAction,profile:IssuerProfile,proof:string):Promise<number>;
+    redeem(proof:string,action:NameAction|MemberAction):Promise<NameRequest|MemberRequest|null>;
+    current(request:NameRequest|MemberRequest,action:NameAction|MemberAction,profile:IssuerProfile,proof:string):Promise<boolean>;
+    confirmedUntil(request:NameRequest|MemberRequest,action:NameAction|MemberAction,profile:IssuerProfile,proof:string):Promise<number>;
+    /** The authority's own record of a redeemed member proof. Read by the issuer vault. */
+    attested(ref:{requestDigest:string;operationId:string}):Promise<MemberAttestation|null>;
   };
   /** Reads both chains at blocks their consensus proved final (name-registration.ts). */
   REGISTRATIONS:Pick<IssuerCore,'verifyNameRegistration'> & {
@@ -61,6 +69,25 @@ function operatorPins(env:NameServices) {
     Object.keys(key).sort().join(' ')==='crv kty x y' && key.kty==='EC' && key.crv==='P-256' &&
     [key.x,key.y].every(x=>typeof x==='string' && /^[a-zA-Z0-9_-]{43}$/.test(x)) &&
     [profile.rootDigest,profile.frameworkDigest,profile.pins.policyDigest,profile.pins.definitionDigest].every(hash));
+  return pins;
+}
+
+/** The member profile is the naming issuer's second type: its account, DID,
+ * key and lists are the naming profile's, its definition and grant are its own. */
+function memberPins(env:NameServices,naming:IssuerProfile):MemberPins|undefined {
+  if(env.MEMBER_ISSUER===undefined)return undefined;
+  const pins:MemberPins=JSON.parse(env.MEMBER_ISSUER);
+  const p=pins.profile;
+  ensure(Object.keys(pins).join(' ')==='profile' && p && typeof p==='object' &&
+    Object.keys(p).sort().join(' ')===Object.keys(naming).sort().join(' ') &&
+    p.account===naming.account && p.did===naming.did && p.keyId===naming.keyId &&
+    credentialDigestOf(p.publicKeyJwk)===credentialDigestOf(naming.publicKeyJwk) &&
+    p.revocationList===naming.revocationList && p.suspensionList===naming.suspensionList && p.tokenList===naming.tokenList &&
+    p.frameworkDigest===naming.frameworkDigest && p.lifetimeSeconds===memberLifetimeSeconds &&
+    typeof p.typeId==='string' && p.typeId!==naming.typeId &&
+    [p.rootDigest,p.frameworkDigest,p.pins.policyDigest,p.pins.definitionDigest].every(hash) &&
+    p.rootDigest!==naming.rootDigest && p.pins.definitionDigest!==naming.pins.definitionDigest &&
+    p.pins.policyDigest!==naming.pins.policyDigest);
   return pins;
 }
 
@@ -126,10 +153,11 @@ async function body(request:Request,limit:number) {
 export function nameWorker(env:NameServices, now:()=>number=Date.now, release?:NameRelease) {
   const pins=operatorPins(env);
   const {profile}=pins;
+  const member=memberPins(env,profile)?.profile;
   // Never share a holder proof between concurrent or retried requests.
   const forRequest=()=>{
     let redeemed='';
-    let holder:{action:NameAction;request:NameRequest}|undefined;
+    let holder:{action:NameAction;request:NameRequest}|{action:MemberAction;request:MemberRequest}|undefined;
     let clear:(()=>void)|undefined;
     const began=now();
     // Stage names and elapsed time for the operator's live tail. No request data.
@@ -139,21 +167,40 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now, release?:N
         typeof action.reference==='string');
       return {operation:action.operation,purpose:action.purpose,issuer:action.issuer,reference:action.reference};
     };
+    // Spec 465 §4. No caller names a membership's operation. Before the proof
+    // is redeemed the reference is absent and the authority requires the id
+    // it recomputes. Afterwards it is the id of the request that was redeemed.
+    const membership=(action:Action):MemberAction=>{
+      const {operation,purpose,issuer,reference}=action;
+      ensure(member && purpose==='estate.member' && (operation==='member'||operation==='offer'));
+      if(operation==='offer'){
+        ensure(typeof reference==='string');
+        return {operation,purpose,issuer,reference};
+      }
+      ensure(reference===undefined);
+      const known=holder?.action.purpose==='estate.member'?holder.request.operationId:undefined;
+      return {operation,purpose,issuer,...(known?{reference:known}:{})};
+    };
     const store=env.ISSUER_VAULT;
     const vault:IssuerVault={
       read:key=>store.read(key),status:key=>store.status(key),enroll:(...args)=>store.enroll(...args),
       async reserve(key,r) {
         // The vault asks back, through the release, whether this exact
         // reservation still has a live holder proof. Open it for this request only.
-        ensure(holder&&holder.action.operation==='registered'&&!clear);
-        try{clear=release?.enter(r,{...holder,proof:redeemed,profile});}
+        // A reservation of one type is opened only by a proof of that type, under that type's profile.
+        ensure(holder&&!clear&&(r.type==='NameRegistered'
+          ? holder.action.purpose==='name.register'&&holder.action.operation==='registered'
+          : r.type==='EstateMember'&&!!member&&holder.action.purpose==='estate.member'&&holder.action.operation==='member'));
+        try{clear=release?.enter(r,{...holder,proof:redeemed,profile:r.type==='EstateMember'?member!:profile});}
         catch(e){trace('release_enter_refused');throw e;}
         try{return await store.reserve(key,r);}
         catch(e){trace('vault_reserve_refused');throw e;}
       },
     };
     const api=createNameIssuerBinding<string>({
-      now,trace,profiles:{NameRegistered:profile},vaults:{NameRegistered:vault},
+      now,trace,profiles:{NameRegistered:profile,...(member?{EstateMember:member}:{})},
+      // One issuer, one vault: both types allocate from the same status lists.
+      vaults:{NameRegistered:vault,...(member?{EstateMember:vault}:{})},
       custody:custodyFor(env,pins,now),
       settled:operationId=>env.AUTHORITY.settled(operationId),
       core:{
@@ -165,17 +212,30 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now, release?:N
       },
       async authorize(proof,action) {
         ensure(typeof proof==='string' && proof.length>0 && proof.length<=16_384 && !/\s/.test(proof));
+        if(action.purpose==='estate.member'){
+          const asked=membership(action);
+          const answer=await env.AUTHORITY.redeem(proof,asked);
+          if (!answer) return null;
+          ensure(Object.keys(answer).sort().join(' ')===memberBinding);
+          const request=answer as MemberRequest;
+          redeemed=proof;
+          holder={action:asked.operation==='member'?{...asked,reference:request.operationId}:asked,request};
+          return request;
+        }
         const wanted=named(action);
-        const request=await env.AUTHORITY.redeem(proof,wanted);
-        if (!request) return null;
-        ensure(Object.keys(request).sort().join(' ')==='audience estate holder name operationId origin quoteDigest request subject validUntil');
+        const answer=await env.AUTHORITY.redeem(proof,wanted);
+        if (!answer) return null;
+        ensure(Object.keys(answer).sort().join(' ')==='audience estate holder name operationId origin quoteDigest request subject validUntil');
+        const request=answer as NameRequest;
         redeemed=proof;
         holder={action:wanted,request};
         return request;
       },
       async current(request,action,p) {
         if(!('operationId' in request) || !redeemed)return false;
-        return env.AUTHORITY.current(request,named(action),p,redeemed);
+        if(action.purpose==='estate.member')
+          return !('quoteDigest' in request) && env.AUTHORITY.current(request,membership(action),p,redeemed);
+        return 'quoteDigest' in request && env.AUTHORITY.current(request,named(action),p,redeemed);
       },
     });
     return {async fetch(request:Request){
@@ -190,6 +250,16 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now, release?:N
       if(request.method==='POST' && !request.body && audience && /^0x[0-9a-f]{40}$/.test(audience)) {
         try {
           await env.TRUST.resolveProtectedRole('NameRegistered',issuerQuery('NameRegistered',profile,audience,Math.floor(now()/1000)));
+        } catch { /* The authenticated operation runs its own full checks. */ }
+      }
+      return new Response(null,{status:204,headers:{'cache-control':'no-store'}});
+    }
+    // The same for the member type, when this station carries it.
+    if (request.url==='https://issuers.internal/prepare-member') {
+      const audience=request.headers.get('x-ap-audience');
+      if(member && request.method==='POST' && !request.body && audience && /^0x[0-9a-f]{40}$/.test(audience)) {
+        try {
+          await env.TRUST.resolveProtectedRole('EstateMember',issuerQuery('EstateMember',member,audience,Math.floor(now()/1000)));
         } catch { /* The authenticated operation runs its own full checks. */ }
       }
       return new Response(null,{status:204,headers:{'cache-control':'no-store'}});
