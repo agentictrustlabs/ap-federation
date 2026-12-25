@@ -19,20 +19,26 @@ export interface NameRegistrationReaders {
   origin(chain:OriginChain):{client:Client; headers:HeaderReader; final():Promise<Checkpoint|null>}|null;
   digest(value:object):Hex;
   maxFinalityLagSeconds:number;
+  /** One fixed word per stage for the operator. Never a value, address or client option. */
+  trace?(stage:string):void;
 }
 const refused={ok:false} as const;
 const point=(p:Checkpoint)=>({number:BigInt(p.height),hash:p.hash,timestamp:BigInt(p.timestamp)});
 
 export function nameRegistrationVerifier(readers:NameRegistrationReaders) {
   return async function verify(evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
+    const trace=(stage:string)=>readers.trace?.(stage);
+    let stage='inputs';
     try {
       const act=evidence.origin;
       const chain=act && Object.hasOwn(originChains,act.originChainId) ? originChains[act.originChainId] : undefined;
       const origin=chain && readers.origin(chain);
-      if (!act || !chain || !origin || evidence.chainId!==commonsCoin.chainId) return refused;
+      if (!act || !chain || !origin || evidence.chainId!==commonsCoin.chainId) { trace('refused_inputs'); return refused; }
+      stage='final_heads';
       // One final block per chain for the whole check.
       const [commonsHead,originHead]=await Promise.all([readers.commonsFinal(),origin.final()]);
-      if (!commonsHead || !originHead) return refused;
+      if (!commonsHead || !originHead) { trace(commonsHead?'refused_no_origin_head':'refused_no_commons_head'); return refused; }
+      stage='registration';
       const final=point(commonsHead);
       // Core asks for the `finalized` tag. On a QBFT chain that is the head
       // whose seals this station verified, never the gateway's own answer.
@@ -50,12 +56,14 @@ export function nameRegistrationVerifier(readers:NameRegistrationReaders) {
         client, chainId:commonsCoin.chainId, registry:commonsCoin.registry, subject, nowSeconds,
         maxFinalityLagSeconds:readers.maxFinalityLagSeconds,
         async verifyBinding({subject:s,owner,finalizedBlock}) {
-          if (finalizedBlock.number!==final.number || finalizedBlock.hash!==final.hash) return null;
+          if (finalizedBlock.number!==final.number || finalizedBlock.hash!==final.hash) { trace('binding_other_final_block'); return null; }
+          stage='origin_block';
           // The block that holds the payment carries the pinned validators' seals.
           const [genesis,header]=await Promise.all([origin.headers.header(0),origin.headers.header(Number(act.originBlockNumber))]);
           const sealed=await chain.qbft.checkBlock(header,Number(act.originBlockNumber),chain.qbft.checkGenesis(genesis),nowSeconds);
-          if (sealed.hash!==act.originBlockHash || sealed.height>originHead.height) return null;
-          return verifyOriginAct({
+          if (sealed.hash!==act.originBlockHash || sealed.height>originHead.height) { trace(sealed.hash!==act.originBlockHash?'binding_other_origin_block':'binding_origin_block_not_final'); return null; }
+          stage='origin_act';
+          const bound=await verifyOriginAct({
             evidence:act, registration:evidence, subject:s, owner,
             pins:{commons:commonsCoin,origins:{[chain.qbft.profile.chainId]:{credits:chain.credits,bridge:chain.bridge}}},
             commons:readers.commons, origin:origin.client,
@@ -63,12 +71,15 @@ export function nameRegistrationVerifier(readers:NameRegistrationReaders) {
             originFinal:{number:BigInt(originHead.height),hash:originHead.hash},
             digest:readers.digest,
           });
+          if(!bound)trace('binding_origin_act_refused');
+          stage='registration_after_binding';
+          return bound;
         },
       });
-      if (!result.ok) return refused;
+      if (!result.ok) { trace('refused_registration_at_'+stage); return refused; }
       return {ok:true,node:result.node,owner:result.owner as Hex,epoch:result.epoch,binding:result.binding,
         finalizedBlockHash:result.finalizedBlockHash,finalizedBlockNumber:result.finalizedBlockNumber} as const;
-    } catch { return refused; }
+    } catch { trace('threw_at_'+stage); return refused; }
   };
 }
 

@@ -62,6 +62,7 @@ async function verifyRegistration(env:Environment,evidence:Registration,subject:
     },
     digest:credentialDigestOf,
     maxFinalityLagSeconds:commons.maxAgeMs/1000,
+    trace:stage=>console.log(JSON.stringify({registrations:'name',stage})),
   });
   return verify(evidence,subject,nowSeconds);
 }
