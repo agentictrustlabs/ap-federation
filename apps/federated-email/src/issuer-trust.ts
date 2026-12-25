@@ -37,11 +37,16 @@ export interface GrantStatus {
 export const endorsementMargin=15;
 /** Start a new read this long before the kept decision stops being usable. */
 export const refreshAhead=20;
+// A read-ahead that reached no decision is not started again for this long.
+// Started again at every tick, refused reads spent the status signer's request limit.
+export const aheadWaitMs=12_000;
 export interface Decided {leafDigest:Hex;path:{role:string;subject:string}[]}
 export class RecentEndorsements {
   #pair?:{scope:Hex;until:number;records:SignedStatus[];point:Checkpoint;decided?:Decided};
   /** The one read in flight for this isolate, so that callers share it. */
   reading?:Promise<unknown>;
+  /** When the last read-ahead reached no decision, in milliseconds. */
+  aheadFailed?:number;
   #live(scope:Hex,when:number,now:()=>number){
     const p=this.#pair;
     if(p&&p.scope===scope&&p.until>now()+endorsementMargin&&p.records.every(({record})=>record.query.at<=when))return p;
@@ -388,8 +393,10 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
       if(first.decision==='match'){
         // Read ahead after answering, so that the next caller does not wait.
         // A read that fails changes nothing: the kept decision stays until its own end.
-        if(kept&&recent&&options.background&&!recent.reading&&kept.until-now()<endorsementMargin+refreshAhead)
-          options.background(shared(once(type,{...expected,now:now()} as typeof inputQuery,false)).catch(()=>undefined));
+        if(kept&&recent&&options.background&&!recent.reading&&kept.until-now()<endorsementMargin+refreshAhead&&
+            !(recent.aheadFailed!==undefined&&Date.now()-recent.aheadFailed<aheadWaitMs))
+          options.background(shared(once(type,{...expected,now:now()} as typeof inputQuery,false)).then(
+            out=>{recent.aheadFailed=out.decision==='match'?undefined:Date.now();},()=>{recent.aheadFailed=Date.now();}));
         return first;
       }
       if(first.decision!=='indeterminate'||!Number.isSafeInteger(inputQuery?.now)||now()-inputQuery.now>8)return first;
