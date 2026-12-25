@@ -12,7 +12,7 @@
     "deploy:ligonier": "node ../../scripts/wrangler-deploy.mjs --env ligonier"
   },
   "dependencies": {
-    "@agenticprimitives/a2a": "0.0.0-alpha.55",
+    "@agenticprimitives/a2a": "0.0.0-alpha.56",
     "@agenticprimitives/admission": "0.0.0-alpha.27",
     "@agenticprimitives/registry-kit": "0.0.0-alpha.34",
     "@ap-federation/key-service-account": "workspace:*",
