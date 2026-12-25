@@ -19,7 +19,9 @@ The request is `application/json`, at most 512 bytes, with exactly those three m
 
 A 404 carries no reason. An issuer that is not enrolled, a commitment that is not on chain, a list that does not verify and a key service that did not answer are indistinguishable from outside.
 
-One reading serves both calls. `observe` returns the kept readback and `observation` returns the witness signed over that same readback, until the reading is four minutes old. Only then does either call read again, once, whoever asks. Inside four minutes every caller gets the same `receiptDigest`, so no caller can change what an issuer has confirmed. `observe` never calls the key service.
+One reading serves both calls. `observe` returns the kept readback and `observation` returns the witness signed over that same readback, until the reading is three minutes old (`KEEP_MS`, 180 000 ms). Only then does either call read again, once, whoever asks. Inside three minutes every caller gets the same `receiptDigest`, so no caller can change what an issuer has confirmed. `observe` never calls the key service.
+
+Estates should tick every two minutes. A witness is valid for 300 seconds from its read, so with a three-minute keep and a two-minute tick the estate always holds a witness with at least 60 seconds of life when the next reading appears.
 
 A request for another sequence or commitment of the same issuer replaces the kept reading only when its own read succeeds, and that requires the new commitment to be the issuer's on chain at the proved block. A stale or invented commitment reads nothing and evicts nothing.
 

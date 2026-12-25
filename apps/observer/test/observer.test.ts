@@ -261,7 +261,7 @@ describe('negative twins of the read: any mismatch answers nothing', () => {
 });
 
 describe('the keeper', () => {
-  it('keeps a witness for four minutes, then reads and signs again', async () => {
+  it('keeps a witness for three minutes, then reads and signs again', async () => {
     const w = await world();
     const { keeper, counts } = observerOf(w);
     const first = (await keeper.observation(input))!;
@@ -282,23 +282,23 @@ describe('the keeper', () => {
     expect(second.signature).not.toBe(first.signature);
     expect(await verifyAsVault(vault(w), { ...binding, receiptDigest: second.receiptDigest }, second)).not.toBeNull();
   });
-  it('one reading serves both calls for four minutes: repeated outside calls get the identical readback and witness', async () => {
+  it('one reading serves both calls for three minutes: repeated outside calls get the identical readback and witness', async () => {
     const w = await world();
     const { keeper, counts } = observerOf(w);
     const readback = await keeper.observe(input);
     const witness = (await keeper.observation(input))!;
     expect(witness.receiptDigest).toBe(issuerStatusReadbackDigest(readback));
-    for (const step of [1, 59_000, 61_000, 60_000, 59_999]) {
+    for (const step of [1, 59_000, 61_000, 59_999]) {
       w.advance(step);
       for (let i = 0; i < 5; i++) {
         expect(await keeper.observe(input)).toEqual(readback);
         expect(await keeper.observation(input)).toEqual(witness);
       }
     }
-    // Exactly four minutes old, after fifty outside calls: still the one read and the one signature.
+    // Exactly three minutes old, after forty outside calls: still the one read and the one signature.
     expect(w.now() - readback!.observedAtMs).toBe(KEEP_MS);
     expect(counts).toEqual({ reads: 1, signs: 1 });
-    // Past four minutes either call reads again, once, and the witness is of that same new reading.
+    // Past three minutes either call reads again, once, and the witness is of that same new reading.
     w.advance(1);
     const [next, again] = await Promise.all([keeper.observe(input), keeper.observe(input)]);
     expect(again).toEqual(next);

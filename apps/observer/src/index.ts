@@ -4,7 +4,7 @@
 //   POST /v1/observe      { issuer, sequence, commitment } → IssuerStatusReadbackV1, or 404
 //   POST /v1/observation  { issuer, sequence, commitment } → IssuerPublicationWitnessV1, or 404
 //
-// Both answer from one kept reading per issuer for four minutes. Past the
+// Both answer from one kept reading per issuer for three minutes. Past the
 // issuer's request budget the answer is 429.
 //
 // The same two calls are RPC methods of the default entrypoint for a service
