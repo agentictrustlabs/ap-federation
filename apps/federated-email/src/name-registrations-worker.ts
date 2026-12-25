@@ -7,6 +7,8 @@ import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
+import {locateRegistration} from './name-locator.js';
+import {commonsCoin} from './origin-chains.js';
 import {originChains} from './origin-chains.js';
 import type {Checkpoint} from './qbft-chain.js';
 import type {NameServices} from './name-worker.js';
@@ -67,6 +69,14 @@ async function verifyRegistration(env:Environment,evidence:Registration,subject:
 export default class NameRegistrations extends WorkerEntrypoint<Environment> {
   async verifyNameRegistration(evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
     return verifyRegistration(this.env,evidence,subject,nowSeconds);
+  }
+  /** Spec 464 §3. Public coordinates of a name this subject owns, or null.
+   * A search of contract state and two blocks' receipts. It grants nothing. */
+  async locateName(name:string,subject:{chainId:number;account:Hex}) {
+    return locateRegistration({name,subject,
+      pins:{commons:commonsCoin,origins:Object.fromEntries(Object.entries(originChains).map(([id,c])=>[id,{credits:c.credits,bridge:c.bridge}]))},
+      commons:chainClient(commons.rpc,this.env.COMMONS_RPC_TOKEN),
+      origin:id=>{const read=reads(this.env,id);return read?chainClient(read.rpc,read.token):null;}});
   }
   /** Keep each origin checkpoint near its head so a request replays little. */
   override async scheduled() {

@@ -86,6 +86,8 @@ async function setup() {
       state.chainReads++;
       return state.bound&&subject.account===reg.owner ? {ok:true,node:word('6'),owner:reg.owner,epoch:reg.epoch,binding:word('5'),
         finalizedBlockHash:word('7'),finalizedBlockNumber:12n} : {ok:false};
+    },async locateName(name,subject){
+      return name===registration.name&&subject.account===registration.owner&&subject.chainId===registration.origin!.originChainId?registration:null;
     }},
     TRUST:{
       async checkIssuanceProfile(){return {decision:'match'};},
@@ -216,4 +218,18 @@ it('issues through the private vault only while the holder release is live and t
   // A repeat finds the sealed record and signs nothing.
   expect(await registered()).toEqual(recorded);
   expect(f.state.signatures).toBe(1);
+});
+
+it('answers where an owned name was registered in the form the enrolment accepts, and nothing else',async()=>{
+  const f=await setup();
+  const subject='eip155:'+f.registration.origin!.originChainId+':'+f.registration.owner;
+  const found=await f.post('locate-name',{name:f.registration.name,subject});
+  expect(found.status).toBe(200);
+  expect(found.body).toEqual({state:'located',registration:f.wire(f.registration)});
+  // The answer goes straight into the enrolment.
+  expect((await f.post('enrol-name',{proof:await f.proof('enrol'),registration:(found.body as unknown as {registration:object}).registration})).status).toBe(200);
+  expect((await f.post('locate-name',{name:'another-name.me',subject})).status).toBe(404);
+  expect((await f.post('locate-name',{name:f.registration.name,subject:'eip155:1:0x'+'9'.repeat(40)})).status).toBe(404);
+  for(const bad of [{name:f.registration.name},{name:'Bad.me',subject},{name:f.registration.name,subject:f.registration.owner},
+    {name:f.registration.name,subject,extra:1}]) expect((await f.post('locate-name',bad)).status).toBe(403);
 });

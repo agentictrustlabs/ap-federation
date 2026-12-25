@@ -31,7 +31,9 @@ export interface NameServices {
     confirmedUntil(request:NameRequest,action:NameAction,profile:IssuerProfile,proof:string):Promise<number>;
   };
   /** Reads both chains at blocks their consensus proved final (name-registration.ts). */
-  REGISTRATIONS:Pick<IssuerCore,'verifyNameRegistration'>;
+  REGISTRATIONS:Pick<IssuerCore,'verifyNameRegistration'> & {
+    locateName(name:string,subject:{chainId:number;account:Hex}):Promise<Registration|null>;
+  };
   TRUST:Pick<IssuerCore,'resolveProtectedRole'|'checkIssuanceProfile'>;
   ISSUER_VAULT:IssuerVault & {createCredentialStatusHistory(origin:SlotOrigin):Promise<object>};
   DELEGATION:Pick<Custody,'issuanceEvidence'> & {
@@ -191,6 +193,22 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now, release?:N
         } catch { /* The authenticated operation runs its own full checks. */ }
       }
       return new Response(null,{status:204,headers:{'cache-control':'no-store'}});
+    }
+    // Private binding only. Where a name the subject owns was registered: public
+    // chain coordinates and nothing else. Every later step checks them again.
+    if (request.url==='https://issuers.internal/locate-name') {
+      try {
+        const input=await body(request,512);
+        const subject=/^eip155:([1-9]\d{0,15}):(0x[0-9a-f]{40})$/.exec(typeof input.subject==='string'?input.subject:'');
+        ensure(Object.keys(input).sort().join(' ')==='name subject' && subject && typeof input.name==='string' &&
+          /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(input.name));
+        const found=await env.REGISTRATIONS.locateName(input.name,{chainId:Number(subject[1]),account:subject[2] as Hex});
+        const headers={'cache-control':'no-store','x-content-type-options':'nosniff'};
+        if(!found?.origin) return Response.json({state:'unknown'},{status:404,headers});
+        const {origin:act,...commons}=found;
+        return Response.json({state:'located',registration:{...commons,epoch:commons.epoch.toString(),blockNumber:commons.blockNumber.toString(),
+          origin:{...act,originBlockNumber:act.originBlockNumber.toString()}}},{headers});
+      } catch { return refused(); }
     }
     if (request.url==='https://issuers.internal/enrol-name') {
       try {
