@@ -1,5 +1,5 @@
 import {expect,it,vi} from 'vitest';
-import {issuerTrustDecisions,issuerTrustWorker,keepAfterFailure,keepEvery,pinsFor} from '../src/issuer-trust-worker.js';
+import {issuerTrustDecisions,issuerTrustWorker,keepAfterFailure,keepEvery,keepWhileAsked,pinsFor} from '../src/issuer-trust-worker.js';
 import {refreshAhead,type Core} from '../src/issuer-trust.js';
 
 vi.mock('cloudflare:workers',()=>({
@@ -41,19 +41,17 @@ it('sends every caller to the one holder when it is bound',async()=>{
   expect(await broken.resolveProtectedRole('EmailVerified' as never,{now:7} as never)).toEqual({decision:'indeterminate'});
 });
 
-it('keeps the stored question current after a restart, whatever the read answers',async()=>{
+it('keeps a decision current only while callers ask, and waits after a read that reached none',async()=>{
   const Decisions=issuerTrustDecisions(core);
   let alarm:number|null=null;
   const state={storage:{getAlarm:async()=>alarm,setAlarm:async(at:number)=>{alarm=at;},
     get:async(key:string)=>key==='question'?['EmailVerified',{now:1}]:undefined,put:async()=>{}},waitUntil(){}};
-  // A new instance has no memory. The alarm reads the stored question, asks it again and schedules the next read.
+  // A new instance has had no caller. Its alarm asks nothing and schedules nothing.
   const held=new Decisions(state as never,{EMAIL_TRUST_PINS:'not json'} as never);
-  const before=Date.now();
   await held.alarm!();
-  // This read reached no decision (the pins are not readable). The next one waits,
-  // so that refused reads cannot spend the status signer's request limit.
-  expect(alarm).toBeGreaterThanOrEqual(before+keepAfterFailure);
+  expect(alarm).toBeNull();
   expect(keepAfterFailure).toBeGreaterThan(keepEvery*4);
+  expect(keepWhileAsked).toBeGreaterThanOrEqual(60_000);
 });
 
 // Spec 465 §4. The member type has its own pins setting and its own holder.

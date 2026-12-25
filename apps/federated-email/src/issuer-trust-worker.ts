@@ -43,6 +43,11 @@ export const keepEvery=5_000;
 // so the next read was refused as well, and no decision was ever kept. Two
 // kept decisions at one station (spec 465 §4) made that state permanent.
 export const keepAfterFailure=25_000;
+// A decision is kept current only while callers ask: for this long after the
+// last question. Kept around the clock, two decisions at one station asked the
+// status signer for more than its request limit allows, with nobody waiting.
+// The member decision is not kept at all. It is read when it is asked for.
+export const keepWhileAsked=180_000;
 const question=([type,query]:RoleArgs)=>JSON.stringify([type,{...query,now:0}]);
 // One set of pins per type, chosen by the type asked about and never by the
 // query. The name of the setting and the station inside it must agree.
@@ -59,6 +64,7 @@ export function issuerTrustDecisions(core:Core):new(ctx:DurableObjectState,env:E
   return class extends DurableObject<Environment> implements Role {
     readonly #recent=new RecentEndorsements();
     #last?:RoleArgs;
+    #asked=0;
     #decide(...args:RoleArgs) {
       const pins=pinsFor(this.env,args[0]);
       return createIssuerTrust(pins,core,this.env.ROLE_STATUS,{
@@ -72,14 +78,16 @@ export function issuerTrustDecisions(core:Core):new(ctx:DurableObjectState,env:E
         if(out.decision==='match'){
           if(!this.#last||question(this.#last)!==question(args))await this.ctx.storage.put('question',args);
           this.#last=args;
-          if(await this.ctx.storage.getAlarm()===null)await this.ctx.storage.setAlarm(Date.now()+keepEvery);
+          this.#asked=Date.now();
+          if(args[0]!==member&&await this.ctx.storage.getAlarm()===null)await this.ctx.storage.setAlarm(Date.now()+keepEvery);
         }
         return out;
       }catch{return undecided;}
     }
     override async alarm() {
       const last=this.#last??=await this.ctx.storage.get<RoleArgs>('question');
-      if(!last)return;
+      // No caller since this object started, or none for a while: stop. The next question starts it again.
+      if(!last||last[0]===member||Date.now()-this.#asked>keepWhileAsked)return;
       const [type,query]=last;
       // A failed read never ends the schedule.
       const kept=await (async()=>this.#decide(type,{...query,now:Math.floor(Date.now()/1000)}))().then(out=>out.decision==='match',()=>false);
