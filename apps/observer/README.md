@@ -119,7 +119,7 @@ pnpm --filter @ap-federation/observer test
 (cd apps/observer && node ../../scripts/wrangler-deploy.mjs --env split --dry-run)
 ```
 
-The dry run bundles the Worker and uploads nothing. [The manifest](wrangler.toml) declares no route. The operator adds the public hostname in its own deployment change.
+The dry run bundles the Worker and uploads nothing. [The manifest](wrangler.toml) declares the public hostname `observer.agenticprimitives.foundation` for the split environment.
 
 Read-only checks against a deployment:
 
