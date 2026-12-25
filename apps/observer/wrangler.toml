@@ -1,0 +1,32 @@
+name = "ap-federation-observer"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+# The operator supplies OBSERVER and OBSERVER_ENROLMENT (public references),
+# the caller token AKCS_TOKEN_<TENANT> and each row's RPC read token. Tokens
+# are secrets, never variables. See README.md. No route is declared here: the
+# operator adds the public hostname in its own deployment change.
+[env.split]
+name = "ap-federation-observer-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+# One object per enrolled issuer. It keeps the last reading and its witness.
+[[env.split.durable_objects.bindings]]
+name = "WITNESSES"
+class_name = "IssuerWitness"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["IssuerWitness"]
+
+# A town chain's finality service in the same account is bound by the name an
+# enrolment row gives in `chain.finality.binding`. Placeholder, not deployed:
+# [[env.split.services]]
+# binding = "TOWN_FINALITY_EXAMPLE"
+# service = "example-town-qbft"
