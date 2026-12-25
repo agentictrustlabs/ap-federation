@@ -4,7 +4,9 @@
 name = "ap-federation-names-registrations"
 main = "../../src/name-registrations-worker.ts"
 compatibility_date = "2026-09-01"
-compatibility_flags = ["nodejs_compat"]
+# An origin chain's gateway can be a Worker of the same account: read it over the
+# public internet, as any other reader would.
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 workers_dev = false
 preview_urls = false
 routes = []
