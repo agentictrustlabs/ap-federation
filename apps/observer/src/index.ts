@@ -4,6 +4,9 @@
 //   POST /v1/observe      { issuer, sequence, commitment } → IssuerStatusReadbackV1, or 404
 //   POST /v1/observation  { issuer, sequence, commitment } → IssuerPublicationWitnessV1, or 404
 //
+// Both answer from one kept reading per issuer for four minutes. Past the
+// issuer's request budget the answer is 429.
+//
 // The same two calls are RPC methods of the default entrypoint for a service
 // binding. A 404 carries no reason: an issuer that is not enrolled, a
 // commitment that is not on chain, a list that does not verify and a key
@@ -16,7 +19,7 @@ import { keyServiceAccount } from '@ap-federation/key-service-account';
 import type { IssuerPublicationWitnessV1, IssuerStatusReadbackV1 } from '@agenticprimitives/verifiable-credentials';
 import { createChainReader, httpFinality, jsonRpc, type Finality } from './chain.js';
 import { parseEnrolment, parseObserverPins, type EnrolmentRow, type ObserverPins } from './enrolment.js';
-import { createKeeper, type Kept } from './keeper.js';
+import { createKeeper, LIMITED, type Kept, type Limited } from './keeper.js';
 import { observeIssuer, parseObserveInput, publicRead, witnessFor, type ObserveInput, type WitnessSigner } from './observe.js';
 
 export interface Environment {
@@ -91,10 +94,10 @@ export class IssuerWitness extends DurableObject<Environment> {
     this.#keepers.set(issuer, keeper);
     return keeper;
   }
-  async observe(input: ObserveInput): Promise<IssuerStatusReadbackV1 | null> {
+  async observe(input: ObserveInput): Promise<IssuerStatusReadbackV1 | null | Limited> {
     try { return await this.#keeper(input.issuer)?.observe(input) ?? null; } catch { return null; }
   }
-  async observation(input: ObserveInput): Promise<IssuerPublicationWitnessV1 | null> {
+  async observation(input: ObserveInput): Promise<IssuerPublicationWitnessV1 | null | Limited> {
     try { return await this.#keeper(input.issuer)?.observation(input) ?? null; } catch { return null; }
   }
 }
@@ -127,19 +130,21 @@ export default class Observer extends WorkerEntrypoint<Environment> {
     const ns = this.env.WITNESSES;
     return { input, object: ns.get(ns.idFromName(input.issuer)) };
   }
-  async observe(value: unknown): Promise<IssuerStatusReadbackV1 | null> {
+  async #ask(call: 'observe' | 'observation', value: unknown): Promise<object | null | Limited> {
     try {
       const target = this.#stub(value);
-      const readback = target ? await target.object.observe(target.input) : null;
-      return readback ? structuredClone(readback) as IssuerStatusReadbackV1 : null;
+      const answer = target ? await target.object[call](target.input) : null;
+      return answer === LIMITED ? LIMITED : answer ? structuredClone(answer) as object : null;
     } catch { return null; }
   }
+  /** The service-binding calls answer the record or null. Over budget is null here and 429 over HTTP. */
+  async observe(value: unknown): Promise<IssuerStatusReadbackV1 | null> {
+    const answer = await this.#ask('observe', value);
+    return answer === LIMITED ? null : answer as IssuerStatusReadbackV1 | null;
+  }
   async observation(value: unknown): Promise<IssuerPublicationWitnessV1 | null> {
-    try {
-      const target = this.#stub(value);
-      const witness = target ? await target.object.observation(target.input) : null;
-      return witness ? structuredClone(witness) as IssuerPublicationWitnessV1 : null;
-    } catch { return null; }
+    const answer = await this.#ask('observation', value);
+    return answer === LIMITED ? null : answer as IssuerPublicationWitnessV1 | null;
   }
   override async fetch(request: Request): Promise<Response> {
     try {
@@ -147,7 +152,8 @@ export default class Observer extends WorkerEntrypoint<Environment> {
       const call = url.pathname === '/v1/observe' ? 'observe' : url.pathname === '/v1/observation' ? 'observation' : null;
       if (!call || url.search) return nothing();
       if (request.method !== 'POST') return nothing(405);
-      const answer = await this[call](await smallJson(request));
+      const answer = await this.#ask(call, await smallJson(request));
+      if (answer === LIMITED) return nothing(429);
       if (!answer) return nothing();
       return new Response(JSON.stringify(answer), {
         status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },

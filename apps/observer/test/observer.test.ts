@@ -5,12 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   issuerPublicationObservationDigest, issuerPublicationWitnessRef, issuerStatusReadbackDigest,
   parseIssuerPublicationWitness, parseIssuerStatusReadback,
+  type IssuerPublicationWitnessV1, type IssuerStatusReadbackV1,
 } from '@agenticprimitives/verifiable-credentials';
 import { hashMessage, keccak256, recoverAddress, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { createChainReader } from '../src/chain.js';
 import { parseEnrolment, parseObserverPins, type Hex32 } from '../src/enrolment.js';
-import { createKeeper, OBSERVE_KEEP_MS, RETRY_AFTER_MS, WITNESS_KEEP_MS, type Kept } from '../src/keeper.js';
+import { BUDGET, BUDGET_WINDOW_MS, createKeeper, KEEP_MS, LIMITED, RETRY_AFTER_MS, type Kept } from '../src/keeper.js';
 import { observeIssuer, parseObserveInput, publicRead, witnessFor, type WitnessSigner } from '../src/observe.js';
 import { jcsSha256, verifyAsVault, type VerifierChain } from './vault-rules.js';
 import {
@@ -32,13 +33,18 @@ function observerOf(w: World) {
   const signer: WitnessSigner = { sign: (digest) => w.state.signerKey.signMessage({ message: { raw: digest } }) };
   let stored: Kept | undefined;
   const read = () => observeIssuer(w.row, input, { view, read: publicRead(home, w.homeFetch), now: w.now });
-  const keeper = createKeeper({
+  const raw = createKeeper({
     now: w.now,
     read: (i) => { counts.reads++; return observeIssuer(w.row, i, { view, read: publicRead(home, w.homeFetch), now: w.now }); },
     sign: (readback) => { counts.signs++; return witnessFor(readback, w.pins, signer); },
     load: async () => stored, save: async (kept) => { stored = structuredClone(kept); },
   });
-  return { keeper, counts, read, stored: () => stored };
+  // Typed for the tests that never reach the budget; `raw` answers LIMITED as it is.
+  const keeper = {
+    observe: async (i: typeof input) => await raw.observe(i) as IssuerStatusReadbackV1 | null,
+    observation: async (i: typeof input) => await raw.observation(i) as IssuerPublicationWitnessV1 | null,
+  };
+  return { keeper, raw, counts, read, stored: () => stored };
 }
 
 /** AP Commons as the vault's verifier sees it: the observer's account, its custodians, two recent blocks. */
@@ -261,7 +267,7 @@ describe('the keeper', () => {
     const first = (await keeper.observation(input))!;
     expect(counts).toEqual({ reads: 1, signs: 1 });
 
-    w.advance(WITNESS_KEEP_MS);
+    w.advance(KEEP_MS);
     expect(await keeper.observation(input)).toEqual(first);
     expect(counts).toEqual({ reads: 1, signs: 1 });
     // Still verifiable by the vault at the moment it is last served from the kept copy.
@@ -271,22 +277,87 @@ describe('the keeper', () => {
     w.advance(1);
     const second = (await keeper.observation(input))!;
     expect(counts).toEqual({ reads: 2, signs: 2 });
-    expect(second.observedAtMs).toBe(first.observedAtMs + WITNESS_KEEP_MS + 1);
+    expect(second.observedAtMs).toBe(first.observedAtMs + KEEP_MS + 1);
     expect(second.receiptDigest).not.toBe(first.receiptDigest);
     expect(second.signature).not.toBe(first.signature);
     expect(await verifyAsVault(vault(w), { ...binding, receiptDigest: second.receiptDigest }, second)).not.toBeNull();
   });
-  it('a readback and the witness asked for just after it are of the same reading', async () => {
+  it('one reading serves both calls for four minutes: repeated outside calls get the identical readback and witness', async () => {
     const w = await world();
     const { keeper, counts } = observerOf(w);
-    await keeper.observation(input);
-    w.advance(OBSERVE_KEEP_MS + 1);
-    const readback = (await keeper.observe(input))!;
-    expect(counts.reads).toBe(2);
-    w.advance(20_000);
+    const readback = await keeper.observe(input);
     const witness = (await keeper.observation(input))!;
-    expect(counts).toEqual({ reads: 2, signs: 2 });
     expect(witness.receiptDigest).toBe(issuerStatusReadbackDigest(readback));
+    for (const step of [1, 59_000, 61_000, 60_000, 59_999]) {
+      w.advance(step);
+      for (let i = 0; i < 5; i++) {
+        expect(await keeper.observe(input)).toEqual(readback);
+        expect(await keeper.observation(input)).toEqual(witness);
+      }
+    }
+    // Exactly four minutes old, after fifty outside calls: still the one read and the one signature.
+    expect(w.now() - readback!.observedAtMs).toBe(KEEP_MS);
+    expect(counts).toEqual({ reads: 1, signs: 1 });
+    // Past four minutes either call reads again, once, and the witness is of that same new reading.
+    w.advance(1);
+    const [next, again] = await Promise.all([keeper.observe(input), keeper.observe(input)]);
+    expect(again).toEqual(next);
+    expect(next).not.toEqual(readback);
+    const signed = (await keeper.observation(input))!;
+    expect(signed.receiptDigest).toBe(issuerStatusReadbackDigest(next));
+    expect(counts).toEqual({ reads: 2, signs: 2 });
+  });
+  it('a stale or wrong commitment does not evict the current reading', async () => {
+    const w = await world();
+    const { keeper, counts, stored } = observerOf(w);
+    const readback = await keeper.observe(input);
+    const witness = await keeper.observation(input);
+    const junk = [
+      { ...input, commitment: keccak256(toBytes('commitment-8')) as Hex32 },
+      { ...input, sequence: sequence + 1, commitment: keccak256(toBytes('invented')) as Hex32 },
+      { ...input, sequence: sequence + 1 },
+      { ...input, sequence: sequence - 1 },
+    ];
+    for (const question of junk) {
+      expect(await keeper.observe(question)).toBeNull();
+      expect(await keeper.observation(question)).toBeNull();
+    }
+    // Each junk question was read once and refused by the chain or the signed revision; nothing was signed for it.
+    expect(counts).toEqual({ reads: 1 + junk.length, signs: 1 });
+    expect(await keeper.observe(input)).toEqual(readback);
+    expect(await keeper.observation(input)).toEqual(witness);
+    expect(stored()).toMatchObject({ sequence, commitment, readback, witness });
+  });
+  it('a commitment the chain now shows supersedes the kept reading', async () => {
+    const w = await world();
+    const { keeper, stored } = observerOf(w);
+    await keeper.observation(input);
+    const next = keccak256(toBytes('commitment-10')) as Hex32;
+    w.state.commitmentAt = () => next;
+    w.routes.set(w.revisionUrl, { ...w.routes.get(w.revisionUrl)!, body: await w.revisionOf(sequence + 1) });
+    w.advance(1000);
+    const superseding = { issuer, sequence: sequence + 1, commitment: next };
+    expect(await keeper.observe(superseding)).toMatchObject({ sequence: sequence + 1 });
+    expect(stored()).toMatchObject({ sequence: sequence + 1, commitment: next });
+    // The earlier publication is no longer the issuer's on chain. It is not served again.
+    w.advance(KEEP_MS + 1);
+    expect(await keeper.observe(input)).toBeNull();
+  });
+  it('junk cannot make it read or sign past the budget, and kept answers stay free', async () => {
+    const w = await world();
+    const { keeper, raw, counts } = observerOf(w);
+    const readback = await keeper.observe(input);
+    const witness = await keeper.observation(input);
+    const junk = (n: number) => ({ ...input, commitment: keccak256(toBytes('junk-' + n)) as Hex32 });
+    let limited = 0;
+    for (let n = 0; n < BUDGET * 2; n++) if (await raw.observation(junk(n)) === LIMITED) limited++;
+    // One read and one signature were spent on the real question; the rest of the window went to junk reads.
+    expect(counts).toEqual({ reads: BUDGET - 1, signs: 1 });
+    expect(limited).toBe(BUDGET + 2);
+    expect(await keeper.observe(input)).toEqual(readback);
+    expect(await keeper.observation(input)).toEqual(witness);
+    w.advance(BUDGET_WINDOW_MS);
+    expect(await keeper.observe(junk(1000))).toBeNull();
   });
   it('shares one read among concurrent callers and survives a restart from the kept copy', async () => {
     const w = await world();
@@ -486,6 +557,20 @@ describe('the Worker', () => {
     const again = await deployed('binding');
     delete again.env.TOWN_QBFT;
     expect((await again.post('/v1/observe', input)).status).toBe(404);
+  });
+
+  it('answers 429 past the issuer budget while the kept reading is still served', async () => {
+    const { post, worker } = await deployed();
+    const kept = await (await post('/v1/observation', input)).json();
+    const statuses: number[] = [];
+    for (let n = 0; n < BUDGET + 4; n++) statuses.push((await post('/v1/observe', { ...input, commitment: keccak256(toBytes('junk-' + n)) })).status);
+    expect(statuses.filter((s) => s === 404)).toHaveLength(BUDGET - 2);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(6);
+    const limited = await post('/v1/observe', { ...input, commitment: keccak256(toBytes('more')) });
+    expect(limited.status).toBe(429);
+    expect(await limited.text()).toBe('');
+    expect(await worker.observe({ ...input, commitment: keccak256(toBytes('more')) })).toBeNull();
+    expect(await (await post('/v1/observation', input)).json()).toEqual(kept);
   });
 
   it('answers 404 when the finality service has no head', async () => {

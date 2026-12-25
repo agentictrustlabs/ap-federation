@@ -8,8 +8,8 @@ It learns only public facts: which issuer published, which sequence, and when. I
 
 | Call | Request body | Answer |
 | --- | --- | --- |
-| `POST /v1/observe` | `{ "issuer", "sequence", "commitment" }` | `IssuerStatusReadbackV1` as JSON, or 404 with no body |
-| `POST /v1/observation` | the same | `IssuerPublicationWitnessV1` as JSON, or 404 with no body |
+| `POST /v1/observe` | `{ "issuer", "sequence", "commitment" }` | `IssuerStatusReadbackV1` as JSON, or 404 or 429 with no body |
+| `POST /v1/observation` | the same | `IssuerPublicationWitnessV1` as JSON, or 404 or 429 with no body |
 
 - `issuer` is `eip155:<chainId>:<lowercase address>`.
 - `sequence` is a positive integer.
@@ -19,9 +19,11 @@ The request is `application/json`, at most 512 bytes, with exactly those three m
 
 A 404 carries no reason. An issuer that is not enrolled, a commitment that is not on chain, a list that does not verify and a key service that did not answer are indistinguishable from outside.
 
-`observation` returns the kept witness while its readback is younger than four minutes and reads and signs again after that. `observe` returns the kept readback while it is younger than one minute and reads again after that. A witness always acknowledges the readback that `observe` last returned, so a caller asks for the readback first and for the witness straight after. `observe` never calls the key service.
+One reading serves both calls. `observe` returns the kept readback and `observation` returns the witness signed over that same readback, until the reading is four minutes old. Only then does either call read again, once, whoever asks. Inside four minutes every caller gets the same `receiptDigest`, so no caller can change what an issuer has confirmed. `observe` never calls the key service.
 
-A new reading replaces the kept one, and the witness of the earlier reading is then no longer served. An issuer that wants a confirmed publication at every moment asks again before its last reading is four minutes old.
+A request for another sequence or commitment of the same issuer replaces the kept reading only when its own read succeeds, and that requires the new commitment to be the issuer's on chain at the proved block. A stale or invented commitment reads nothing and evicts nothing.
+
+Each issuer has a budget of 30 new reads and signatures per minute. Kept answers are free. Past the budget the HTTP answer is 429 with no body and the RPC answer is `null`.
 
 ## What one reading checks
 
@@ -97,9 +99,11 @@ The estate pins the other direction: its publication manifest names the observer
 
 The estate's vault requires the observer to be a contract account on a chain other than the issuer's. The account is an `AgentAccount` from the pinned Commons factory (`profile.factory` in [the Commons profile](../federated-email/src/commons-qbft.ts)) with one custodian: a secp256k1 key held by the federation's key service.
 
-1. Create the key in the federation's key-service tenant and bind one caller for this Worker with the single purpose `PERSONAL_SIGN_DIGEST`. Follow [the tenant runbook](../../docs/runbooks/kms-tenant-for-an-estate.md). Read the key's address with [`scripts/akcs-key-address.mts`](../../scripts/akcs-key-address.mts).
-2. Deploy the account from the Commons factory with that address as its only custodian, as the station agents on Commons were created. The account needs no name, no profile and no funds: it sends no transaction. The shape to check afterwards is the one [the trust reader](../federated-email/src/issuer-trust.ts) requires of a station agent (`accountMatches`): made by the factory, one custodian, no passkey.
-3. Put the account and the custodian address in `OBSERVER`, and give the account id to each estate for its publication manifest.
+The operator's ceremony tools create it, as they created the station agents on Commons. Those tools are outside this repository. What this Worker needs from the ceremony:
+
+1. A key in the federation's key-service tenant, and one caller for this Worker bound to the single purpose `PERSONAL_SIGN_DIGEST` on that key. See [the tenant runbook](../../docs/runbooks/kms-tenant-for-an-estate.md). [`scripts/akcs-key-address.mts`](../../scripts/akcs-key-address.mts) reads the key's address through that caller.
+2. An account deployed from the Commons factory with that address as its only custodian. The account needs no name, no profile and no funds: it sends no transaction. The shape to check afterwards is the one [the trust reader](../federated-email/src/issuer-trust.ts) requires of a station agent (`accountMatches`): made by the factory, one custodian, no passkey.
+3. The account and the custodian address in `OBSERVER`, and the account id given to each estate for its publication manifest.
 
 Rotating the custodian changes the account's custody epoch but not its address. Update `custodian` and the caller binding together.
 
@@ -134,5 +138,5 @@ A witness can be checked without the Worker: compute the JCS SHA-256 of its seve
 
 - The Worker's log lines contain the issuer, the sequence and an outcome word. Keep request and response body tracing off.
 - An idle issuer chain cannot be observed. A proved head expires 300 seconds after its block time, and the observer sends no transaction to make a block.
-- After a failed read, the same question is refused for 20 seconds. At most two different questions about one issuer are read at once. The HTTP surface is unauthenticated, so put the operator's rate limit in front of it.
+- After a failed read, the same question is refused for 20 seconds. At most two different questions about one issuer are read at once. The HTTP surface is unauthenticated. The per-issuer budget bounds what junk can cost, but a caller who spends the whole budget can delay the next scheduled reading by up to a minute.
 - The witness's times come from the Worker's clock. The estate's vault refuses a witness dated after its own clock, so the vault host's clock must not run behind.
