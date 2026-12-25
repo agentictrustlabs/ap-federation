@@ -1,0 +1,27 @@
+# Spec 464 §4. Holder proofs and enrolment pointers of the naming station.
+# HOLDER_APPROVAL (the estate's pinned proof key) is a secret.
+name = "ap-federation-names-authority"
+main = "../../src/name-authority-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.split]
+name = "ap-federation-names-authority-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[env.split.durable_objects.bindings]]
+name = "PROOFS"
+class_name = "NameLedger"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["NameLedger"]
+
+[[env.split.services]]
+binding = "HOLDER_RELEASE"
+service = "ap-estate-name-holder-release-split"

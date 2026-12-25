@@ -1,7 +1,9 @@
 import {DatabaseSync} from 'node:sqlite';
 import {expect,it} from 'vitest';
 import {issuerLedger,opened,openedBatchMs,openedBatches,type StatusCore} from '../src/issuer-ledger.js';
-import type {TemporarySql} from '@ap-federation/federated-email';
+import type {IssuerProfile,TemporarySql} from '@ap-federation/federated-email';
+import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
+import {ledgerBinding,type VaultPins} from '../src/issuer-vault.js';
 
 // The full encrypted integration runs with the built Core. Keep transaction
 // rollback, concurrent updates and missing rows covered on every CI pin.
@@ -119,5 +121,41 @@ it('opens each ciphertext through custody once for its holder, and again when th
     await expect(store.transaction(tx=>tx.create(key(99),{sample:99}))).rejects.toThrow('offline');
     expect(kept.inventory?.sealed).toBe(before);
     expect(kept.batches.has(6)).toBe(false);
+  }finally{db.close();}
+});
+
+// Spec 465 §4. The deployed naming ledger was created under the digest of its
+// pins. Adding the member type to those pins must open the same ledger.
+it('opens a ledger created before the member type under pins that now carry it, and under no other pins',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const storage:TemporarySql={
+    sql:{exec(q,...args){const rows=db.prepare(q).all(...args);return {toArray:()=>rows};}},
+    transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v;}
+      catch(e){db.exec('ROLLBACK');throw e;}},
+  };
+  const issuer='eip155:3431798:0x'+'a'.repeat(40);
+  const codec={
+    async seal(resource:string,object:object){return JSON.stringify({resource,object});},
+    async open(_resource:string,value:string){return JSON.parse(value).object;},
+  };
+  const api:StatusCore={
+    createCredentialStatusHistory(){throw Error('out of scope');},
+    credentialStatusHead(){return {type:'CredentialStatusHeadV1',issuer,sequence:0,count:0,inventoryDigest:'0xaa'};},
+    restoreCredentialStatusSlots(){return [];},
+  };
+  const word=(c:string)=>('0x'+c.repeat(64)) as `0x${string}`;
+  const profile={account:issuer,did:'did:web:names.example.invalid:a:0x'+'a'.repeat(40),typeId:'n'} as IssuerProfile;
+  const pins:VaultPins={station:'names',profile,audience:'0x'+'8'.repeat(40),grantDigest:word('f'),keyId:crypto.randomUUID()};
+  const withMember:VaultPins={...pins,member:{profile:{...profile,typeId:'m'},grantDigest:word('4')}};
+  try{
+    // The ledger as the deployed code created it: bound to the digest of the whole pins object.
+    await issuerLedger(storage,issuer,credentialDigestOf(pins),codec,api).transaction(tx=>tx.create('credential.handoff:allocated:jose:1',{sample:true}));
+    const open=(p:VaultPins)=>issuerLedger(storage,issuer,ledgerBinding(p),codec,api).open();
+    expect((await open(pins)).version).toBe(1);
+    expect((await open(withMember)).version).toBe(1);
+    await expect(open({...withMember,grantDigest:word('e')})).rejects.toThrow();
+    await expect(open({...pins,station:undefined})).rejects.toThrow();
+    // The digest of the pins with the member type in it would have been refused.
+    await expect(issuerLedger(storage,issuer,credentialDigestOf(withMember),codec,api).open()).rejects.toThrow();
   }finally{db.close();}
 });

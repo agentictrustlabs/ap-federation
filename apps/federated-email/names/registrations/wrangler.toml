@@ -1,0 +1,38 @@
+# Spec 464 §2. Reads the registration on Commons and the payment on its origin
+# chain, both at blocks their validators sealed. COMMONS_RPC_TOKEN and
+# ORIGIN_READS (chain id → gateway and read token) are secrets.
+name = "ap-federation-names-registrations"
+main = "../../src/name-registrations-worker.ts"
+compatibility_date = "2026-09-01"
+# An origin chain's gateway can be a Worker of the same account: read it over the
+# public internet, as any other reader would.
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.split]
+name = "ap-federation-names-registrations-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[env.split.durable_objects.bindings]]
+name = "ORIGINS"
+class_name = "OriginCheckpoint"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["OriginCheckpoint"]
+
+[[env.split.services]]
+binding = "COMMONS_FINALITY"
+service = "ap-federation-commons-qbft-split"
+
+# The relying side's owner check (entrypoint NameOwners) finds coordinates here.
+[[env.split.services]]
+binding = "POINTERS"
+service = "ap-federation-names-authority-split"
+
+[env.split.triggers]
+crons = ["*/2 * * * *"]

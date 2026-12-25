@@ -56,6 +56,9 @@ export function createIssuerBinding<Proof>(config: IssuerConfig<Proof> | EmailIs
       case '/registered':
         requireFields(input,'proof operationId');
         return service.registered(input.proof as Proof,text(input.operationId));
+      case '/member':
+        requireFields(input,'proof');
+        return service.member(input.proof as Proof);
       case '/receipt':
         requireFields(input,'proof receiptRef');
         return {receipt:await service.receipt(input.proof as Proof,text(input.receiptRef))};
@@ -72,20 +75,22 @@ export function createEmailIssuerBinding<Proof>(config:EmailIssuerConfig<Proof>)
   const service = createIssuerBinding(config);
   return {
     fetch(request:Request): Promise<Response> {
-      if (new URL(request.url).pathname === '/registered') return Promise.resolve(
+      const path = new URL(request.url).pathname;
+      if (path === '/registered' || path === '/member') return Promise.resolve(
         Response.json({state:'refused'}, {status:403,headers:{'Cache-Control':'no-store'}}));
       return service.fetch(request);
     },
   };
 }
 
-/** Spec 464 §4. A naming station serves `/registered` and `/offer` only. */
+/** Spec 464 §4. A naming station serves `/registered` and `/offer` only, and
+ * `/member` for its second type (spec 465 §4). */
 export function createNameIssuerBinding<Proof>(config:NameIssuerConfig<Proof>) {
   const service = createIssuerBinding(config);
   return {
     fetch(request:Request): Promise<Response> {
       const path = new URL(request.url).pathname;
-      if (path !== '/registered' && path !== '/offer') return Promise.resolve(
+      if (path !== '/registered' && path !== '/member' && path !== '/offer') return Promise.resolve(
         Response.json({state:'refused'}, {status:403,headers:{'Cache-Control':'no-store'}}));
       return service.fetch(request);
     },
