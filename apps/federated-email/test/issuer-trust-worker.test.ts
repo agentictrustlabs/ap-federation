@@ -1,5 +1,5 @@
 import {expect,it,vi} from 'vitest';
-import {issuerTrustDecisions,issuerTrustWorker,keepEvery,pinsFor} from '../src/issuer-trust-worker.js';
+import {issuerTrustDecisions,issuerTrustWorker,keepAfterFailure,keepEvery,pinsFor} from '../src/issuer-trust-worker.js';
 import {refreshAhead,type Core} from '../src/issuer-trust.js';
 
 vi.mock('cloudflare:workers',()=>({
@@ -50,7 +50,10 @@ it('keeps the stored question current after a restart, whatever the read answers
   const held=new Decisions(state as never,{EMAIL_TRUST_PINS:'not json'} as never);
   const before=Date.now();
   await held.alarm!();
-  expect(alarm).toBeGreaterThanOrEqual(before+keepEvery);
+  // This read reached no decision (the pins are not readable). The next one waits,
+  // so that refused reads cannot spend the status signer's request limit.
+  expect(alarm).toBeGreaterThanOrEqual(before+keepAfterFailure);
+  expect(keepAfterFailure).toBeGreaterThan(keepEvery*4);
 });
 
 // Spec 465 §4. The member type has its own pins setting and its own holder.

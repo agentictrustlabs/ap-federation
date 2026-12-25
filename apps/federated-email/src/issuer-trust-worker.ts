@@ -37,6 +37,12 @@ const trace=(stage:string,ms?:number,left?:number)=>console.log(JSON.stringify({
 // block and two status records about every 30 seconds. The per-block signed
 // trust record replaces this polling.
 export const keepEvery=5_000;
+// After a read that reached no decision the object waits before it asks again.
+// The status host signs through a key service that limits each caller to 15
+// requests a minute. Asking every 5 seconds after a refusal spent that limit,
+// so the next read was refused as well, and no decision was ever kept. Two
+// kept decisions at one station (spec 465 §4) made that state permanent.
+export const keepAfterFailure=25_000;
 const question=([type,query]:RoleArgs)=>JSON.stringify([type,{...query,now:0}]);
 // One set of pins per type, chosen by the type asked about and never by the
 // query. The name of the setting and the station inside it must agree.
@@ -76,8 +82,9 @@ export function issuerTrustDecisions(core:Core):new(ctx:DurableObjectState,env:E
       if(!last)return;
       const [type,query]=last;
       // A failed read never ends the schedule.
-      await (async()=>this.#decide(type,{...query,now:Math.floor(Date.now()/1000)}))().then(()=>trace('kept_current'),()=>trace('keep_failed'));
-      await this.ctx.storage.setAlarm(Date.now()+keepEvery);
+      const kept=await (async()=>this.#decide(type,{...query,now:Math.floor(Date.now()/1000)}))().then(out=>out.decision==='match',()=>false);
+      trace(kept?'kept_current':'keep_failed');
+      await this.ctx.storage.setAlarm(Date.now()+(kept?keepEvery:keepAfterFailure));
     }
   };
 }
