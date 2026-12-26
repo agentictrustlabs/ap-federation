@@ -5,6 +5,8 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
+import {CATCH_UP_MS,nearChain,takenOver} from './near-chain.js';
+import {FinalFacts,finalHeaders,finalReads} from './final-facts.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
 import {locateRegistration} from './name-locator.js';
@@ -36,6 +38,8 @@ function reads(env:Environment,chainId:number) {
 export const keepHeadMs=10_000;
 export class OriginCheckpoint extends DurableObject<Environment> {
   #kept=new Map<number,{head:Checkpoint;at:number}>();
+  /** The proved height, for the object that takes over from this one. */
+  async stored() {return this.ctx.storage.get<Checkpoint>('head');}
   async verifiedHead(chainId:number):Promise<Checkpoint|null> {
     return this.ctx.blockConcurrencyWhile(async()=>{
       const storage=this.ctx.storage;
@@ -45,10 +49,10 @@ export class OriginCheckpoint extends DurableObject<Environment> {
         const chain=Object.hasOwn(originChains,chainId)?originChains[chainId]:undefined;
         const read=reads(this.env,chainId);
         if(!chain||!read)return null;
-        // A long gap is replayed twelve sealed blocks at a time.
-        for(let step=0;step<8;step++){
+        // A gap is replayed twelve sealed blocks at a time until there is none.
+        for(const until=Date.now()+CATCH_UP_MS;Date.now()<until;){
           const head=await chain.qbft.advance(chainHeaders(read.rpc,read.token),{
-            load:()=>storage.get<Checkpoint>('head'),
+            load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.ORIGINS,this.ctx.id,chain.qbft.profile.deploymentEpoch),
             save:p=>storage.put('head',p),
           },()=>Math.floor(Date.now()/1000));
           if(head){this.#kept.set(chainId,{head,at:Date.now()});return head;}
@@ -59,15 +63,27 @@ export class OriginCheckpoint extends DurableObject<Environment> {
   }
 }
 
+const facts=new FinalFacts();
 async function verifyRegistration(env:Environment,evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
+  // The height each chain proved final in THIS verification. Reads at or
+  // below it are kept (final-facts.ts); the heads themselves never are.
+  const proved=new Map<number,number>();
+  const prove=async(id:number,head:Promise<Checkpoint|null>)=>{
+    const point=await head;
+    if(point)proved.set(id,point.height);
+    return point;
+  };
+  const height=(id:number)=>()=>proved.get(id)??null;
   const verify=nameRegistrationVerifier({
-    commons:chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),
-    commonsFinal:()=>env.COMMONS_FINALITY.verifiedHead(),
+    commons:finalReads(chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),commons.chainId,commons.deploymentEpoch,facts,height(commons.chainId)) as never,
+    commonsFinal:()=>prove(commons.chainId,env.COMMONS_FINALITY.verifiedHead()),
     origin(chain) {
       const id=chain.qbft.profile.chainId, read=reads(env,id);
       if(!read)return null;
-      return {client:chainClient(read.rpc,read.token),headers:chainHeaders(read.rpc,read.token),
-        final:()=>env.ORIGINS.get(env.ORIGINS.idFromName(chain.qbft.profile.deploymentEpoch)).verifiedHead(id)};
+      const scope=chain.qbft.profile.deploymentEpoch;
+      return {client:finalReads(chainClient(read.rpc,read.token),id,scope,facts,height(id)) as never,
+        headers:finalHeaders(chainHeaders(read.rpc,read.token),scope,facts,height(id)),
+        final:()=>prove(id,nearChain(env.ORIGINS,scope).verifiedHead(id))};
     },
     digest:credentialDigestOf,
     maxFinalityLagSeconds:commons.maxAgeMs/1000,
@@ -92,7 +108,7 @@ export default class NameRegistrations extends WorkerEntrypoint<Environment> {
   override async scheduled() {
     for(const chain of Object.values(originChains)) {
       const {chainId,deploymentEpoch}=chain.qbft.profile;
-      await this.env.ORIGINS.get(this.env.ORIGINS.idFromName(deploymentEpoch)).verifiedHead(chainId);
+      for(let i=0;i<8&&!await nearChain(this.env.ORIGINS,deploymentEpoch).verifiedHead(chainId);i++);
     }
   }
   override async fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
