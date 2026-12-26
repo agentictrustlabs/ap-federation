@@ -3,8 +3,8 @@
   "packages": {
     "@agenticprimitives/a2a": "0.0.0-alpha.56",
     "@agenticprimitives/admission": "0.0.0-alpha.27",
-    "@agenticprimitives/agent-account": "1.0.0-alpha.54",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.54",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.55",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.55",
     "@agenticprimitives/attestations": "0.0.0-alpha.50",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.54",
     "@agenticprimitives/chain-state": "0.0.0-alpha.7",
@@ -22,7 +22,7 @@
     "@agenticprimitives/registry-kit": "0.0.0-alpha.34",
     "@agenticprimitives/types": "1.0.0-alpha.54",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.27",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.51",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
     "@agenticprimitives/issuer-trust": "0.0.0-alpha.3",
     "@agenticprimitives/vault": "0.0.0-alpha.7",
     "@agenticprimitives/audit": "1.0.0-alpha.54",
@@ -126,7 +126,8 @@
     },
     "classifiedHashVerifier": {
       "roots": [
-        "apps/door/src",
+        "apps/credential-check/src",
+          "apps/door/src",
         "apps/nanda-adapter",
         "apps/pap",
         "apps/pap-door",
@@ -134,7 +135,10 @@
         "packages",
         "scripts"
       ],
-      "allowedWrappers": []
+      "allowedWrappers": [
+        "classifiedReads",
+          "testKeyVerifier"
+      ]
     }
   }
 }

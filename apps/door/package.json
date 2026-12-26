@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@agenticprimitives/admission": "0.0.0-alpha.27",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.54",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.55",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.11",
     "@agenticprimitives/delegation": "1.0.0-alpha.54",
     "@agenticprimitives/estate-projection": "0.0.0-alpha.29",

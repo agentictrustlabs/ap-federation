@@ -1,0 +1,29 @@
+{
+  "name": "@ap-federation/credential-check",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "An outside app that asks a person's agent for two held credentials and checks the answer (Ring 0 spec 467): its own did:web and request key, OpenID4VP 1.0 over A2A, answers taken once. It keeps an answer ten minutes and nothing else.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "deploy": "node ../../scripts/wrangler-deploy.mjs"
+  },
+  "dependencies": {
+    "@agenticprimitives/a2a": "0.0.0-alpha.56",
+    "@agenticprimitives/agent-naming": "1.0.0-alpha.54",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.55",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.11",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
+    "@ap-federation/credential-request": "workspace:*",
+    "viem": "2.52.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260605.1",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.8",
+    "wrangler": "4.93.0"
+  }
+}
