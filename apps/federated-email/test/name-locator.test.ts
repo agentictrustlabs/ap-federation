@@ -3,7 +3,7 @@
 // state reads by height and receipts by hash. It has no log query.
 import {expect,it} from 'vitest';
 import type {Hex} from 'viem';
-import {locateRegistration} from '../src/name-locator.js';
+import {firstHeight,locateRegistration} from '../src/name-locator.js';
 import raw from './commons-name-receipt.json';
 import town from './origin-paid-receipt.json';
 
@@ -59,9 +59,11 @@ it('finds both transactions of a real registration with a bounded number of stat
     origin:{originChainId:3432073,credits:town.credits,bridge:town.bridge,originTx:town.receipt.transactionHash,
       originBlockNumber:BigInt(town.block.number),originBlockHash:town.block.hash,
       paidLogIndex:Number(town.receipt.logs.find(l=>l.address.toLowerCase()===town.credits.toLowerCase())!.logIndex),message}});
-  // Two reads of state per height on Commons, one on the origin chain.
-  expect(w.reads.commons).toBeLessThanOrEqual(3+2*13);
-  expect(w.reads.origin).toBeLessThanOrEqual(1+13);
+  // Seven heights a round: two reads of state each on Commons, one on the
+  // origin chain. A gateway token may burst 100 reads, and this registration
+  // is thousands of blocks old, which is the longest search.
+  expect(w.reads.commons).toBeLessThanOrEqual(3+2*7*6);
+  expect(w.reads.origin).toBeLessThanOrEqual(1+7*6);
 });
 
 it('returns nothing rather than a guess',async()=>{
@@ -77,4 +79,18 @@ it('returns nothing rather than a guess',async()=>{
   expect(await world({sent:false}).locate()).toBeNull();                        // the origin bridge never sent it
   expect(await world({extraPaid:true}).locate()).toBeNull();                    // two payments claim the message
   expect(await world({crowded:true}).locate()).toBeNull();                      // block too large to search
+});
+
+it('finds the first height wherever it is, and a recent one in two rounds',async()=>{
+  for(const head of [1n,2n,9n,6517n,29_999n])for(const first of new Set([1n,2n,head/3n,head/2n,head-70n,head-3n,head-1n,head])){
+    if(first<1n||first>head)continue;
+    let rounds=0,waiting=false;
+    const found=await firstHeight(head,async height=>{
+      expect(height>=1n&&height<head).toBe(true);
+      if(!waiting){waiting=true;rounds++;queueMicrotask(()=>{waiting=false;});}
+      return height>=first;
+    });
+    expect(found).toBe(first);
+    expect(rounds).toBeLessThanOrEqual(head-first<=8n?2:7);
+  }
 });

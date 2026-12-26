@@ -14,12 +14,27 @@ const same=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
 const MAX_TRANSACTIONS=64;
 
 /** The first height in [1, head] at which `holds` is true. `holds` must stay
- * true once it is true. About log2(head) reads. */
-async function firstHeight(head:bigint,holds:(height:bigint)=>Promise<boolean>) {
-  let low=1n,high=head;
+ * true once it is true. Each round asks PROBES heights at once, which the
+ * client sends as one request, so the answer takes two to five round trips
+ * where halving took fourteen. The first round looks closest to the head: a
+ * name is nearly always enrolled moments after it is claimed (spec 466 L17). */
+const PROBES=7;
+export async function firstHeight(head:bigint,holds:(height:bigint)=>Promise<boolean>) {
+  let low=1n,high=head,recent=true;
   while(low<high){
-    const middle=(low+high)/2n;
-    if(await holds(middle))high=middle;else low=middle+1n;
+    const span=high-low; // heights in [low, high) are the open question
+    const at=new Set<bigint>();
+    for(let i=1n;i<=BigInt(PROBES);i++){
+      const height=recent?high-(1n<<(i-1n)):low+span*i/BigInt(PROBES+1);
+      if(height>=low&&height<high)at.add(height);
+    }
+    recent=false;
+    const heights=[...at].sort((x,y)=>x<y?-1:1);
+    const answers=await Promise.all(heights.map(holds));
+    const first=answers.indexOf(true);
+    if(first>=0)high=heights[first]!;
+    const before=first>=0?heights[first-1]:heights.at(-1);
+    if(before!==undefined)low=before+1n;
   }
   return low;
 }
