@@ -10,6 +10,8 @@ interface Environment {
 type Refusal={word:string;at:number};
 type HttpRun={head:Checkpoint|null;at:number};
 const HTTP_RUN_WINDOW_MS=15_000;
+/** One block period of the chain. */
+export const HEAD_KEPT_MS=2_000;
 
 export class CommonsCheckpoint extends DurableObject<Environment> {
   #httpRun?:Promise<Checkpoint|null>;
@@ -45,8 +47,28 @@ export class CommonsCheckpoint extends DurableObject<Environment> {
       }catch{return false;}
     });
   }
+  // One verification answers everyone who asks while it runs, and for one block
+  // period from its start (Ring 0 spec 466 L16, as the town's reader does). It
+  // is always a head this object verified, held to the freshness rule again
+  // when it is given. A refusal is never kept.
+  #asking?:Promise<Checkpoint|null>;
+  #kept?:{head:Checkpoint;at:number};
   async verifiedHead():Promise<Checkpoint|null> {
+    const kept=this.#kept,age=kept?Date.now()-kept.at:-1;
+    if(kept&&age>=0&&age<HEAD_KEPT_MS) {
+      try {requireFresh(kept.head,Math.floor(Date.now()/1000));return kept.head;}catch{this.#kept=undefined;}
+    }
+    return this.#asking??=this.#verified().finally(()=>{this.#asking=undefined;});
+  }
+  async #verified():Promise<Checkpoint|null> {
+    let at=0;
+    const head=await this.#advance(()=>{at=Date.now();});
+    this.#kept=head?{head,at}:undefined;
+    return head;
+  }
+  async #advance(begun:()=>void):Promise<Checkpoint|null> {
     return this.ctx.blockConcurrencyWhile(async()=>{
+      begun();
       const storage=this.ctx.storage;
       try {
         return await advance(commonsHeaders(this.env.COMMONS_RPC_TOKEN),{
