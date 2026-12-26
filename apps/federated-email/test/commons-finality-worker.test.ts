@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import CommonsReader,{CommonsCheckpoint} from '../src/commons-finality-worker.js';
+import CommonsReader,{CommonsCheckpoint,HEAD_KEPT_MS} from '../src/commons-finality-worker.js';
 import {checkpoint,profile} from '../src/commons-qbft.js';
 
 vi.mock('cloudflare:workers',()=>({
@@ -134,4 +134,34 @@ it('leaves the service call to verify every time',async()=>{
   await worker.verifiedHead();
   expect(verifiedHead).toHaveBeenCalledTimes(2);
   expect(recentHead).not.toHaveBeenCalled();
+});
+
+it('shares one verification among everyone asking and for one block period from its start (Ring 0 spec 466 L16)',async()=>{
+  vi.useFakeTimers({now:checkpoint.timestamp*1000+1000});
+  const {holder}=object();
+  let runs=0,answer:typeof checkpoint|null=checkpoint;
+  (holder as unknown as {ctx:{blockConcurrencyWhile:unknown}}).ctx.blockConcurrencyWhile=async(work:()=>Promise<unknown>)=>{
+    runs++;await work();await new Promise(r=>setTimeout(r,500));return answer;};
+  const ask=async(n:number)=>{const all=Promise.all(Array.from({length:n},()=>holder.verifiedHead()));await vi.advanceTimersByTimeAsync(500);return all;};
+  expect(await ask(6)).toEqual(Array(6).fill(checkpoint));
+  expect(runs).toBe(1);
+  await vi.advanceTimersByTimeAsync(HEAD_KEPT_MS-501);          // 1999 ms from the start
+  expect(await holder.verifiedHead()).toEqual(checkpoint);
+  expect(runs).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  answer=null;
+  expect(await ask(1)).toEqual([null]);                        // asked again, and a refusal is not kept
+  answer=checkpoint;
+  expect(await ask(1)).toEqual([checkpoint]);
+  expect(runs).toBe(3);
+});
+
+it('never gives a kept head past its age limit to a service caller',async()=>{
+  vi.useFakeTimers({now:checkpoint.timestamp*1000+profile.maxAgeMs-1000});
+  const {holder}=object();
+  const answers=[checkpoint,null];
+  (holder as unknown as {ctx:{blockConcurrencyWhile:unknown}}).ctx.blockConcurrencyWhile=async(work:()=>Promise<unknown>)=>{await work();return answers.shift()??null;};
+  expect(await holder.verifiedHead()).toEqual(checkpoint);
+  vi.advanceTimersByTime(1000);                                // still within two seconds, no longer fresh
+  expect(await holder.verifiedHead()).toBeNull();
 });

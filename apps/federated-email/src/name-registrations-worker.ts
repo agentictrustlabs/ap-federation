@@ -5,6 +5,7 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
+import {FinalFacts,finalHeaders,finalReads} from './final-facts.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
 import {locateRegistration} from './name-locator.js';
@@ -59,15 +60,27 @@ export class OriginCheckpoint extends DurableObject<Environment> {
   }
 }
 
+const facts=new FinalFacts();
 async function verifyRegistration(env:Environment,evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
+  // The height each chain proved final in THIS verification. Reads at or
+  // below it are kept (final-facts.ts); the heads themselves never are.
+  const proved=new Map<number,number>();
+  const prove=async(id:number,head:Promise<Checkpoint|null>)=>{
+    const point=await head;
+    if(point)proved.set(id,point.height);
+    return point;
+  };
+  const height=(id:number)=>()=>proved.get(id)??null;
   const verify=nameRegistrationVerifier({
-    commons:chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),
-    commonsFinal:()=>env.COMMONS_FINALITY.verifiedHead(),
+    commons:finalReads(chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),commons.chainId,commons.deploymentEpoch,facts,height(commons.chainId)) as never,
+    commonsFinal:()=>prove(commons.chainId,env.COMMONS_FINALITY.verifiedHead()),
     origin(chain) {
       const id=chain.qbft.profile.chainId, read=reads(env,id);
       if(!read)return null;
-      return {client:chainClient(read.rpc,read.token),headers:chainHeaders(read.rpc,read.token),
-        final:()=>env.ORIGINS.get(env.ORIGINS.idFromName(chain.qbft.profile.deploymentEpoch)).verifiedHead(id)};
+      const scope=chain.qbft.profile.deploymentEpoch;
+      return {client:finalReads(chainClient(read.rpc,read.token),id,scope,facts,height(id)) as never,
+        headers:finalHeaders(chainHeaders(read.rpc,read.token),scope,facts,height(id)),
+        final:()=>prove(id,env.ORIGINS.get(env.ORIGINS.idFromName(scope)).verifiedHead(id))};
     },
     digest:credentialDigestOf,
     maxFinalityLagSeconds:commons.maxAgeMs/1000,
