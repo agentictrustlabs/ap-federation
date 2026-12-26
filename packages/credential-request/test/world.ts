@@ -65,7 +65,7 @@ export async function world() {
   // ── the verifier's agent
   const open = new Map<string, OpenRequest>();
   const answers: Awaited<ReturnType<ReturnType<typeof createVerifier>['receive']>>[] = [];
-  const verifier = createVerifier({ did: VERIFIER_DID, keyId: 'request-1', basePath: '/credentials/ask' }, {
+  const asker = createVerifier({ did: VERIFIER_DID, keyId: 'request-1', basePath: '/credentials/ask' }, {
     now: () => clock, signer: verifierKey,
     store: { put: async (id, r) => { open.set(id, r); }, read: async (id) => open.get(id) ?? null, take: async (id) => { const r = open.get(id) ?? null; open.delete(id); return r; } },
     async verifyHolderKey({ holder, jwkThumbprint, statement }) {
@@ -125,19 +125,19 @@ export async function world() {
   };
   local.set('https://scripture.example', await listen(async (r) => {
     const m = /^\/credentials\/ask\/([\w-]+)(\/answer)?$/.exec(new URL(r.url).pathname);
-    if (m && !m[2] && r.method === 'GET') { const s = await verifier.serve(m[1]!); return new Response(s.body ?? null, { status: s.status, ...(s.contentType ? { headers: { 'content-type': s.contentType } } : {}) }); }
-    if (m?.[2] && r.method === 'POST') { const a = await verifier.receive(m[1]!, new URLSearchParams(await r.text())); answers.push(a); return Response.json({}, { status: a.outcome === 'refused' ? 400 : 200 }); }
+    if (m && !m[2] && r.method === 'GET') { const s = await asker.serve(m[1]!); return new Response(s.body ?? null, { status: s.status, ...(s.contentType ? { headers: { 'content-type': s.contentType } } : {}) }); }
+    if (m?.[2] && r.method === 'POST') { const a = await asker.receive(m[1]!, new URLSearchParams(await r.text())); answers.push(a); return Response.json({}, { status: a.outcome === 'refused' ? 400 : 200 }); }
     return new Response(null, { status: 404 });
   }));
   local.set('https://ruth.example', await listen((r) => ruthsAgent.handle(r)));
   const toRuth = createStandardA2aClient({ endpoint: 'https://ruth.example/api/a2a', fetch: ((u: string, i: RequestInit) => fetch(local.get('https://ruth.example')! + new URL(u).pathname, i)) as typeof fetch });
 
   return {
-    ruth, verifier, vault, answers, asked, outcomes, signedFor, sent, open, holder, person: person0, estate, names, issuers, member, name, verifierKey, otherKey, local, toRuth,
+    ruth, asker, vault, answers, asked, outcomes, signedFor, sent, open, holder, person: person0, estate, names, issuers, member, name, verifierKey, otherKey, local, toRuth,
     recover: () => { epoch++; }, later: (s: number) => { clock += s; },
     /** Scripture asks Ruth's agent over A2A, and waits for the task to end. */
     async ask(what: AskedCredential[] = [{ id: 'member', typeId: MEMBER }, { id: 'name', typeId: NAME }], alter: (r: { client_id: string; request_uri: string }) => { client_id: string; request_uri: string } = (r) => r, holderDid = ruth.did) {
-      const { id, authorizationRequest } = await verifier.ask(holderDid, what);
+      const { id, authorizationRequest } = await asker.ask(holderDid, what);
       const sentTask = await toRuth.sendMessage([{ text: 'May I see these credentials?' }], { metadata: authorizationRequestMetadata(alter(authorizationRequest)) });
       const task = sentTask.task ? await toRuth.awaitTask(sentTask.task.id, { timeoutMs: 5000, everyMs: 20 }) : undefined;
       return { id, task, answer: answers.at(-1), outcome: outcomes.at(-1) };

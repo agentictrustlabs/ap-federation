@@ -21,7 +21,7 @@ describe('she says yes', () => {
     await w.ask();
     const { request, missing } = w.asked[0]!;
     expect({ missing, did: request.did, host: request.host, asked: request.asked, expiresAt: request.expiresAt }).toEqual({ missing: [], did: VERIFIER_DID, host: 'scripture.example', asked: BOTH, expiresAt: NOW + 600 });
-    const approval = { audience: w.verifier.clientId, requestDigest: await requestDigestOf(request), credentialSet: await credentialSetOf({ member: w.vault.get(MEMBER)!, name: w.vault.get(NAME)! }) };
+    const approval = { audience: w.asker.clientId, requestDigest: await requestDigestOf(request), credentialSet: await credentialSetOf({ member: w.vault.get(MEMBER)!, name: w.vault.get(NAME)! }) };
     expect(request.requestDigest).toBe(approval.requestDigest);
     expect(w.signedFor).toEqual([approval, approval]);
     // An approval covers this one request: the same verifier asking for the same things again needs another.
@@ -43,8 +43,8 @@ describe('she says yes', () => {
   });
   it('three work as well as two', async () => expect((await w.ask([...BOTH, { id: 'email', typeId: EMAIL }])).answer).toMatchObject({ outcome: 'presented', credentials: { email: {} } }));
   it('an independent OpenID4VP library reads the request the same way', async () => {
-    const { authorizationRequest: ref, id } = await w.verifier.ask(w.ruth.did, BOTH);
-    const jwt = (await w.verifier.serve(id)).body!;
+    const { authorizationRequest: ref, id } = await w.asker.ask(w.ruth.did, BOTH);
+    const jwt = (await w.asker.serve(id)).body!;
     const parsed = new Openid4vpClient({ callbacks: {} as never }).parseOpenid4vpAuthorizationRequest({ authorizationRequest: { client_id: ref.client_id, request: jwt } as never });
     expect(parsed.type).toBe('jar');
     const claims = JSON.parse(Buffer.from(jwt.split('.')[1]!, 'base64url').toString());
@@ -87,9 +87,9 @@ describe('the verifier refuses', () => {
   });
   it('an answer to one request sent to another', async () => {
     await w.ask();
-    const next = await w.verifier.ask(w.ruth.did, BOTH), f = new URLSearchParams(w.sent[0]!.body);
+    const next = await w.asker.ask(w.ruth.did, BOTH), f = new URLSearchParams(w.sent[0]!.body);
     f.set('state', w.open.get(next.id)!.state);
-    expect(await w.verifier.receive(next.id, f)).toMatchObject({ outcome: 'refused', reason: 'nonce_mismatch' });
+    expect(await w.asker.receive(next.id, f)).toMatchObject({ outcome: 'refused', reason: 'nonce_mismatch' });
   });
   it('good credentials from an agent it did not ask', async () => {
     const boaz = await person();
@@ -131,14 +131,14 @@ describe('her agent refuses, before she is asked', () => {
     quiet();
   });
   it('a request that names someone else', async () => {
-    const ref = (await w.verifier.ask(w.ruth.did, BOTH)).authorizationRequest;
+    const ref = (await w.asker.ask(w.ruth.did, BOTH)).authorizationRequest;
     w.local.set('https://other.example', w.local.get('https://scripture.example')!);
     expect(await answerRequest({ client_id: `decentralized_identifier:${OTHER_DID}`, request_uri: ref.request_uri.replace('scripture', 'other') }, w.ruth.did, w.holder)).toEqual({ outcome: 'refused', reason: 'request_not_signed_by_verifier' });
     quiet();
   });
   it('a request changed on the way, one signed by another key, and one that expired', async () => {
-    const { id } = await w.verifier.ask(w.ruth.did, BOTH), jwt = w.open.get(id)!.jwt, [h, p, s] = jwt.split('.') as [string, string, string];
-    const read = (t: string, now = NOW) => readRequest(t, { clientId: w.verifier.clientId, now, resolveDid: w.holder.resolveDid });
+    const { id } = await w.asker.ask(w.ruth.did, BOTH), jwt = w.open.get(id)!.jwt, [h, p, s] = jwt.split('.') as [string, string, string];
+    const read = (t: string, now = NOW) => readRequest(t, { clientId: w.asker.clientId, now, resolveDid: w.holder.resolveDid });
     expect((await read(jwt)).ok).toBe(true);
     const more = { ...JSON.parse(Buffer.from(p, 'base64url').toString()), response_uri: 'https://scripture.example/elsewhere' };
     expect(await read(`${h}.${Buffer.from(JSON.stringify(more)).toString('base64url')}.${s}`)).toEqual({ ok: false, reason: 'request_not_signed_by_verifier' });
@@ -156,11 +156,11 @@ describe('her agent refuses, before she is asked', () => {
     ['one type asked twice', (p) => { p['dcql_query'].credentials[1].meta = p['dcql_query'].credentials[0].meta; }],
     ['a weak nonce', (p) => { p['nonce'] = '1'; }],
   ])('a properly signed request with %s', async (_, edit) => {
-    const { id } = await w.verifier.ask(w.ruth.did, BOTH), [h, p] = w.open.get(id)!.jwt.split('.') as [string, string];
+    const { id } = await w.asker.ask(w.ruth.did, BOTH), [h, p] = w.open.get(id)!.jwt.split('.') as [string, string];
     const claims = JSON.parse(Buffer.from(p, 'base64url').toString()); edit(claims);
     const input = `${h}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}`;
     const jwt = `${input}.${Buffer.from(await w.verifierKey.sign(new TextEncoder().encode(input))).toString('base64url')}`;
-    expect(await readRequest(jwt, { clientId: w.verifier.clientId, now: NOW, resolveDid: w.holder.resolveDid })).toEqual({ ok: false, reason: 'request_unsupported' });
+    expect(await readRequest(jwt, { clientId: w.asker.clientId, now: NOW, resolveDid: w.holder.resolveDid })).toEqual({ ok: false, reason: 'request_unsupported' });
   });
   it('a message without a request is not one', () => {
     expect(authorizationRequestOf({})).toBeNull();
