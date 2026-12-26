@@ -7,12 +7,14 @@ import {issuerWrapper} from '../src/issuer-envelopes.js';
 export function dataKeys(issuer:string,at:number,station:'email'|'names'='email') {
   const keyId=crypto.randomUUID(),tenantId=station==='names'?'commons-names-vault-v1':'commons-email-vault-v1';
   const table=new Map<string,{key:string;context:string}>();
-  let calls=0;
+  let calls=0,mints=0;
+  const clock={at};
   const state={keyId,level:'CVM_WRAPPED',tokenUntil:at+10_000,redirect:false};
   const provider=issuerWrapper(issuer,keyId,{
     async workload(request){
       expect(request.tenantId).toBe(tenantId);
       expect(request.purpose).toBe('vault-kek:'+issuer.split(':')[2]);
+      mints++;
       return {...request,token:'only-'+request.operation,expiresAt:state.tokenUntil};
     },
   },{async fetch(req){
@@ -37,6 +39,6 @@ export function dataKeys(issuer:string,at:number,station:'email'|'names'='email'
     const entry=table.get(body.wrappedDataKey);
     if(!entry||entry.context!==context)return Response.json({},{status:403});
     return Response.json({...reply,plaintextDataKey:entry.key});
-  }},()=>at,station);
-  return {state,keyId,provider,calls:()=>calls};
+  }},()=>clock.at,station);
+  return {state,keyId,provider,calls:()=>calls,mints:()=>mints,clock};
 }

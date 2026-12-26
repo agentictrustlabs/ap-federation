@@ -14,12 +14,12 @@
   },
   "dependencies": {
     "@agenticprimitives/admission": "0.0.0-alpha.27",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.53",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.54",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.11",
-    "@agenticprimitives/delegation": "1.0.0-alpha.53",
-    "@agenticprimitives/estate-projection": "0.0.0-alpha.28",
+    "@agenticprimitives/delegation": "1.0.0-alpha.54",
+    "@agenticprimitives/estate-projection": "0.0.0-alpha.29",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.27",
-    "@agenticprimitives/types": "1.0.0-alpha.53",
+    "@agenticprimitives/types": "1.0.0-alpha.54",
     "@cloudflare/containers": "0.3.7",
     "viem": "2.52.2",
     "yaml": "2.8.1"

@@ -1,3 +1,4 @@
+import {workloadLeases} from './workload-lease.js';
 import {base64url} from 'jose';
 // One per-issuer external KEK. Only transient record keys enter this vault.
 // There is no signing method or authority on this binding.
@@ -17,6 +18,8 @@ export interface VaultKeys {workload(access:Access):Promise<Access & {token:stri
 const baseUrl='https://email-kms.agenticprimitives.net';
 // One data-key tenant per station. The operator's pins choose; a request never does.
 const tenants={email:'commons-email-vault-v1',names:'commons-names-vault-v1'} as const;
+// One per isolate: the vault object keeps it between requests.
+const leases=new WeakMap<VaultKeys,ReturnType<typeof workloadLeases>>();
 function ensure(ok:unknown):asserts ok {if(!ok)throw Error('vault_unavailable');}
 
 export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,transport:{fetch(request:Request):Promise<Response>},now=Date.now,
@@ -27,19 +30,18 @@ export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,transpo
   ensure(typeof transport?.fetch==='function'&&/^eip155:[1-9]\d*:0x(?!0{40}$)[a-f0-9]{40}$/.test(account)&&
     /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(keyId));
   const purpose='vault-kek:'+owner;
+  let lease=leases.get(keys);
+  if(!lease)leases.set(keys,lease=workloadLeases(now));
+  const leased=lease;
   function provider(operation:Access['operation']){
     const access={baseUrl,tenantId,keyId,purpose,operation};
     const path='/v1/data-keys/'+(operation==='data-key-generate'?'generate':'unwrap');
     return selectVaultKeyProvider({kmsKeyRef:akcsVaultKeyRef(owner),agenticKms:{
       baseUrl,tenantId,acceptedProtectionLevels:['CVM_WRAPPED'],maxRetries:0,timeoutMs:4000,
-      tokenProvider:async()=>{
-        const lease=await keys.workload({...access});
-        const at=now();
+      tokenProvider:()=>leased(access,()=>keys.workload({...access}),(lease,at)=>
         ensure(Object.entries(access).every(([k,v])=>lease[k as keyof Access]===v)&&
           typeof lease.token==='string'&&/^[^\s]{1,16384}$/.test(lease.token)&&
-          Number.isSafeInteger(lease.expiresAt)&&at<lease.expiresAt&&lease.expiresAt<=at+60000);
-        return lease.token;
-      },
+          Number.isSafeInteger(lease.expiresAt)&&at<lease.expiresAt&&lease.expiresAt<=at+60000)),
       fetch:(url,opts)=>{
         ensure(url===baseUrl+path&&opts?.method==='POST'&&opts.redirect==='manual');
         return transport.fetch(new Request(url,opts));
