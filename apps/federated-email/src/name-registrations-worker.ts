@@ -5,7 +5,7 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
-import {nearChain,takenOver} from './near-chain.js';
+import {CATCH_UP_MS,nearChain,takenOver} from './near-chain.js';
 import {FinalFacts,finalHeaders,finalReads} from './final-facts.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
@@ -49,8 +49,8 @@ export class OriginCheckpoint extends DurableObject<Environment> {
         const chain=Object.hasOwn(originChains,chainId)?originChains[chainId]:undefined;
         const read=reads(this.env,chainId);
         if(!chain||!read)return null;
-        // A long gap is replayed twelve sealed blocks at a time.
-        for(let step=0;step<8;step++){
+        // A gap is replayed twelve sealed blocks at a time until there is none.
+        for(const until=Date.now()+CATCH_UP_MS;Date.now()<until;){
           const head=await chain.qbft.advance(chainHeaders(read.rpc,read.token),{
             load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.ORIGINS,this.ctx.id,chain.qbft.profile.deploymentEpoch),
             save:p=>storage.put('head',p),
@@ -108,7 +108,7 @@ export default class NameRegistrations extends WorkerEntrypoint<Environment> {
   override async scheduled() {
     for(const chain of Object.values(originChains)) {
       const {chainId,deploymentEpoch}=chain.qbft.profile;
-      await nearChain(this.env.ORIGINS,deploymentEpoch).verifiedHead(chainId);
+      for(let i=0;i<8&&!await nearChain(this.env.ORIGINS,deploymentEpoch).verifiedHead(chainId);i++);
     }
   }
   override async fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}

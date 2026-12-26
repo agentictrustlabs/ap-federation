@@ -9,6 +9,9 @@
 import type {Checkpoint} from './qbft-chain.js';
 
 export const NEAR='wnam' as const;
+/** How long one ask may replay sealed blocks. An object that blocks for thirty
+ * seconds is reset by the platform. */
+export const CATCH_UP_MS=15_000;
 type Stored={stored():Promise<Checkpoint|undefined>};
 type Namespace={idFromName(name:string):DurableObjectId;get(id:DurableObjectId,options?:{locationHint?:DurableObjectLocationHint}):unknown};
 
