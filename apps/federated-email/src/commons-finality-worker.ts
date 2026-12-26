@@ -1,4 +1,4 @@
-import {nearChain,takenOver} from './near-chain.js';
+import {CATCH_UP_MS,nearChain,takenOver} from './near-chain.js';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {advance,checkpoint,profile,requireFresh,sameLiveHead,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
 import {commonsHeaders} from './commons-reader.js';
@@ -74,10 +74,16 @@ export class CommonsCheckpoint extends DurableObject<Environment> {
       begun();
       const storage=this.ctx.storage;
       try {
-        return await advance(commonsHeaders(this.env.COMMONS_RPC_TOKEN),{
-          load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.CONTINUITY,this.ctx.id,profile.deploymentEpoch),
-          save:p=>storage.put('head',p),
-        },()=>Math.floor(Date.now()/1000));
+        // A pass that saw a block land, or that is still behind, gives no head.
+        // The next pass follows at once instead of the caller coming back.
+        for(const until=Date.now()+CATCH_UP_MS;Date.now()<until;) {
+          const head=await advance(commonsHeaders(this.env.COMMONS_RPC_TOKEN),{
+            load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.CONTINUITY,this.ctx.id,profile.deploymentEpoch),
+            save:p=>storage.put('head',p),
+          },()=>Math.floor(Date.now()/1000));
+          if(head)return head;
+        }
+        return null;
       }catch(e){
         // Keep only a fixed word: an error's text may carry HTTP client options.
         const word=e instanceof Error&&/^[a-z][a-z0-9_]{2,47}$/.test(e.message)?e.message:'error';
@@ -109,7 +115,7 @@ export default class CommonsReader extends WorkerEntrypoint<Environment> impleme
     const ns=this.env.CONTINUITY;
     return nearChain(ns,profile.deploymentEpoch).verifiedHead();
   }
-  override async scheduled(){await this.verifiedHead();}
+  override async scheduled(){for(let i=0;i<8&&!await this.verifiedHead();i++);}
   // Read-only public data for estates in other accounts. No route changes what is verified.
   override async fetch(request:Request) {
     const url=new URL(request.url);
