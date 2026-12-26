@@ -13,9 +13,9 @@
   "dependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.56",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.54",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.54",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.55",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.11",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.51",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
     "@ap-federation/credential-request": "workspace:*",
     "viem": "2.52.2"
   },

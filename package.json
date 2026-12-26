@@ -53,7 +53,7 @@
   "devDependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.56",
     "@agenticprimitives/admission": "0.0.0-alpha.27",
-    "@agenticprimitives/agent-account": "1.0.0-alpha.54",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.55",
     "@agenticprimitives/attestations": "0.0.0-alpha.50",
     "@agenticprimitives/audit": "1.0.0-alpha.54",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.54",

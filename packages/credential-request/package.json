@@ -11,12 +11,12 @@
   },
   "dependencies": {
     "@agenticprimitives/types": "1.0.0-alpha.54",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.51",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
     "jose": "6.3.1"
   },
   "devDependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.56",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.54",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.55",
     "@openid4vc/openid4vp": "0.12.0",
     "@types/node": "^22.10.0",
     "typescript": "^5.7.3",

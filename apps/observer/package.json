@@ -12,7 +12,7 @@
     "@agenticprimitives/attestations": "0.0.0-alpha.50",
     "@agenticprimitives/key-custody": "1.0.0-alpha.54",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.27",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.51",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
     "@ap-federation/key-service-account": "workspace:*",
     "viem": "2.52.2"
   },
