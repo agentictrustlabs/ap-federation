@@ -1,11 +1,11 @@
-// Spec 465 §6.2.1. One issuer's current reading, kept for the three minutes it
-// is useful. This is a serving-plane cache: it holds public digests and the
+// Spec 465 §6.2.1, Ring 0 spec 466 L2. One issuer's current reading, kept for
+// 110 seconds. This is a serving-plane cache: it holds public digests and the
 // observer's own signature, and losing it costs one more read.
 //
 // ONE READING SERVES BOTH CALLS. `observe` answers the kept readback and
 // `observation` answers the witness signed over that same readback, until the
-// reading is KEEP_MS (three minutes) old. Only then does either call read
-// again, once, whoever asks. So inside three minutes every caller gets the same
+// reading is KEEP_MS (110 seconds) old. Only then does either call read
+// again, once, whoever asks. So inside 110 seconds every caller gets the same
 // `receiptDigest`, and no caller can change what an issuer has confirmed.
 //
 // A question about another (sequence, commitment) replaces the kept reading
@@ -18,15 +18,22 @@
 import type { IssuerPublicationWitnessV1, IssuerStatusReadbackV1 } from '@agenticprimitives/verifiable-credentials';
 import type { ObserveInput } from './observe.js';
 
-/** How long one reading serves both calls. A witness is valid 300 s from its read, so an issuer that asks every
- *  two minutes always holds a witness with at least 60 s of life when the next reading appears. */
-export const KEEP_MS = 180_000;
+/**
+ * How long one reading serves both calls: less than one period of an issuer's clock (120 s). So every scheduled
+ * question gets a new reading, and a question repeated inside the period (the issuer's retry of a confirmation
+ * that stopped) gets the same one. A witness is valid 300 s from its read, so consecutive readings overlap by about
+ * 130 s and an issuer that misses one period still holds a valid witness when the next reading appears. At three
+ * minutes a new reading came only every second period, the overlap was 10 to 30 s, and one missed confirmation left
+ * the issuer with nothing valid (Ring 0 spec 466 §3.1).
+ */
+export const KEEP_MS = 110_000;
 /** After a failed read of one (sequence, commitment), the same question is refused for this long. */
 export const RETRY_AFTER_MS = 20_000;
 /** Different questions about one issuer that may be read at once, and failed ones remembered. */
 export const MAX_READS = 2;
 export const MAX_FAILED = 32;
-/** Reads and signatures one issuer's object will start in one window. A schedule needs one of each per two minutes. */
+/** Reads and signatures one issuer's object will start in one window. A schedule needs one of each per two minutes,
+ *  and a read that failed is asked again no sooner than RETRY_AFTER_MS: four in a minute at the very most. */
 export const BUDGET = 30;
 export const BUDGET_WINDOW_MS = 60_000;
 
