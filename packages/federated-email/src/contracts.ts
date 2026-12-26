@@ -3,7 +3,7 @@
 import type { Connection, MailboxChallenges, Operation } from './index.js';
 import type { EmailReceipt, ReceiptPin } from './receipt.js';
 
-export type Claim = 'EmailVerified' | 'NameRegistered';
+export type Claim = 'EmailVerified' | 'NameRegistered' | 'EstateMember';
 export type Hex = `0x${string}`;
 export interface Request {
   subject: string; // verified person CAIP-10
@@ -20,10 +20,31 @@ export interface NameRequest extends Request {
   quoteDigest: Hex;
   name: string;
 }
-export type Authorized = EmailRequest | NameRequest;
+/** Spec 465 §4. The estate attests that this agent is its member. The request
+ * is the operation: `request === operationId`, and the id is a function of
+ * the subject, the estate and its origin that every layer recomputes. */
+export interface MemberRequest extends Request {
+  operationId: Hex;
+}
+export type Authorized = EmailRequest | NameRequest | MemberRequest;
+/** The evidence of a member credential. The same for every proof of one membership. */
+export interface MemberObservation {
+  binding: 'estate-attestation-v1';
+  operationId: Hex;
+  subject: string;
+  estate: string;
+  origin: string;
+  audience: string;
+}
+/** What the issuer read beyond the estate's attestation. Outside the evidence
+ * digest. `agent` is the chain read of the subject's account, a later wave. */
+export interface MemberVerification {
+  binding: 'estate-attestation-v1';
+  agent?: { chainId:number; factory:Hex; custodyEpoch:number; finalizedBlockHash:Hex; finalizedBlockNumber:string };
+}
 export interface Action {
-  operation: Operation | 'registered' | 'receipt' | 'offer';
-  purpose: 'email.connect' | 'name.register';
+  operation: Operation | 'registered' | 'member' | 'receipt' | 'offer';
+  purpose: 'email.connect' | 'name.register' | 'estate.member';
   issuer: string;
   challenge?: string;
   reference?: string;
@@ -65,7 +86,20 @@ export interface Grant {
   freshUntil: number;
   path: readonly { subject: string; role: string }[];
 }
+/** Spec 464 §2. The origin Smart Agent's own payment on its chain, linked by
+ * the bridge message to the Commons registration. Public chain coordinates. */
+export interface OriginAct {
+  originChainId: number;
+  credits: Hex;
+  bridge: Hex;
+  originTx: Hex;
+  originBlockNumber: bigint;
+  originBlockHash: Hex;
+  paidLogIndex: number;
+  message: Hex;
+}
 export interface Registration {
+  origin?: OriginAct;
   name: string;
   registry: Hex;
   chainId: number;
@@ -172,8 +206,8 @@ export interface IssuerConfig<Proof> {
   challenges: MailboxChallenges;
   core: IssuerCore;
   emailReceipt: ReceiptPin;
-  profiles: Record<Claim,IssuerProfile>;
-  vaults: Record<Claim,IssuerVault>;
+  profiles: Record<'EmailVerified'|'NameRegistered',IssuerProfile> & { EstateMember?:IssuerProfile };
+  vaults: Record<'EmailVerified'|'NameRegistered',IssuerVault> & { EstateMember?:IssuerVault };
   /** Authenticate the session and fresh proof for THIS operation, check
    * consent and load the request and abuse buckets from the private vault. */
   authorize(proof:Proof, action:Action): Promise<Authorized | null>;
@@ -195,8 +229,20 @@ export interface IssuerConfig<Proof> {
 
 /** An email-only station has no registrar, naming vault or naming signing authority. */
 export interface EmailIssuerConfig<Proof> extends Omit<IssuerConfig<Proof>,'profiles'|'vaults'|'settled'|'core'> {
-  profiles: { EmailVerified:IssuerProfile; NameRegistered?:never };
-  vaults: { EmailVerified:IssuerVault; NameRegistered?:never };
+  profiles: { EmailVerified:IssuerProfile; NameRegistered?:never; EstateMember?:never };
+  vaults: { EmailVerified:IssuerVault; NameRegistered?:never; EstateMember?:never };
   settled?:never;
   core:Omit<IssuerCore,'verifyNameRegistration'> & {verifyNameRegistration?:never};
+}
+
+/** Spec 464 §4. A naming-only station has no mailbox, code, receipt pin or email signing authority.
+ * Spec 465 §4. The member credential is a second type of the same issuer: it has
+ * the naming issuer's account, DID, key and status lists, and its own definition. */
+export interface NameIssuerConfig<Proof> extends Omit<IssuerConfig<Proof>,'profiles'|'vaults'|'challenges'|'emailReceipt'|'sendCode'|'custody'> {
+  profiles: { NameRegistered:IssuerProfile; EstateMember?:IssuerProfile; EmailVerified?:never };
+  vaults: { NameRegistered:IssuerVault; EstateMember?:IssuerVault; EmailVerified?:never };
+  challenges?:never;
+  emailReceipt?:never;
+  sendCode?:never;
+  custody: Omit<IssuerConfig<Proof>['custody'],'signConnection'> & {signConnection?:never};
 }

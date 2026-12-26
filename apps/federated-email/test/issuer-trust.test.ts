@@ -4,7 +4,10 @@ import {loadCore as load} from './checked-core.js';
 import {expect,it} from 'vitest';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import {zeroAddress,zeroHash,keccak256,toBytes,numberToHex,type Hex} from 'viem';
-import {emailResources} from '../src/email-resources.js';
+import {emailResources,memberResources,stationResources} from '../src/email-resources.js';
+import {memberStation} from '../src/member-station.js';
+import {nameStation} from '../src/stations.js';
+import {issuerQuery,type IssuerProfile} from '@ap-federation/federated-email';
 import {createIssuerTrust,RecentEndorsements,type Core,type Pins,type Client,type GrantStatus} from '../src/issuer-trust.js';
 import type {Services} from '../src/worker.js';
 
@@ -430,4 +433,105 @@ it('resolves both enrolled facets together on one canonical state, with separate
   expect(()=>createFacetReader(commonsPins,tampered,core,options)).toThrow();
   tampered.facets[1]!.document.facet.publicKeyJwk=testCustodian().jwk as typeof tampered.facets[1]['document']['facet']['publicKeyJwk'];
   await expect(createFacetReader(commonsPins,tampered,core,options).liveness()).rejects.toThrow();
+});
+
+// Spec 465 §4. The naming issuer's second type has its own pins: its own
+// definition, grant pair and root digest, for the same issuer and root.
+function stationPins(station:typeof nameStation|typeof memberStation,name:'names'|'member') {
+  const origin='https://names.example.invalid';
+  const resources=stationResources(station,origin);
+  const scope={...resources.pins,assurance:station.assurance,purpose:station.purpose,frameworkDigest:word(5),
+    audience:word(6,20),selectors:[...station.selectors],maxRetentionSeconds:0 as const,onwardSharing:false as const};
+  const authority={type:'ProtectedRoleGrantV1',role:'accreditor',subject:root,authority:root,
+    validFrom:at-120,validUntil:at+3600,parentDigest:null,remainingDepth:1,childRoles:['issuer'],...scope};
+  const rootDigest=credentialDigestOf(authority);
+  const granted={...authority,role:'issuer',subject:issuer,remainingDepth:0,childRoles:[],parentDigest:rootDigest};
+  const pins:Pins={...setup,station:name,rootDigest,resourceOrigin:origin,resourceDigest:credentialDigestOf(resources.descriptor),
+    links:[authority,granted].map((grant,i)=>({grant,signature:word(40+i,65),uid:word(50+i)}))};
+  // The profile the issuing Worker holds, and the query the issuer state machine builds from it.
+  const profile={account:issuer,rootDigest,frameworkDigest:scope.frameworkDigest,pins:resources.pins} as IssuerProfile;
+  return {pins,resources,profile,query:issuerQuery(station.type,profile,scope.audience,at)};
+}
+
+it('answers for the member type under its own pins and for no other type',async()=>{
+  const names=stationPins(nameStation,'names'),member=stationPins(memberStation,'member');
+  // No chain is reachable. A question that passes the pins is undecided, and any other is denied.
+  const offline=options({getChainId:async()=>chainId,getBlock:async()=>{throw Error('Unknown block');}});
+  const trust=(pins:Pins)=>createIssuerTrust(pins,blocked,unavailable,offline);
+  expect(await trust(member.pins).resolveProtectedRole('EstateMember',member.query)).toEqual({decision:'indeterminate'});
+  expect(await trust(names.pins).resolveProtectedRole('NameRegistered',names.query)).toEqual({decision:'indeterminate'});
+  for(const [pins,type,asked] of [
+    [member.pins,'NameRegistered',member.query],[member.pins,'EstateMember',names.query],[member.pins,'NameRegistered',names.query],
+    [names.pins,'EstateMember',member.query],[names.pins,'EstateMember',names.query],[names.pins,'NameRegistered',member.query],
+    [member.pins,'EmailVerified',member.query],[setup,'EstateMember',member.query],[setup,'EstateMember',query],
+    [member.pins,'EstateMember',{...member.query,selectors:['estate']}],[member.pins,'EstateMember',{...member.query,purpose:'name.register'}],
+    [member.pins,'EstateMember',{...member.query,rootDigest:names.pins.rootDigest}],
+  ] as const) expect(await trust(pins).resolveProtectedRole(type,asked as never)).toEqual({decision:'deny'});
+  // The two types share the issuer and nothing of the grant.
+  expect(member.pins.issuer).toBe(names.pins.issuer);
+  expect(member.pins.rootDigest).not.toBe(names.pins.rootDigest);
+  expect(credentialDigestOf(member.pins.links[1]!.grant)).not.toBe(credentialDigestOf(names.pins.links[1]!.grant));
+  // Pins of one type under the other type's station name, or an unknown station, are refused.
+  expect(()=>trust({...member.pins,station:'names'})).toThrow();
+  expect(()=>trust({...names.pins,station:'member'})).toThrow();
+  expect(()=>trust({...member.pins,station:undefined})).toThrow();
+  expect(()=>trust({...member.pins,station:'other' as never})).toThrow();
+  expect(()=>trust({...member.pins,resourceDigest:names.pins.resourceDigest})).toThrow();
+});
+
+it('checks a member issuance against the member policy with Core, at any time in the credential\'s life',async()=>{
+  const vc=await load('verifiable-credentials');
+  const core:Core={...blocked,checkIssuanceProfile:vc.checkIssuanceProfile};
+  const names=stationPins(nameStation,'names'),member=stationPins(memberStation,'member');
+  const {definition,policy,pins}=member.resources;
+  expect(definition.id).toBe(memberResources('https://names.example.invalid').definition.id);
+  const day=86400;
+  const facts=(start:number,life=30*day)=>({typeId:definition.id,issuerKind:'service' as const,subjectKind:'person' as const,
+    assurance:policy.assurance,evidence:policy.requiredEvidence.map(kind=>({kind,observedAt:start})),
+    suite:'es256-vc-jose' as const,statusMethod:'BitstringStatusListEntry' as const,issuedAt:start,expiresAt:start+life});
+  const service=createIssuerTrust(member.pins,core,unavailable,options({}));
+  expect(await service.checkIssuanceProfile('EstateMember',pins,facts(at))).toEqual({decision:'match'});
+  // An issuance that resumes days later, or an offer read then, is the same observation.
+  expect(await service.checkIssuanceProfile('EstateMember',pins,facts(at-20*day))).toEqual({decision:'match'});
+  expect(await service.checkIssuanceProfile('EstateMember',pins,facts(at-30*day))).toEqual({decision:'deny'});
+  expect(await service.checkIssuanceProfile('EstateMember',pins,facts(at,30*day+1))).toEqual({decision:'deny'});
+  expect(await service.checkIssuanceProfile('EstateMember',pins,{...facts(at),assurance:nameStation.assurance})).toEqual({decision:'deny'});
+  expect(await service.checkIssuanceProfile('EstateMember',pins,{...facts(at),evidence:[{kind:'estate-attestation',observedAt:at}]})).toEqual({decision:'deny'});
+  expect(await service.checkIssuanceProfile('EstateMember',names.resources.pins,facts(at))).toEqual({decision:'deny'});
+  expect(await service.checkIssuanceProfile('NameRegistered',pins,facts(at))).toEqual({decision:'deny'});
+  // The naming pins answer for names exactly as before and never for a member.
+  const naming=createIssuerTrust(names.pins,core,unavailable,options({}));
+  const n=names.resources;
+  const nameFacts={...facts(at,day),typeId:n.definition.id,assurance:n.policy.assurance,
+    evidence:n.policy.requiredEvidence.map(kind=>({kind,observedAt:at}))};
+  expect(await naming.checkIssuanceProfile('NameRegistered',n.pins,nameFacts)).toEqual({decision:'match'});
+  expect(await naming.checkIssuanceProfile('EstateMember',n.pins,nameFacts)).toEqual({decision:'deny'});
+  expect(await naming.checkIssuanceProfile('EstateMember',pins,facts(at))).toEqual({decision:'deny'});
+});
+
+it('accepts a naming key facet that lists the name type alone or both of the issuer\'s types',async()=>{
+  const privacy=await load('privacy-credentials'),attestations=await load('attestations'),trust=await load('issuer-trust');
+  const core:FacetCore={...privacy,...attestations,readAgentType:trust.readAgentType};
+  const names=stationPins(nameStation,'names'),member=stationPins(memberStation,'member');
+  const commons=(pins:Pins):Pins=>({...pins,genesis:profile.genesisHash,finality:profile.finality,
+    deploymentEpoch:profile.deploymentEpoch,rpc:profile.rpc,factory:profile.factory,
+    agentProfileResolver:profile.agentProfileResolver,attestationRegistry:profile.attestationRegistry});
+  const [name,joined]=[names.resources.definition.id,member.resources.definition.id];
+  const enrolled=(types:string[][]):Enrolled=>({did:'did:web:names.example.invalid:a:'+issuerAddress,
+    facets:(['es256-vc-jose','es256-sd-jwt'] as const).map((suite,i)=>({suite,attestation:word(60+i),akcsKeyId:crypto.randomUUID(),
+      document:{facetHash:'sha256:'+'a'.repeat(64),signature:word(70+i,65),facet:{type:'IssuerKeyFacetV1' as const,subjectAgent:issuerAddress,suite,
+        keyId:nameStation.facetKeys[suite],credentialTypes:types[i]!,publicKeyJwk:{...testCustodian().jwk,kty:'EC' as const,crv:'P-256' as const},
+        validFrom:new Date(1000*(at-1)).toISOString()}}}))});
+  const open=(pins:Pins,types:string[][])=>()=>createFacetReader(commons(pins),enrolled(types),core,
+    {commons:{verifiedHead:async()=>checkpoint},client:{} as Client,now:()=>at});
+  expect(open(names.pins,[[name],[name]])).not.toThrow();
+  expect(open(names.pins,[[name,joined],[name,joined]])).not.toThrow();
+  expect(open(names.pins,[[joined,name],[name,joined]])).not.toThrow();
+  // Never the member type alone, another type, a repeated type, or two facets that disagree.
+  for(const types of [[[joined],[joined]],[[name,joined],[name]],[[name],[name,joined]],[[name,name],[name,name]],
+    [[name,definition.id],[name,definition.id]],[[name,joined,definition.id],[name,joined,definition.id]],[[],[]]])
+    expect(open(names.pins,types)).toThrow();
+  // The email station's facets list its one type, as before.
+  expect(open(member.pins,[[name,joined],[name,joined]])).not.toThrow();
+  expect(open(member.pins,[[name],[name]])).toThrow();
 });

@@ -1,6 +1,6 @@
 ap-federation | Dependency licenses
 
-Dependency lock SHA-256 442612afa366e6382ef1f736706094b3692c862bd091f5ea7431868b8c6f8ef7
+Dependency lock SHA-256 34cf4df77284a696948910843b0c4cce501aa104716c1a602a90e8b0dcbe0b13
 
 This appendix includes notices from installed production dependencies. Some components are server-only or optional.
 
@@ -73,6 +73,7 @@ SOFTWARE.
 @agenticprimitives/a2a@0.0.0-alpha.56
 @agenticprimitives/admission@0.0.0-alpha.27
 @agenticprimitives/agent-account@1.0.0-alpha.54
+@agenticprimitives/agent-naming@1.0.0-alpha.54
 @agenticprimitives/agent-profile@1.0.0-alpha.54
 @agenticprimitives/agreements@0.0.0-alpha.51
 @agenticprimitives/attestations@0.0.0-alpha.50

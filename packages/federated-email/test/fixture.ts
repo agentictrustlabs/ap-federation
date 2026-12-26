@@ -52,7 +52,7 @@ export function vault() {
 interface Options {
   core: IssuerCore & Allocator;
   registration?: Registration;
-  configure?(type:Claim,profile:IssuerProfile):Promise<void>;
+  configure?(type:Exclude<Claim,'EstateMember'>,profile:IssuerProfile):Promise<void>;
 }
 export async function fixture(opt:Options) {
   const db = new DatabaseSync(':memory:');
@@ -70,7 +70,7 @@ export async function fixture(opt:Options) {
   const purchase = {operationId:name.operationId, quoteDigest:name.quoteDigest, subject:name.subject, registration:
     opt.registration ?? {chainId:1,name:name.name,registry:hex('3',40),owner:hex('6',40),epoch:0n,
       blockNumber:11n,blockHash:hex('b'),transactionHash:hex('c'),logIndex:1}};
-  async function profile(type:Claim,n:string):Promise<IssuerProfile> {
+  async function profile(type:Exclude<Claim,'EstateMember'>,n:string):Promise<IssuerProfile> {
     const host = 'issuer'+n+'.example.invalid';
     const p:IssuerProfile = {
       account:'eip155:1:'+hex(n,40), did:'did:web:'+host+':a:'+hex(n,40), typeId:'https://catalog.example.invalid/'+type,

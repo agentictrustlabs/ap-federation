@@ -4,8 +4,8 @@ import {issuerWrapper} from '../src/issuer-envelopes.js';
 
 // Test service stores temporary data keys indexed by random opaque handles.
 // The production AP envelope and key-custody client both run unchanged.
-export function dataKeys(issuer:string,at:number) {
-  const keyId=crypto.randomUUID(),tenantId='commons-email-vault-v1';
+export function dataKeys(issuer:string,at:number,station:'email'|'names'='email') {
+  const keyId=crypto.randomUUID(),tenantId=station==='names'?'commons-names-vault-v1':'commons-email-vault-v1';
   const table=new Map<string,{key:string;context:string}>();
   let calls=0,mints=0;
   const clock={at};
@@ -39,6 +39,6 @@ export function dataKeys(issuer:string,at:number) {
     const entry=table.get(body.wrappedDataKey);
     if(!entry||entry.context!==context)return Response.json({},{status:403});
     return Response.json({...reply,plaintextDataKey:entry.key});
-  }},()=>clock.at);
+  }},()=>clock.at,station);
   return {state,keyId,provider,calls:()=>calls,mints:()=>mints,clock};
 }

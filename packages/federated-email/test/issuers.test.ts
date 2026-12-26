@@ -176,4 +176,20 @@ describe('federated issuance and private delivery',()=>{
     f.purchase.registration.logIndex++;
     await expect(read()).rejects.toThrow();
   });
+
+  it('has no member type without its profile and serves no member route from an email station',async()=>{
+    const f=await setup();
+    // Spec 465 §4. The member type exists only on a naming issuer that carries its profile.
+    expect(await f.service.member('member')).toEqual({state:'refused'});
+    expect((await post(f.binding,'member',{proof:'member'})).state).toBe('refused');
+    const {createEmailIssuerBinding}=await import('../src/binding.js');
+    const {profiles,vaults,settled:_settled,core,...rest}=f.config;
+    const mail=createEmailIssuerBinding({...rest,core:{...core,verifyNameRegistration:undefined},
+      profiles:{EmailVerified:profiles.EmailVerified},vaults:{EmailVerified:vaults.EmailVerified}});
+    const response=await mail.fetch(new Request('https://issuers.internal/member',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({proof:'member'})}));
+    expect(response.status).toBe(403);
+    // An offer handle with no known type prefix is refused before any read.
+    await expect(f.service.offer('offer','c'+crypto.randomUUID().slice(1))).rejects.toThrow();
+  });
 });

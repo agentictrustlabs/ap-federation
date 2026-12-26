@@ -1,4 +1,4 @@
-// The email service has a separate workload issuer and a private transport.
+// The issuer stations have a separate workload issuer and a private transport.
 // AKCS rechecks every token, purpose, evidence and tenant after this edge check.
 import {importJWK,jwtVerify} from 'jose';
 
@@ -11,6 +11,11 @@ const scopes=new Map([
   ['ap1-email-holder-v1',['holder']],
   ['ap1-root-operator-v1',['account','relay']],
   ['commons-email-operator-v1',['account','relay']],
+  // Spec 464 §4. The naming station's tenants. It signs no connection receipt.
+  ['commons-names-v1',['bitstring','publication','token','vc']],
+  ['commons-names-vault-v1',['data']],
+  ['ap1-name-holder-v1',['holder']],
+  ['commons-names-operator-v1',['account','relay']],
 ]);
 const headers=['authorization','x-akcs-tenant-id','x-akcs-request-id','x-akcs-timestamp',
   'x-akcs-body-sha256','content-type','idempotency-key'];
@@ -23,7 +28,7 @@ export async function custody(req:Request,env:Env):Promise<Response>{
     if(url.origin!==host||url.href!==host+url.pathname||req.headers.has('content-encoding'))return failure(404);
     const tenant=req.headers.get('x-akcs-tenant-id')??'';
     const roles=scopes.get(tenant);
-    const data=tenant==='commons-email-vault-v1';
+    const data=tenant==='commons-email-vault-v1'||tenant==='commons-names-vault-v1';
     const read=req.method==='GET';
     if(!roles||(!read&&req.method!=='POST')|| (data
       ? read||!/^\/v1\/data-keys\/(generate|unwrap)$/.test(url.pathname)
