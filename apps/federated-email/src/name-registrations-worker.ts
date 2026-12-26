@@ -5,6 +5,7 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
+import {nearChain,takenOver} from './near-chain.js';
 import {FinalFacts,finalHeaders,finalReads} from './final-facts.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
@@ -37,6 +38,8 @@ function reads(env:Environment,chainId:number) {
 export const keepHeadMs=10_000;
 export class OriginCheckpoint extends DurableObject<Environment> {
   #kept=new Map<number,{head:Checkpoint;at:number}>();
+  /** The proved height, for the object that takes over from this one. */
+  async stored() {return this.ctx.storage.get<Checkpoint>('head');}
   async verifiedHead(chainId:number):Promise<Checkpoint|null> {
     return this.ctx.blockConcurrencyWhile(async()=>{
       const storage=this.ctx.storage;
@@ -49,7 +52,7 @@ export class OriginCheckpoint extends DurableObject<Environment> {
         // A long gap is replayed twelve sealed blocks at a time.
         for(let step=0;step<8;step++){
           const head=await chain.qbft.advance(chainHeaders(read.rpc,read.token),{
-            load:()=>storage.get<Checkpoint>('head'),
+            load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.ORIGINS,this.ctx.id,chain.qbft.profile.deploymentEpoch),
             save:p=>storage.put('head',p),
           },()=>Math.floor(Date.now()/1000));
           if(head){this.#kept.set(chainId,{head,at:Date.now()});return head;}
@@ -80,7 +83,7 @@ async function verifyRegistration(env:Environment,evidence:Registration,subject:
       const scope=chain.qbft.profile.deploymentEpoch;
       return {client:finalReads(chainClient(read.rpc,read.token),id,scope,facts,height(id)) as never,
         headers:finalHeaders(chainHeaders(read.rpc,read.token),scope,facts,height(id)),
-        final:()=>prove(id,env.ORIGINS.get(env.ORIGINS.idFromName(scope)).verifiedHead(id))};
+        final:()=>prove(id,nearChain(env.ORIGINS,scope).verifiedHead(id))};
     },
     digest:credentialDigestOf,
     maxFinalityLagSeconds:commons.maxAgeMs/1000,
@@ -105,7 +108,7 @@ export default class NameRegistrations extends WorkerEntrypoint<Environment> {
   override async scheduled() {
     for(const chain of Object.values(originChains)) {
       const {chainId,deploymentEpoch}=chain.qbft.profile;
-      await this.env.ORIGINS.get(this.env.ORIGINS.idFromName(deploymentEpoch)).verifiedHead(chainId);
+      await nearChain(this.env.ORIGINS,deploymentEpoch).verifiedHead(chainId);
     }
   }
   override async fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
