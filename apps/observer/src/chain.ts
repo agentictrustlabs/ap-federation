@@ -75,17 +75,34 @@ export function jsonRpc(url: string, token: string | undefined, fetcher: Fetch =
   };
 }
 
-/** The finality service over HTTP: `GET <url>` answers the checkpoint, or anything else for "none". */
-export function httpFinality(url: string, fetcher: Fetch = fetch, timeoutMs = 4000): Finality {
+/**
+ * The finality service answers "no head now" (`null` over a binding, HTTP 503) whenever a block arrives while it
+ * checks seals. That happens once per block, so a reading that crosses a block boundary would be refused there every
+ * time. The service's own "no head now" is asked again, at most `tries` times in all, `pauseMs` apart: the same call
+ * to the same service. A malformed answer, another status and a thrown call are not asked again.
+ */
+export const HEAD_TRIES = 3;
+export const HEAD_PAUSE_MS = 700;
+export async function askAgain<T>(once: () => Promise<T | 'later'>, tries = HEAD_TRIES, pauseMs = HEAD_PAUSE_MS): Promise<T | null> {
+  for (let attempt = 1; ; attempt++) {
+    const answer = await once();
+    if (answer !== 'later') return answer;
+    if (attempt >= tries) return null;
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  }
+}
+
+/** The finality service over HTTP: `GET <url>` answers the checkpoint, 503 for "no head now", anything else for "none". */
+export function httpFinality(url: string, fetcher: Fetch = fetch, timeoutMs = 4000, tries = HEAD_TRIES, pauseMs = HEAD_PAUSE_MS): Finality {
   return {
-    async verifiedHead() {
+    verifiedHead: () => askAgain<Checkpoint | null>(async () => {
       const response = await fetcher(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
       if (response.status !== 200 || !response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
         await response.body?.cancel().catch(() => undefined);
-        return null;
+        return response.status === 503 ? 'later' : null;
       }
       return JSON.parse(await boundedText(response, 4096)) as Checkpoint | null;
-    },
+    }, tries, pauseMs),
   };
 }
 

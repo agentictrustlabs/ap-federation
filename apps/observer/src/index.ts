@@ -17,7 +17,7 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { keyServiceAccount } from '@ap-federation/key-service-account';
 import type { IssuerPublicationWitnessV1, IssuerStatusReadbackV1 } from '@agenticprimitives/verifiable-credentials';
-import { createChainReader, httpFinality, jsonRpc, type Finality } from './chain.js';
+import { askAgain, createChainReader, httpFinality, jsonRpc, type Finality } from './chain.js';
 import { parseEnrolment, parseObserverPins, type EnrolmentRow, type ObserverPins } from './enrolment.js';
 import { createKeeper, LIMITED, type Kept, type Limited } from './keeper.js';
 import { observeIssuer, parseObserveInput, publicRead, witnessFor, type ObserveInput, type WitnessSigner } from './observe.js';
@@ -48,7 +48,8 @@ function finalityOf(row: EnrolmentRow, env: Environment): Finality {
   const bound = env[finality.binding] as Finality | undefined;
   if (!bound || typeof bound.verifiedHead !== 'function') throw Error('observer_unconfigured');
   // Copy the answer out of the RPC stub before it is inspected.
-  return { verifiedHead: async () => { const p = await bound.verifiedHead(); return p ? { ...p } : null; } };
+  // Over the binding `null` is the service's own "no head now": asked again (chain.ts, askAgain).
+  return { verifiedHead: () => askAgain(async () => { const p = await bound.verifiedHead(); return p ? { ...p } : 'later' as const; }) };
 }
 
 /** The key-service signer: `PERSONAL_SIGN_DIGEST` over the EIP-191 wrapping of the observation digest. */
