@@ -1,3 +1,4 @@
+import {nearChain,takenOver} from './near-chain.js';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {advance,checkpoint,profile,requireFresh,sameLiveHead,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
 import {commonsHeaders} from './commons-reader.js';
@@ -34,6 +35,8 @@ export class CommonsCheckpoint extends DurableObject<Environment> {
     await this.ctx.storage.put('http-run',{head,at:Date.now()});
     return head;
   }
+  /** The proved height, for the object that takes over from this one. */
+  async stored() {return this.ctx.storage.get<Checkpoint>('head');}
   // Stored values only. A status read never calls the chain.
   async status():Promise<{height:number|null;refusal:Refusal|null}> {
     const head=await this.ctx.storage.get<Checkpoint>('head');
@@ -72,7 +75,7 @@ export class CommonsCheckpoint extends DurableObject<Environment> {
       const storage=this.ctx.storage;
       try {
         return await advance(commonsHeaders(this.env.COMMONS_RPC_TOKEN),{
-          load:()=>storage.get<Checkpoint>('head'),
+          load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.CONTINUITY,this.ctx.id,profile.deploymentEpoch),
           save:p=>storage.put('head',p),
         },()=>Math.floor(Date.now()/1000));
       }catch(e){
@@ -100,11 +103,11 @@ function publicProfile() {
 export default class CommonsReader extends WorkerEntrypoint<Environment> implements CommonsFinality {
   async sameLiveHead(point:Checkpoint) {
     const ns=this.env.CONTINUITY;
-    return ns.get(ns.idFromName(profile.deploymentEpoch)).sameLiveHead(point);
+    return nearChain(ns,profile.deploymentEpoch).sameLiveHead(point);
   }
   async verifiedHead():Promise<Checkpoint|null> {
     const ns=this.env.CONTINUITY;
-    return ns.get(ns.idFromName(profile.deploymentEpoch)).verifiedHead();
+    return nearChain(ns,profile.deploymentEpoch).verifiedHead();
   }
   override async scheduled(){await this.verifiedHead();}
   // Read-only public data for estates in other accounts. No route changes what is verified.
@@ -118,14 +121,14 @@ export default class CommonsReader extends WorkerEntrypoint<Environment> impleme
     if(url.pathname==='/v1/status') {
       try {
         const ns=this.env.CONTINUITY;
-        const status=await ns.get(ns.idFromName(profile.deploymentEpoch)).status();
+        const status=await nearChain(ns,profile.deploymentEpoch).status();
         return Response.json({status},{headers});
       }catch{return Response.json({status:null},{status:503,headers});}
     }
     let head:Checkpoint|null=null;
     try {
       const ns=this.env.CONTINUITY;
-      const point=await ns.get(ns.idFromName(profile.deploymentEpoch)).recentHead();
+      const point=await nearChain(ns,profile.deploymentEpoch).recentHead();
       // timestamp is the block header's, in unix seconds.
       if(point)head={height:point.height,hash:point.hash,stateRoot:point.stateRoot,timestamp:point.timestamp,epoch:point.epoch};
     }catch{/* an unavailable reader has no head */}
