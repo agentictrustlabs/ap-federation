@@ -23,7 +23,7 @@ export interface CredentialRequest {
   clientId: string;
   asked: AskedCredential[];
   nonce: string; state: string; responseUri: string; expiresAt: number;
-  /** What the person approves: this verifier and exactly these credentials. */
+  /** What the person approves: this verifier, exactly these types, this one request ({@link requestDigestOf}). */
   requestDigest: `0x${string}`;
 }
 export interface SignPort { sign(message: Uint8Array): Promise<Uint8Array> }
@@ -33,11 +33,18 @@ export const b64url = (v: Uint8Array | string) => Buffer.from(v as Uint8Array).t
 export const randomToken = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
 export const didWebHost = (did: string): string | null => DID_WEB.exec(did)?.[1] ?? null;
 const exact = (v: unknown, keys: string): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(' ') === keys;
-const typeIri = (v: unknown): v is string => { try { return typeof v === 'string' && v.length <= 512 && new URL(v).protocol === 'https:' && !/\s/.test(v); } catch { return false; } };
+const URN = /^urn:[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9()+,\-.:=@;$_!*'%/?#]+$/;
+const typeIri = (v: unknown): v is string => { try { return typeof v === 'string' && v.length <= 512 && !/\s/.test(v) && (URN.test(v) || new URL(v).protocol === 'https:'); } catch { return false; } };
 
-export async function requestDigestOf(clientId: string, asked: readonly AskedCredential[]): Promise<`0x${string}`> {
-  const body = jcsCanonicalize({ type: 'CredentialRequestV1', clientId, asked: [...asked].sort((a, b) => (a.id < b.id ? -1 : 1)).map(({ id, typeId }) => ({ id, typeId })) });
-  return `0x${Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))).toString('hex')}`;
+const sha256 = async (v: unknown): Promise<`0x${string}`> =>
+  `0x${Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(jcsCanonicalize(v as never)))).toString('hex')}`;
+/** THIS request: who asks, for exactly what, under which fresh value, answered where. An approval of it covers no other. */
+export const requestDigestOf = (r: Pick<CredentialRequest, 'clientId' | 'asked' | 'nonce' | 'responseUri'>): Promise<`0x${string}`> =>
+  sha256({ type: 'CredentialRequestV1', clientId: r.clientId, nonce: r.nonce, responseUri: r.responseUri,
+    asked: [...r.asked].sort((a, b) => (a.id < b.id ? -1 : 1)).map(({ id, typeId }) => ({ id, typeId })) });
+/** The credentials an approval covers, by query id: these documents and no later ones. */
+export async function credentialSetOf(credentials: Readonly<Record<string, string>>): Promise<string> {
+  return 'credential-set:' + (await sha256({ type: 'CredentialSetV1', credentials: { ...credentials } })).slice(2);
 }
 const dcql = (asked: readonly AskedCredential[]) => ({ credentials: asked.map(({ id, typeId }) => ({ id, format: FORMAT, meta: { type_values: [[typeId]] } })) });
 function askedOf(q: unknown): AskedCredential[] | null {
@@ -93,5 +100,5 @@ export async function readRequest(jwt: string, o: { clientId: string; now: numbe
       p.response_type !== 'vp_token' || p.response_mode !== 'direct_post' || !sameHost || !asked || typeof p.nonce !== 'string' || !RANDOM.test(p.nonce) ||
       typeof p.state !== 'string' || !RANDOM.test(p.state)) return no('request_unsupported');
   return { ok: true, request: { did, host, clientId: o.clientId, asked, nonce: p.nonce, state: p.state, responseUri: String(p.response_uri), expiresAt: Number(p.exp),
-    requestDigest: await requestDigestOf(o.clientId, asked) } };
+    requestDigest: await requestDigestOf({ clientId: o.clientId, asked, nonce: p.nonce, responseUri: String(p.response_uri) }) } };
 }

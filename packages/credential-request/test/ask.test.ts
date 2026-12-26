@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Openid4vpClient } from '@openid4vc/openid4vp';
 import { NOW, EMAIL, MEMBER, NAME, OTHER_DID, VERIFIER_DID, person, world } from './world.js';
-import { answerRequest, authorizationRequestOf, readRequest, requestDigestOf, signRequest, OID4VP_EXTENSION_URI } from '../src/index.js';
+import { answerRequest, authorizationRequestOf, readRequest, requestDigestOf, credentialSetOf, signRequest, OID4VP_EXTENSION_URI } from '../src/index.js';
 
 let w: Awaited<ReturnType<typeof world>>;
 beforeEach(async () => { w = await world(); });
@@ -19,9 +19,20 @@ describe('she says yes', () => {
   });
   it('she was shown the proved verifier and exactly what it asked for; both signatures were for that approval', async () => {
     await w.ask();
-    const requestDigest = await requestDigestOf(w.verifier.clientId, BOTH);
-    expect(w.asked).toEqual([{ verifier: { did: VERIFIER_DID, host: 'scripture.example' }, asked: BOTH, missing: [], requestDigest, expiresAt: NOW + 600 }]);
-    expect(w.signedFor).toEqual([{ audience: w.verifier.clientId, requestDigest }, { audience: w.verifier.clientId, requestDigest }]);
+    const { request, missing } = w.asked[0]!;
+    expect({ missing, did: request.did, host: request.host, asked: request.asked, expiresAt: request.expiresAt }).toEqual({ missing: [], did: VERIFIER_DID, host: 'scripture.example', asked: BOTH, expiresAt: NOW + 600 });
+    const approval = { audience: w.verifier.clientId, requestDigest: await requestDigestOf(request), credentialSet: await credentialSetOf({ member: w.vault.get(MEMBER)!, name: w.vault.get(NAME)! }) };
+    expect(request.requestDigest).toBe(approval.requestDigest);
+    expect(w.signedFor).toEqual([approval, approval]);
+    // An approval covers this one request: the same verifier asking for the same things again needs another.
+    for (const other of [{ nonce: 'n'.repeat(43) }, { responseUri: request.responseUri + '2' }, { asked: BOTH.slice(0, 1) }, { clientId: 'decentralized_identifier:did:web:other.example' }])
+      expect(await requestDigestOf({ ...request, ...other })).not.toBe(approval.requestDigest);
+    expect(await credentialSetOf({ member: w.vault.get(MEMBER)! })).not.toBe(approval.credentialSet);
+  });
+  it('a type named by a URN works, and one that is neither a URN nor https does not', async () => {
+    const base = { did: VERIFIER_DID, keyId: 'request-1', signer: w.verifierKey, responseUri: 'https://scripture.example/r', now: NOW, nonce: 'n'.repeat(43), state: 's'.repeat(43) };
+    await expect(signRequest({ ...base, asked: [{ id: 'member', typeId: 'urn:ap:EstateMembership' }] })).resolves.toMatch(/^ey/);
+    for (const typeId of ['EstateMembership', 'urn:', 'http://x.example/a', 'javascript:alert(1)', 'urn:ap:a b']) await expect(signRequest({ ...base, asked: [{ id: 'member', typeId }] })).rejects.toThrow();
   });
   it('only what was asked leaves: her email credential does not', async () => {
     await w.ask();
