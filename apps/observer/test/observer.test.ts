@@ -261,7 +261,7 @@ describe('negative twins of the read: any mismatch answers nothing', () => {
 });
 
 describe('the keeper', () => {
-  it('keeps a witness for three minutes, then reads and signs again', async () => {
+  it('keeps a witness for 110 seconds, then reads and signs again', async () => {
     const w = await world();
     const { keeper, counts } = observerOf(w);
     const first = (await keeper.observation(input))!;
@@ -282,23 +282,46 @@ describe('the keeper', () => {
     expect(second.signature).not.toBe(first.signature);
     expect(await verifyAsVault(vault(w), { ...binding, receiptDigest: second.receiptDigest }, second)).not.toBeNull();
   });
-  it('one reading serves both calls for three minutes: repeated outside calls get the identical readback and witness', async () => {
+  it('gives a clock that asks every 120 s a new reading each time, the same one to its retry, with two minutes of overlap (Ring 0 spec 466 L2)', async () => {
+    const w = await world();
+    const { keeper, counts } = observerOf(w);
+    let before: { observedAtMs: number; freshUntilMs: number } | null = null;
+    for (let tick = 1; tick <= 30; tick++) {
+      const readback = await keeper.observe(input);
+      const witness = (await keeper.observation(input))!;
+      expect(witness).not.toBe(LIMITED);
+      expect(witness.receiptDigest).toBe(issuerStatusReadbackDigest(readback));
+      expect(counts).toEqual({ reads: tick, signs: tick });
+      // The reading before this one is still valid for at least 130 s more.
+      if (before) expect(before.freshUntilMs - witness.observedAtMs).toBeGreaterThanOrEqual(130_000);
+      before = witness;
+      // The confirmation run again 12 s and 60 s later: the same reading, no new read, no new signature.
+      for (const later of [12_000, 48_000]) {
+        w.advance(later);
+        expect(await keeper.observe(input)).toEqual(readback);
+        expect(await keeper.observation(input)).toEqual(witness);
+      }
+      expect(counts).toEqual({ reads: tick, signs: tick });
+      w.advance(60_000);
+    }
+  });
+  it('one reading serves both calls for 110 seconds: repeated outside calls get the identical readback and witness', async () => {
     const w = await world();
     const { keeper, counts } = observerOf(w);
     const readback = await keeper.observe(input);
     const witness = (await keeper.observation(input))!;
     expect(witness.receiptDigest).toBe(issuerStatusReadbackDigest(readback));
-    for (const step of [1, 59_000, 61_000, 59_999]) {
+    for (const step of [1, 39_000, 41_000, 29_999]) {
       w.advance(step);
       for (let i = 0; i < 5; i++) {
         expect(await keeper.observe(input)).toEqual(readback);
         expect(await keeper.observation(input)).toEqual(witness);
       }
     }
-    // Exactly three minutes old, after forty outside calls: still the one read and the one signature.
+    // Exactly 110 seconds old, after forty outside calls: still the one read and the one signature.
     expect(w.now() - readback!.observedAtMs).toBe(KEEP_MS);
     expect(counts).toEqual({ reads: 1, signs: 1 });
-    // Past three minutes either call reads again, once, and the witness is of that same new reading.
+    // Past 110 seconds either call reads again, once, and the witness is of that same new reading.
     w.advance(1);
     const [next, again] = await Promise.all([keeper.observe(input), keeper.observe(input)]);
     expect(again).toEqual(next);
