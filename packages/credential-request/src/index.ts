@@ -3,5 +3,5 @@ export { FORMAT, REQUEST_SECONDS, REQUEST_TYP, WALLET_AUDIENCE, credentialSetOf,
   type AskedCredential, type CredentialRequest, type DidDocument, type RequestRefusal, type SignPort } from './request.js';
 export { OID4VP_EXTENSION_URI, authorizationRequestMetadata, authorizationRequestOf, oid4vpCardExtension, type AuthorizationRequestRef } from './a2a.js';
 export { answerRequest, openRequest, sendDeclined, sendPresentations, signPresentations,
-  type HolderKeyPort, type HolderOutcome, type HolderPorts, type ReadOutcome, type SigningOrder } from './holder.js';
+  type FetchPort, type HolderKeyPort, type HolderOutcome, type HolderPorts, type ReadOutcome, type ReadPorts, type SigningOrder } from './holder.js';
 export { createVerifier, type Answer, type OpenRequest, type RequestStore, type TypedCheck, type VerifierPorts } from './verifier.js';

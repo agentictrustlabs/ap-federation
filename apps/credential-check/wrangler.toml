@@ -1,0 +1,43 @@
+# An outside app that asks a person's agent for held credentials (Ring 0 spec 467 §3). It is nobody's estate: it has a
+# did:web of its own, one request-signing key, and public reads.
+#
+# Secrets (never here): REQUEST_KEY (its P-256 private JWK), HOME_RPC_URL (reads of the chain the person's account is on).
+name = "ap-federation-credential-check"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+# The person's agent, the issuers and their status lists are read over the public internet, as any app would read them.
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+
+[[durable_objects.bindings]]
+name = "ASKS"
+class_name = "AskDO"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AskDO"]
+
+[vars]
+CHECK_CONFIG = "{}"
+
+[env.ap1]
+name = "ap-federation-credential-check-ap1"
+routes = [{ pattern = "credential-check.agenticprimitives.net", custom_domain = true }]
+workers_dev = false
+preview_urls = false
+[[env.ap1.durable_objects.bindings]]
+name = "ASKS"
+class_name = "AskDO"
+[[env.ap1.migrations]]
+tag = "v1"
+new_sqlite_classes = ["AskDO"]
+[[env.ap1.ratelimits]]
+name = "ASK_LIMIT"
+namespace_id = "46701"
+simple = { limit = 10, period = 60 }
+[env.ap1.vars]
+# Who this app trusts, for what: two issuers by their did:web, each for one credential type. `names` is AP Commons, where a
+# person's name says which account it is. `home` is the estate whose agents this app knows how to reach.
+CHECK_CONFIG = '''{"host":"credential-check.agenticprimitives.net","appName":"Credential Check",
+"names":{"rpcUrl":"https://commons-rpc.agenticprimitives.foundation","chainId":3431798,"registry":"0x17e2e43255A0b38C8AcE2b0411B248959C2240eB","universalResolver":"0x066007ED24F83cAfA3e52a5F8B2189F5b5216624"},
+"home":{"name":"AP1","origin":"https://ap1.agenticprimitives.net","agents":"https://ap1-estate-edge.richardpedersen3.workers.dev/api/a2a/","chainId":3432073,"delegationManager":"0x54FBeab1E2b88805aAEFdEf769082Da2FB66D144","universalSignatureValidator":"0x574906356677B38b109b1853e4257dB6Ddc27b3E"},
+"trusts":[{"id":"member","label":"Estate Member","typeId":"urn:ap:EstateMembership","kind":"open-badge","issuer":"did:web:ap1.agenticprimitives.net:a:0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","keyId":"issuer-key:vc-jose:ap1-estate-connect-1"},
+{"id":"name","label":"Name Registered","typeId":"https://names.agenticprimitives.net/credentials/NameRegistered/1","kind":"held","issuer":"did:web:names.agenticprimitives.net:a:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20","keyId":"issuer-key:vc-jose:name-registered-v1"}]}'''

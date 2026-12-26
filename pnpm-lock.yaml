@@ -112,6 +112,46 @@ importers:
         specifier: 4.93.0
         version: 4.93.0(@cloudflare/workers-types@4.20260605.1)
 
+  apps/credential-check:
+    dependencies:
+      '@agenticprimitives/a2a':
+        specifier: 0.0.0-alpha.56
+        version: 0.0.0-alpha.56(@agenticprimitives/agent-account@1.0.0-alpha.54(@agenticprimitives/connect-auth@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54))(@agenticprimitives/connect-auth@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.54(@agenticprimitives/audit@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54))(@agenticprimitives/connect-auth@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7))
+      '@agenticprimitives/agent-naming':
+        specifier: 1.0.0-alpha.54
+        version: 1.0.0-alpha.54(@agenticprimitives/agent-account@1.0.0-alpha.54(@agenticprimitives/connect-auth@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/connect-auth@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7))
+      '@agenticprimitives/agent-profile':
+        specifier: 1.0.0-alpha.54
+        version: 1.0.0-alpha.54(@agenticprimitives/agent-account@1.0.0-alpha.54(@agenticprimitives/connect-auth@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/connect-auth@1.0.0-alpha.54(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7))
+      '@agenticprimitives/chain-state-viem':
+        specifier: 0.0.0-alpha.11
+        version: 0.0.0-alpha.11(@agenticprimitives/chain-state@0.0.0-alpha.7)(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7))
+      '@agenticprimitives/verifiable-credentials':
+        specifier: 0.0.0-alpha.51
+        version: 0.0.0-alpha.51(@agenticprimitives/ontology@1.0.0-alpha.54)(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.9.3)(zod@4.6.7))
+      '@ap-federation/credential-request':
+        specifier: workspace:*
+        version: link:../../packages/credential-request
+      viem:
+        specifier: 2.52.2
+        version: 2.52.2(typescript@5.9.3)(zod@4.6.7)
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 4.20260605.1
+        version: 4.20260605.1
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.8
+        version: 4.1.11(@types/node@22.20.5)(vite@8.3.4(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.8.1))
+      wrangler:
+        specifier: 4.93.0
+        version: 4.93.0(@cloudflare/workers-types@4.20260605.1)
+
   apps/directory:
     dependencies:
       '@noble/curves':
