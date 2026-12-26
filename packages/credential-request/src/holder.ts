@@ -61,10 +61,10 @@ export interface HolderPorts extends ReadPorts {
   key: HolderKeyPort & { statement(): Promise<Record<string, unknown>> };
 }
 export type HolderOutcome =
-  | { outcome: 'presented'; verifier: string; types: string[] }
-  | { outcome: 'declined'; verifier: string }
+  | { outcome: 'presented'; app: string; types: string[] }
+  | { outcome: 'declined'; app: string }
   | { outcome: 'refused'; reason: RequestRefusal | 'request_unreachable' | 'request_expired' }
-  | { outcome: 'not_accepted'; verifier: string };
+  | { outcome: 'not_accepted'; app: string };
 
 /** Every step in one process, for a holder whose person answers while it waits. */
 export async function answerRequest(ref: AuthorizationRequestRef, holder: string, ports: HolderPorts): Promise<HolderOutcome> {
@@ -77,11 +77,11 @@ export async function answerRequest(ref: AuthorizationRequestRef, holder: string
   if (ports.now() >= q.expiresAt) return { outcome: 'refused', reason: 'request_expired' };
   if (yes !== true || missing.length) {
     await sendDeclined(q, ports);
-    return { outcome: 'declined', verifier: q.host };
+    return { outcome: 'declined', app: q.host };
   }
   const presentations = await signPresentations({ holder, request: q, credentials: Object.fromEntries(q.asked.map((a, i) => [a.id, found[i]!])),
     holderKeyStatement: await ports.key.statement() }, ports.key, ports.now());
-  return await sendPresentations(q, presentations, ports) ? { outcome: 'presented', verifier: q.host, types: q.asked.map((a) => a.typeId) } : { outcome: 'not_accepted', verifier: q.host };
+  return await sendPresentations(q, presentations, ports) ? { outcome: 'presented', app: q.host, types: q.asked.map((a) => a.typeId) } : { outcome: 'not_accepted', app: q.host };
 }
 async function post(ports: FetchPort, q: CredentialRequest, fields: Record<string, string>): Promise<boolean> {
   try {

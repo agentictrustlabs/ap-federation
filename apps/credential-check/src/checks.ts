@@ -69,12 +69,12 @@ export function credentialCheck(c: Pick<CheckConfig, 'trusts' | 'home'>, f: type
 export interface AccountReads extends Erc1271Verifier { custodyEpoch(account: `0x${string}`): Promise<number | null> }
 /** The key that signed the presentation is one this person's account appointed to present for them, under the controllers it
  *  has now. A key from before a recovery does not pass. */
-export function holderKeyCheck(home: CheckConfig['home'], reads: AccountReads, now: () => number): VerifyPresentationOptions['verifyHolderKey'] {
+export function holderKeyCheck(home: CheckConfig['home'], classifiedReads: AccountReads, now: () => number): VerifyPresentationOptions['verifyHolderKey'] {
   return async ({ holder, jwkThumbprint, statement }) => {
     const s = statement as unknown as SignedClientKeyBindingV1;
     if (s?.chainId !== home.chainId || typeof s.verifyingContract !== 'string' || holderDid(home.chainId, s.verifyingContract) !== holder || s.binding?.clientId !== home.origin) return false;
-    const epoch = await reads.custodyEpoch(s.verifyingContract as `0x${string}`);
+    const epoch = await classifiedReads.custodyEpoch(s.verifyingContract as `0x${string}`);
     if (epoch === null) return false;
-    return (await verifySignedClientKeyBinding(s, { currentCustodyEpoch: epoch, now: now(), expectThumbprint: jwkThumbprint, expectScope: 'holder', erc1271Verifier: reads })).ok;
+    return (await verifySignedClientKeyBinding(s, { currentCustodyEpoch: epoch, now: now(), expectThumbprint: jwkThumbprint, expectScope: 'holder', erc1271Verifier: classifiedReads })).ok;
   };
 }

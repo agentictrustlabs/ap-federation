@@ -11,6 +11,9 @@ import { recoverAddress, type Address } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { answerRequest, authorizationRequestMetadata, authorizationRequestOf, createVerifier, oid4vpCardExtension, type AskedCredential, type HolderOutcome, type HolderPorts, type OpenRequest, type TypedCheck } from '../src/index.js';
 
+/** A test's stand-in for the chain's verifier: a plain key's own signature. */
+const testKeyVerifier = () => async ({ address, hash, signature }: { address: `0x${string}`; hash: `0x${string}`; signature: `0x${string}` }) => (await recoverAddress({ hash, signature })).toLowerCase() === address.toLowerCase();
+
 export const CHAIN = 3432073, NOW = 1_798_000_000;
 export const MEMBER = 'https://home.example/credentials/member#EstateMember', NAME = 'https://names.example/credentials/name#NameRegistered', EMAIL = 'https://home.example/credentials/email#EmailVerified';
 export const VERIFIER_DID = 'did:web:scripture.example', OTHER_DID = 'did:web:other.example';
@@ -72,7 +75,7 @@ export async function world() {
       const s = statement as unknown as SignedClientKeyBindingV1;
       if (didPkh(s.verifyingContract) !== holder || s.chainId !== CHAIN) return false;
       return (await verifySignedClientKeyBinding(s, { currentCustodyEpoch: epoch, now: clock, expectThumbprint: jwkThumbprint, expectScope: 'holder',
-        erc1271Verifier: { verifyHash: async ({ address, hash, signature }) => (await recoverAddress({ hash, signature })).toLowerCase() === address.toLowerCase() } })).ok;
+        erc1271Verifier: { verifyHash: testKeyVerifier() } })).ok;
     },
     async verifyCredential(jwt): Promise<TypedCheck> {
       const p = JSON.parse(Buffer.from(jwt.split('.')[1]!, 'base64url').toString()) as { issuer: string; type: string[] };

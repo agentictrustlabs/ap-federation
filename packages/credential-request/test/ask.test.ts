@@ -12,7 +12,7 @@ const BOTH = [{ id: 'member', typeId: MEMBER }, { id: 'name', typeId: NAME }];
 describe('she says yes', () => {
   it('Scripture gets both credentials in one answer, and knows they are hers', async () => {
     const r = await w.ask();
-    expect(r.outcome).toEqual({ outcome: 'presented', verifier: 'scripture.example', types: [MEMBER, NAME] });
+    expect(r.outcome).toEqual({ outcome: 'presented', app: 'scripture.example', types: [MEMBER, NAME] });
     expect(r.answer).toMatchObject({ outcome: 'presented', holder: w.ruth.did, credentials: { member: { type: ['VerifiableCredential', 'EstateMember'] }, name: { type: ['VerifiableCredential', 'NameRegistered'] } } });
     expect(r.task?.status.state).toBe('TASK_STATE_COMPLETED');
     expect(w.sent).toHaveLength(1);

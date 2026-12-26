@@ -126,7 +126,8 @@
     },
     "classifiedHashVerifier": {
       "roots": [
-        "apps/door/src",
+        "apps/credential-check/src",
+          "apps/door/src",
         "apps/nanda-adapter",
         "apps/pap",
         "apps/pap-door",
@@ -134,7 +135,10 @@
         "packages",
         "scripts"
       ],
-      "allowedWrappers": []
+      "allowedWrappers": [
+        "classifiedReads",
+          "testKeyVerifier"
+      ]
     }
   }
 }
