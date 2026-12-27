@@ -20,6 +20,18 @@ Keep these private service bindings isolated. The HTTP handlers answer 404. A br
 
 The SQLite Durable Object commits allocation, enrollment and publication inventory changes with revision guards. It authenticates journal entries and checks all committed ciphertexts when projecting status. Initial enrollment adds a Core status history. This interface grants no power to change an existing credential's standing. The issuance gate checks the live role, current holder approval, exact signature, credential, receipt, history and inventory. The grantor's suspension service and the credential issuer's status operations are distinct.
 
+## Suspend, reinstate or revoke
+
+`StatusChange.change(command, signature)` changes the status of one credential the issuer already issued. It covers every type in the pins. No Worker is bound to it and it has no route.
+
+- The signature is the issuer account's own, over the EIP-712 `CredentialStatusChange` in [status-change.ts](../src/status-change.ts). `TRUST` checks it with ERC-1271 at a final block and requires the account to have exactly its one enrolled custodian. A signature is accepted for 15 minutes. A bearer token, session or delegate cannot make a change.
+- The command names the credential, its policy, the issuer's grant for that type and the number of earlier changes. Core decides the transition. Revoked is final.
+- The command, its signature and the new history are one guarded write. The issued record does not change. The same `operationId` with the same command answers `duplicate` and starts the publication again. With another command it is refused.
+- The issuer stops offering a suspended or revoked credential at once. It offers a reinstated one again when the live lists carry the change. A verifier outside sees a change when the next lists are published.
+- A change does not need the issuer's standing. Publishing does.
+
+Prepare a command with [prepare-status-change.mts](../names/prepare-status-change.mts). It prints what is to be signed and stops. Deploy `TRUST` before the vault: a vault whose `TRUST` cannot judge a change refuses it.
+
 ## Release checks
 
 Use the Core checkout to verify the build in memory while developing. The deployment artifact can only be emitted from the package versions locked in this product.

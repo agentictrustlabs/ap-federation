@@ -17,6 +17,10 @@ import {loadCore as load} from './checked-core.js';
 import {dataKeys} from './vault-custody.js';
 import {createPrivateVault,ledgerBinding,type VaultPins} from '../src/issuer-vault.js';
 import {NameRelease} from '../src/name-release.js';
+import {recoverAddress} from 'viem';
+import {generatePrivateKey,privateKeyToAccount} from 'viem/accounts';
+import {changeHash,changeTypedData,type StatusCommand} from '../src/status-change.js';
+import type {Head} from '../src/issuer-ledger.js';
 
 const databases:DatabaseSync[]=[];
 afterEach(()=>{for(const d of databases.splice(0)) d.close();});
@@ -145,7 +149,14 @@ async function setup(withMember=false) {
   const release=new NameRelease();
   let custody:ReturnType<typeof dataKeys>|undefined;
   // What the private vault is told by its two holder reads. A test replaces one to lie to it.
+  const live={sequence:1,count:1,inventoryDigest:word('9')},asked:Head[]=[];
+  // The issuer account's one custodian, as the trust Worker would read it. No other signature is accepted.
+  const custodian=privateKeyToAccount(generatePrivateKey());
   const told={
+    async approves(c:StatusCommand,signature:Hex) {
+      const who=await recoverAddress({hash:changeHash(c),signature}).catch(()=>null);
+      return who===custodian.address?{hash:changeHash(c),freshUntil:Math.floor(state.now/1000)+30}:null;
+    },
     relay:(ref:Parameters<NameRelease['current']>[0])=>release.current(ref,authority,()=>state.now),
     attested:(ref:{requestDigest:string;operationId:string}):Promise<MemberAttestation|null>=>authority.attested(ref),
   };
@@ -157,11 +168,11 @@ async function setup(withMember=false) {
       ...(memberPins?{member:memberPins}:{}),...patch};
     const open=()=>createPrivateVault(vaultPins,
       storage,{...vc,...envelopes},provider,{
-        TRUST:env.TRUST,REGISTRATIONS:env.REGISTRATIONS,
+        TRUST:{...env.TRUST,approvesStatusChange:(...a)=>told.approves(...a)},REGISTRATIONS:env.REGISTRATIONS,
         ...(memberPins?{AUTHORITY:{attested:ref=>told.attested(ref)}}:{}),
         CONFIRMED:{current:ref=>told.relay(ref)},
-        PUBLISHED:{async current(head){return {...head,freshUntilMs:state.now+10_000};},
-          async held(){return {issuer:pins.profile.account,sequence:1,count:1,inventoryDigest:word('9'),freshUntilMs:state.now+10_000};}},
+        PUBLISHED:{async current(head){asked.push(head);return {...head,freshUntilMs:state.now+10_000};},
+          async held(){return {issuer:pins.profile.account,...live,freshUntilMs:state.now+10_000};}},
       },()=>state.now);
     env.ISSUER_VAULT=open().vault;
     return open;
@@ -198,7 +209,7 @@ async function setup(withMember=false) {
     return {audience:'names',evidenceToken:'one-release'};
   };
   return {post,proof,state,registration,ids,wire,pins,scope,env,privateVault,testHsm,memberProof,memberProfile,memberGrant,operationId,
-    seen,told,link,storage,db};
+    seen,told,link,storage,db,live,asked,custodian};
 }
 
 it('enrols an owned name, issues one credential and delivers it to its holder',async()=>{
@@ -566,4 +577,173 @@ it('computes the ledger binding over the pins that existed before the member typ
   // Every other pin is in it.
   for(const patch of [{grantDigest:word('e')},{audience:word('9',40)},{keyId:id()},{station:undefined},{profile:{...profile,did:profile.did+'0'}}])
     expect(ledgerBinding({...pins,...patch} as VaultPins)).not.toBe(digest(pins));
+});
+
+// ── a change to a credential that was issued (external review, 2026-12-27) ──
+async function issued() {
+  const f=await setup(true),open=await f.privateVault();
+  await f.post('enrol-name',{proof:await f.proof('enrol'),registration:f.wire(f.registration)});
+  const name=(await f.post('registered',{proof:await f.proof('registered'),operationId:f.ids.operationId})).body;
+  const member=(await f.post('member',{proof:await f.memberProof()})).body;
+  const offers={
+    NameRegistered:async()=>f.post('offer',{proof:await f.proof('offer',name.offerRef),offerRef:name.offerRef!}),
+    EstateMember:async()=>f.post('offer',{proof:await f.memberProof('offer',member.offerRef),offerRef:member.offerRef!}),
+  };
+  const credentials={NameRegistered:(await offers.NameRegistered()).body.credential!,EstateMember:(await offers.EstateMember()).body.credential!};
+  let n=0;
+  const command=(type:keyof typeof offers,action:StatusCommand['action'],expectedRevision:number,patch:Partial<StatusCommand>={}):StatusCommand=>({
+    issuer:f.pins.profile.account,actor:f.pins.profile.account,credentialDigest:digest(decodeJwt(credentials[type])) as Hex,
+    policyDigest:(type==='EstateMember'?f.memberProfile:f.pins.profile).pins.policyDigest as Hex,
+    mandateDigest:type==='EstateMember'?f.memberGrant:word('f'),evidenceDigest:word('1'),reasonRef:word('2'),
+    operationId:digest({operation:++n}) as Hex,action,expectedRevision,at:Math.floor(f.state.now/1000),...patch});
+  const sign=(c:StatusCommand,by=f.custodian)=>by.signTypedData(changeTypedData(c));
+  const change=async(c:StatusCommand)=>open().change(c,await sign(c));
+  const head=async()=>(await open().source.projection()).head;
+  // The publisher's part: the signed lists for the inventory the vault projects now.
+  let slots:{list:string;index:number;status:string}[]=[];
+  const publish=async()=>{const p=await open().source.projection();slots=p.slots;Object.assign(f.live,{sequence:p.head.sequence,count:p.head.count,inventoryDigest:p.head.inventoryDigest});};
+  await publish();
+  // A stranger: the credential, the issuer's key and the two published lists. Nothing from the vault.
+  const vc=await load('verifiable-credentials');
+  const stranger=async(type:keyof typeof offers)=>{
+    const p=f.pins.profile,second=Math.floor(f.state.now/1000)*1000;
+    const facet={subjectAgent:p.account.split(':')[2],keyId:p.keyId,suite:'es256-vc-jose',publicKeyJwk:p.publicKeyJwk,
+      credentialTypes:[p.typeId,f.memberProfile.typeId]};
+    const r=await vc.verifyVcJwt(credentials[type],{expectedIssuerDid:p.did,nowMs:f.state.now,
+      async fetchStatusList(url:string) {
+        const purpose=url===p.revocationList?'revocation':'suspension',bits=vc.createStatusBitstring();
+        for(const s of slots)if(s.list===p.keyId&&s.status===(purpose==='revocation'?'revoked':'suspended'))vc.setStatusBit(bits,s.index,true);
+        return vc.issueVcJwt(vc.buildStatusListCredential({issuerDid:p.did,listId:url,purpose,
+          validFrom:new Date(second-1000).toISOString(),validUntil:new Date(second+60_000).toISOString(),
+          encodedList:await vc.encodeStatusList(bits)}),{facet,signer:{alg:'ES256',sign:async(b:Uint8Array)=>f.testHsm.signList(b)}});
+      },
+      async resolveFacet(){return {ok:true,facet};}});
+    return r.valid?'valid':r.status??r.reason;
+  };
+  return {...f,open,offers,command,sign,change,head,publish,stranger};
+}
+
+it.each(['NameRegistered','EstateMember'] as const)('suspends, reinstates and revokes an issued %s, and a stranger reads each from the published lists',async type=>{
+  const f=await issued(),other=type==='EstateMember'?'NameRegistered':'EstateMember';
+  const sealed=()=>f.db.prepare('SELECT revision,sealed FROM batches ORDER BY revision').all();
+  const before=sealed(),start=(await f.head()).sequence;
+  expect(await f.stranger(type)).toBe('valid');
+  const suspend=f.command(type,'suspend',0);
+  expect(await f.change(suspend)).toEqual({state:'recorded',sequence:start+1,revision:1,status:'suspended'});
+  expect(f.asked.at(-1)).toMatchObject({sequence:start+1});
+  // Recorded, not yet published: the issuer stops offering it at once. The stranger still reads the last lists.
+  expect((await f.offers[type]()).status).toBe(403);
+  expect(await f.stranger(type)).toBe('valid');
+  await f.publish();
+  expect(await f.stranger(type)).toBe('suspended');
+  expect(await f.stranger(other)).toBe('valid');
+  expect((await f.offers[other]()).status).toBe(200);
+  // Reinstated: not offered again until lists that say so are live.
+  expect(await f.change(f.command(type,'reinstate',1))).toMatchObject({state:'recorded',sequence:start+2,revision:2,status:'valid'});
+  expect((await f.offers[type]()).status).toBe(403);
+  await f.publish();
+  expect((await f.offers[type]()).status).toBe(200);
+  expect(await f.stranger(type)).toBe('valid');
+  // Revoked is the end of it.
+  expect(await f.change(f.command(type,'revoke',2))).toMatchObject({state:'recorded',status:'revoked'});
+  await f.publish();
+  expect(await f.stranger(type)).toBe('revoked');
+  for(const action of ['reinstate','suspend','revoke'] as const)
+    expect(await f.change(f.command(type,action,3))).toEqual({state:'refused',reason:'revoked'});
+  expect((await f.head()).sequence).toBe(start+3);
+  expect((await f.offers[type]()).status).toBe(403);
+  // What was issued is untouched: three records were added and none was rewritten.
+  expect(sealed().slice(0,before.length)).toEqual(before);
+  expect(sealed()).toHaveLength(before.length+3);
+  // Asking for it again does not issue another.
+  expect(f.state.signatures).toBe(2);
+});
+
+it('takes a status change only from the issuer\'s own account, for its own credential, policy and mandate',async()=>{
+  const f=await issued(),start=(await f.head()).sequence;
+  const c=f.command('NameRegistered','revoke',0),somebody=privateKeyToAccount(generatePrivateKey());
+  const refused=async(command:unknown,signature:Hex)=>{
+    const r=await f.open().change(command,signature);
+    expect(r.state).toBe('refused');
+    return r.state==='refused'?r.reason:'';
+  };
+  expect(await refused(c,await f.sign(c,somebody))).toBe('not_signed_by_issuer');
+  expect(await refused(c,'0x')).toBe('not_signed_by_issuer');
+  // A signature answers for one exact command.
+  for(const patch of [{action:'suspend' as const},{expectedRevision:1},{operationId:word('9')},{at:c.at-1},{reasonRef:word('8')}])
+    expect(await refused({...c,...patch},await f.sign(c))).toBe('not_signed_by_issuer');
+  const signed=async(patch:Partial<StatusCommand>)=>{const x={...c,...patch};return refused(x,await f.sign(x));};
+  const elsewhere='eip155:41:'+word('b',40);
+  expect(await signed({issuer:elsewhere,actor:elsewhere})).toBe('other_issuer');
+  expect(await signed({mandateDigest:f.memberGrant})).toBe('other_mandate');
+  expect(await signed({policyDigest:word('8')})).toBe('other_mandate');
+  // The other type's policy with its own mandate, for this credential.
+  expect(await signed({policyDigest:f.memberProfile.pins.policyDigest as Hex,mandateDigest:f.memberGrant})).toBe('binding_mismatch');
+  expect(await signed({credentialDigest:word('7')})).toBe('unknown_credential');
+  expect(await signed({expectedRevision:1})).toBe('revision_conflict');
+  expect(await signed({action:'reinstate'})).toBe('invalid_transition');
+  expect(await refused({...c,actor:elsewhere},await f.sign(c))).toBe('invalid_command');
+  expect(await refused({...c,extra:1},await f.sign(c))).toBe('invalid_command');
+  expect((await f.head()).sequence).toBe(start);
+  // A vault whose trust Worker cannot judge a change makes none.
+  f.told.approves=async()=>null;
+  expect(await refused(c,await f.sign(c))).toBe('not_signed_by_issuer');
+});
+
+it('records a change once: a repeat finds it, starts its publication again, and the same id cannot carry another',async()=>{
+  const f=await issued(),c=f.command('EstateMember','suspend',0);
+  const signature=await f.sign(c);
+  const first=await f.open().change(c,signature);
+  expect(first).toMatchObject({state:'recorded',revision:1});
+  // The process stopped between the write and the publication. The signature is old by the time it is asked again.
+  f.asked.length=0;f.state.now+=3_600_000;f.told.approves=async()=>null;
+  expect(await f.open().change(c,signature)).toEqual({...first,state:'duplicate'});
+  expect(f.asked).toHaveLength(1);
+  expect(await f.open().change({...c,action:'revoke'},signature)).toEqual({state:'refused',reason:'operation_conflict'});
+  expect(await f.open().change({...f.command('NameRegistered','revoke',0),operationId:c.operationId},signature)).toEqual({state:'refused',reason:'operation_conflict'});
+});
+
+it('a stopped publication is started again by the next question about the credential',async()=>{
+  const f=await issued();
+  await f.change(f.command('NameRegistered','suspend',0));await f.publish();
+  await f.change(f.command('NameRegistered','reinstate',1));
+  f.asked.length=0;
+  expect((await f.offers.NameRegistered()).status).toBe(403);
+  expect(f.asked.at(-1)).toMatchObject({sequence:(await f.head()).sequence});
+});
+
+it('a failed write leaves nothing, and a change and an issuance that race both land',async()=>{
+  const f=await issued(),start=(await f.head()).sequence,c=f.command('NameRegistered','revoke',0);
+  f.db.exec("CREATE TRIGGER fail_commit BEFORE INSERT ON inventory BEGIN SELECT RAISE(ABORT,'offline');END;");
+  await expect(f.change(c)).rejects.toThrow('offline');
+  f.db.exec('DROP TRIGGER fail_commit');
+  expect((await f.head()).sequence).toBe(start);
+  // Two changes and one other write at the same moment. Each reads again when another landed first.
+  const d=f.command('EstateMember','suspend',0);
+  const replies=await Promise.all([f.change(c),f.change(d)]);
+  expect(replies.map(r=>r.state)).toEqual(['recorded','recorded']);
+  expect((await f.head()).sequence).toBe(start+2);
+  // Two different changes signed for the same revision: one lands, the other is refused and changes nothing.
+  const pair=await Promise.all([f.change(f.command('EstateMember','reinstate',1)),f.change(f.command('EstateMember','revoke',1))]);
+  expect(pair.filter(r=>r.state==='recorded')).toHaveLength(1);
+  expect(pair.find(r=>r.state==='refused')).toMatchObject({reason:expect.stringMatching(/^(revoked|revision_conflict)$/)});
+});
+
+it('a name issued while another credential is being revoked keeps both writes',async()=>{
+  const f=await setup(true),open=await f.privateVault();
+  const member=(await f.post('member',{proof:await f.memberProof()})).body;
+  const credential=(await f.post('offer',{proof:await f.memberProof('offer',member.offerRef),offerRef:member.offerRef!})).body.credential!;
+  await f.post('enrol-name',{proof:await f.proof('enrol'),registration:f.wire(f.registration)});
+  const c:StatusCommand={issuer:f.pins.profile.account,actor:f.pins.profile.account,credentialDigest:digest(decodeJwt(credential)) as Hex,
+    policyDigest:f.memberProfile.pins.policyDigest as Hex,mandateDigest:f.memberGrant,evidenceDigest:word('1'),reasonRef:word('2'),
+    operationId:word('5'),action:'revoke',expectedRevision:0,at:Math.floor(f.state.now/1000)};
+  // The revocation lands inside the issuance, after its reservation and before its seal.
+  const evidence=f.env.DELEGATION.issuanceEvidence;
+  let reply:unknown;
+  f.env.DELEGATION.issuanceEvidence=async(r,claims)=>{reply=await open().change(c,await f.custodian.signTypedData(changeTypedData(c)));return evidence(r,claims);};
+  const name=await f.post('registered',{proof:await f.proof('registered'),operationId:f.ids.operationId});
+  expect(reply).toMatchObject({state:'recorded',status:'revoked'});
+  expect(name.body.state).toBe('recorded');
+  const p=await open().source.projection();
+  expect(p.slots.map(s=>s.status).sort()).toEqual(['revoked','revoked','valid','valid']);
 });

@@ -15,6 +15,7 @@ import {emailStation,nameStation} from './stations.js';
 import {memberStation} from './member-station.js';
 import {memberRequestDigest} from './member-authority.js';
 import type {Services} from './worker.js';
+import {statusCommand,type ChangeApprover,type ChangeReply} from './status-change.js';
 
 export type VaultCore=StatusCore & Envelopes;
 /** With `station:'names'` (spec 464) there is no receipt pin: the evidence is the chain. */
@@ -29,6 +30,8 @@ export function ledgerBinding(pins:VaultPins):Hex {
   const {member:_second,...legacy}=pins;
   return digest(legacy);
 }
+/** What a change can be refused for by the ledger or by Core. Anything else is a failure, not an answer. */
+const reasons=['revoked','invalid_transition','revision_conflict','binding_mismatch','invalid_command','operation_conflict','unknown_credential'];
 export interface VerifiedStatusHead extends Head {freshUntilMs:number}
 export interface Ports {
   CONFIRMED:Verified|{current(ref:Parameters<Verified['current']>[0]):Promise<NameConfirmation|null>};
@@ -37,7 +40,7 @@ export interface Ports {
   /** Member type only. The vault asks the proof authority itself what it
    * verified, and does not take the issuing Worker's relay for it. */
   AUTHORITY?:Pick<NameServices['AUTHORITY'],'attested'>;
-  TRUST:Services['TRUST'];
+  TRUST:Services['TRUST']&Partial<ChangeApprover>;
   PUBLISHED:{
     /** Publishes this exact inventory and waits for it. Only a writer calls it. */
     current(head:Head):Promise<VerifiedStatusHead|null>;
@@ -243,6 +246,12 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     return {head,freshUntilMs,projected,meta,check,intact};
   }
 
+  // Starts the publication of this inventory. The caller does not wait for it.
+  function publish({sequence,count,inventoryDigest}:Head) {
+    const work=ports.PUBLISHED.current({issuer,sequence,count,inventoryDigest}).catch(()=>null);
+    if(ports.background)ports.background(work);
+  }
+
   const operator=naming
     ? (...args:Parameters<typeof emailVaultOperator>)=>nameVaultOperator(...args,member?.profile)
     : emailVaultOperator;
@@ -269,10 +278,11 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
         ensure(published&&published.issuer===issuer&&Number.isSafeInteger(published.sequence)&&
           published.sequence>=1&&published.sequence<=head.sequence&&Number.isSafeInteger(published.freshUntilMs)&&
           now()<published.freshUntilMs&&published.freshUntilMs<=now()+300_000&&now()<freshUntilMs);
-        if(!same(head,published)){
-          const work=ports.PUBLISHED.current({...head}).catch(()=>null);
-          if(ports.background)ports.background(work);
-        }
+        // A credential that changed is offered again only from lists that
+        // carry the change. Until then a stranger still reads the old answer.
+        const since=meta.changes?.[d];
+        if(since!==undefined&&published!.sequence<since){publish(head);return 'unknown';}
+        if(!same(head,published))publish(head);
         return 'valid';
       }catch{return 'unknown';}
     },
@@ -346,8 +356,46 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       catch(e){trace('enroll_write_refused');throw e;}
     },
   };
+  /**
+   * Suspend, reinstate or revoke one issued credential. The issuer's own
+   * account signed this exact command, checked at a final block. It does not
+   * ask for the issuer's standing: an issuer whose grant has ended must still
+   * be able to withdraw what it issued. (Publishing does ask for it.)
+   */
+  async function change(input:unknown,signature:Hex):Promise<ChangeReply> {
+    const refused=(reason:string):ChangeReply=>({state:'refused',reason});
+    let command:ReturnType<typeof statusCommand>;
+    try {command=statusCommand(input);}catch{return refused('invalid_command');}
+    const answer=async(state:'recorded'|'duplicate'):Promise<ChangeReply>=>{
+      const {meta}=await ledger.open();
+      const h=meta.histories.find(x=>x.credentialDigest===command.credentialDigest);
+      const events=(h?.events??[]) as {after:'valid'|'suspended'|'revoked'}[];
+      ensure(events.length);
+      // Started again on a repeat: the first call may have stopped here.
+      publish(meta.head);
+      return {state,sequence:meta.head.sequence,revision:events.length,status:events.at(-1)!.after};
+    };
+    if(command.issuer!==issuer)return refused('other_issuer');
+    // A change that was recorded stays recorded, whatever the age of its signature.
+    const prior=await ledger.recorded(command.operationId);
+    if(prior)return eq(prior.command,command)?answer('duplicate'):refused('operation_conflict');
+    const mandate=command.policyDigest===pins.policyDigest?grantDigest:
+      member&&command.policyDigest===member.profile.pins.policyDigest?member.grantDigest:undefined;
+    if(!mandate||command.mandateDigest!==mandate)return refused('other_mandate');
+    const approval=await ports.TRUST.approvesStatusChange?.(command,signature);
+    trace(approval?'change_approved':'change_not_approved');
+    if(!approval||now()>=approval.freshUntil*1000)return refused('not_signed_by_issuer');
+    try {
+      return await answer(await ledger.change({command,signature},()=>ensure(now()<approval.freshUntil*1000)));
+    }catch(e) {
+      const reason=(e as {reason?:unknown}).reason??(e as Error).message;
+      if(typeof reason==='string'&&reasons.includes(reason))return refused(reason);
+      throw e;
+    }
+  }
+
   return {
-    vault,
+    vault,change,
     async current(d:string) {
       let step='lookup';
       try {

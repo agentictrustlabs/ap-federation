@@ -10,6 +10,7 @@ import {nameStation} from '../src/stations.js';
 import {issuerQuery,type IssuerProfile} from '@ap-federation/federated-email';
 import {createIssuerTrust,RecentEndorsements,type Core,type Pins,type Client,type GrantStatus} from '../src/issuer-trust.js';
 import type {Services} from '../src/worker.js';
+import {changeHash,type StatusCommand} from '../src/status-change.js';
 
 import {checkpoint,profile} from '../src/commons-qbft.js';
 import {genesis,checkpoint as checkpointHeader} from './commons-headers.json';
@@ -534,4 +535,45 @@ it('accepts a naming key facet that lists the name type alone or both of the iss
   // The email station's facets list its one type, as before.
   expect(open(member.pins,[[name,joined],[name,joined]])).not.toThrow();
   expect(open(member.pins,[[name],[name]])).toThrow();
+});
+
+it('accepts a status change only when the issuer account does, at a final block, for a short time',async()=>{
+  const command:StatusCommand={issuer,actor:issuer,credentialDigest:word(70),policyDigest:word(71),action:'revoke',mandateDigest:word(72),
+    evidenceDigest:word(73),reasonRef:word(74),operationId:word(75),expectedRevision:0,at:at-60};
+  const good=word(500,65);
+  let mode='';
+  const asked:string[]=[];
+  const client={
+    async getChainId(){return chainId;},async getBlockNumber(){return BigInt(checkpoint.height);},
+    async getBlock({blockNumber}:{blockNumber:bigint}){return blockNumber===0n?{hash:profile.genesisHash}:
+      {number:blockNumber,hash:mode==='forked'?word(67):checkpoint.hash,timestamp:BigInt(checkpoint.timestamp),stateRoot:checkpoint.stateRoot};},
+    async getCode(){return '0x6080';},
+    async readContract({functionName:f,args,address,...sel}:{functionName:string;args:string[];address:string;blockHash?:Hex}) {
+      expect(sel.blockHash).toBe(checkpoint.hash);
+      if(f==='isValidSignature'){asked.push(address);return address===issuerAddress&&args[0]===changeHash(command)&&args[1]===good?'0x1626ba7e':'0xffffffff';}
+      if(f==='isAccountFromFactory')return true;
+      if(f==='isCustodian')return args[0]===(mode==='rotated'?word(99,20):setup.issuerCustodian);
+      if(f==='custodianCount')return mode==='shared'?2n:1n;
+      if(f==='passkeyCount')return mode==='passkey'?1n:0n;
+      return 0n;
+    },
+  };
+  const trust=(now=at)=>createIssuerTrust(commonsPins,blocked,unavailable,{...options(client),now:()=>now,
+    commons:{async verifiedHead(){return mode==='unproven'?null:checkpoint;}}});
+  const ok=await trust().approvesStatusChange(command,good);
+  expect(ok).toEqual({hash:changeHash(command),freshUntil:at+30});
+  expect(asked).toEqual([issuerAddress]);
+  // Another signature, and any change to what was signed.
+  expect(await trust().approvesStatusChange(command,word(501,65))).toBeNull();
+  for(const patch of [{action:'suspend' as const},{operationId:word(76)},{expectedRevision:1},{credentialDigest:word(77)}])
+    expect(await trust().approvesStatusChange({...command,...patch},good)).toBeNull();
+  // Another issuer, a long signature (a contract or a delegate's form), one signed too early or for later.
+  expect(await trust().approvesStatusChange({...command,issuer:root,actor:root},good)).toBeNull();
+  expect(await trust().approvesStatusChange(command,(good+'00') as Hex)).toBeNull();
+  expect(await trust(at-61).approvesStatusChange(command,good)).toBeNull();
+  // The account no longer has exactly its one enrolled custodian, or the block is not proved.
+  for(mode of ['rotated','shared','passkey','unproven','forked'])expect(await trust().approvesStatusChange(command,good),mode).toBeNull();
+  mode='';
+  expect(await createIssuerTrust(commonsPins,blocked,unavailable,{...options(client),commons:{async verifiedHead(){return checkpoint;}}})
+    .approvesStatusChange({...command,at:at-901},good)).toBeNull();
 });

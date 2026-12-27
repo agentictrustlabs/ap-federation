@@ -27,6 +27,7 @@ it('commits an allocation batch exactly once and fails closed on torn or competi
     createCredentialStatusHistory(){throw Error('out of scope');},
     credentialStatusHead(){return {type:'CredentialStatusHeadV1',issuer,sequence:0,count:0,inventoryDigest:'0xaa'};},
     restoreCredentialStatusSlots(){return [];},
+    planCredentialStatusChange(){throw Error('out of scope');},
   };
   const store=issuerLedger(storage,issuer,'0xbb',codec,api);
   try{
@@ -67,6 +68,7 @@ it('opens each ciphertext through custody once for its holder, and again when th
     createCredentialStatusHistory(){throw Error('out of scope');},
     credentialStatusHead(){return {type:'CredentialStatusHeadV1',issuer,sequence:0,count:0,inventoryDigest:'0xaa'};},
     restoreCredentialStatusSlots(){return [];},
+    planCredentialStatusChange(){throw Error('out of scope');},
   };
   let at=1_000_000;
   const kept=opened();
@@ -142,6 +144,7 @@ it('opens a ledger created before the member type under pins that now carry it, 
     createCredentialStatusHistory(){throw Error('out of scope');},
     credentialStatusHead(){return {type:'CredentialStatusHeadV1',issuer,sequence:0,count:0,inventoryDigest:'0xaa'};},
     restoreCredentialStatusSlots(){return [];},
+    planCredentialStatusChange(){throw Error('out of scope');},
   };
   const word=(c:string)=>('0x'+c.repeat(64)) as `0x${string}`;
   const profile={account:issuer,did:'did:web:names.example.invalid:a:0x'+'a'.repeat(40),typeId:'n'} as IssuerProfile;
