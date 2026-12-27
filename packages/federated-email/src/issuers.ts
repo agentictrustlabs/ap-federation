@@ -216,7 +216,12 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     return { observation, verification };
   }
 
+  // The registration and the standing are separate questions. Ring 0 spec 466
+  // L30: they are asked together and judged in the order they always were. Both
+  // are still asked anew at every stage, and one refusal still ends the stage.
   async function live(session:Session, r:Reservation) {
+    const standing = session.standing();
+    standing.catch(() => undefined); // judged below, or already refused by the first
     if (session.type === naming) {
       const current = await ownership(session.request as NameRequest);
       requireFact(digest(current.observation) === r.evidenceDigest);
@@ -224,8 +229,8 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       // The estate attested again with the proof this call redeemed.
       requireFact(digest(attestation(session.request as MemberRequest).observation) === r.evidenceDigest);
     } else requireFact(session.type === email);
-    const fresh = await session.standing();
-    requireFact(fresh.leafDigest === r.grant.leafDigest);
+    const fresh = await standing;
+    requireFact(fresh.leafDigest === r.grant.leafDigest && seconds(now()) < fresh.freshUntil && now() < session.request.validUntil);
   }
 
   function matches(session:Session, entry:Entry) {
