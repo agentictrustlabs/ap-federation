@@ -199,6 +199,18 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Cod
   }
   return {
     transaction,open,
+    /**
+     * Ask custody for the next write's two data keys before the write is allowed (Ring 0 spec 466 L51). A key opens
+     * nothing and records nothing. The caller calls `forget` when there is no write after all. When another write
+     * lands first, these keys belong to its revision: they are wiped unused and this write asks for its own.
+     */
+    prepare() {
+      const next=revision()+1;
+      codec.prepare?.(resource(next));codec.prepare?.(metaResource(next));
+    },
+    forget() {codec.release?.();},
+    /** Whether this ledger holds a reservation under this key. A hint for `prepare`: the write reads it again. */
+    reserved(key:Hex) {return sql.exec('SELECT 1 FROM lookup WHERE tag=?',tag(pending+key)).toArray().length>0;},
     async recorded(operationId:Hex) {
       return transaction(tx=>tx.read(change+operationId)) as Promise<KeptChange|null>;
     },

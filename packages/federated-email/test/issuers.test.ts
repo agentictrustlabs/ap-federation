@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach,describe,expect,it } from 'vitest';
-import { verifyEmailReceipt, type Hex } from '../src/index.js';
+import { createFederatedIssuers, verifyEmailReceipt, type Hex } from '../src/index.js';
 import { fixture,hex } from './fixture.js';
 
 const open:Awaited<ReturnType<typeof fixture>>[] = [];
@@ -175,6 +175,43 @@ describe('federated issuance and private delivery',()=>{
     f.purchase.registration.epoch=0n;
     f.purchase.registration.logIndex++;
     await expect(read()).rejects.toThrow();
+  });
+
+  // Ring 0 spec 466 L53. Asked together, only for a redeemed proof, and judged standing first.
+  it('asks for the registration beside the standing, only for a redeemed proof, and records nothing without both',async()=>{
+    const f=await setup(),operation=f.name.operationId;
+    const seen:string[]=[];
+    const {authorize,current,settled}=f.config;
+    const settledNow=settled!;
+    let gate:Promise<void>|undefined;
+    const service=createFederatedIssuers({...f.config,
+      async authorize(proof,action){const r=await authorize(proof as string,action);seen.push(r?'redeemed':'refused');return r;},
+      async current(...a){seen.push('standing');await gate;return current(...a);},
+      async settled(id){seen.push('registration');return settledNow(id);},
+    });
+    expect((await service.registered('registered',hex('1'))).state).toBe('refused');
+    expect(seen).not.toContain('registration'); // the proof names another operation
+
+    seen.length=0;
+    let answer!:()=>void;
+    gate=new Promise(r=>{answer=r;});
+    const asked=service.registered('registered',operation);
+    await new Promise(r=>setTimeout(r,5));
+    expect(seen[0]).toBe('redeemed');
+    expect([...seen].sort()).toEqual(['redeemed','registration','standing']); // both out, neither answered for the other
+    f.state.active=false;
+    answer();
+    expect((await asked).state).toBe('refused'); // a good registration does not stand in for the holder
+    gate=undefined;
+    f.state.active=true;f.controls.grant=false;
+    expect((await service.registered('registered',operation)).state).toBe('refused');
+    f.controls.grant=true;f.controls.bound=false;
+    expect((await service.registered('registered',operation)).state).toBe('refused');
+    expect(f.state.signed).toBe(0);
+    expect([...f.mail.rows.keys()].some(k=>k.startsWith('credential.'))).toBe(false);
+    f.controls.bound=true;
+    expect((await service.registered('registered',operation)).state).toBe('recorded');
+    expect(f.state.signed).toBe(1);
   });
 
   it('has no member type without its profile and serves no member route from an email station',async()=>{

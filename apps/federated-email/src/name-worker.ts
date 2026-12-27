@@ -43,7 +43,7 @@ export interface NameServices {
     locateName(name:string,subject:{chainId:number;account:Hex},standBy?:boolean):Promise<Registration|null>;
   };
   TRUST:Pick<IssuerCore,'resolveProtectedRole'|'checkIssuanceProfile'>;
-  ISSUER_VAULT:IssuerVault & {createCredentialStatusHistory(origin:SlotOrigin):Promise<object>};
+  ISSUER_VAULT:IssuerVault & {createCredentialStatusHistory(origin:SlotOrigin):Promise<object>;ready?():Promise<void>};
   DELEGATION:Pick<Custody,'issuanceEvidence'> & {
     workload(access:KeyRequest):Promise<KeyRequest & {token:string;expiresAt:number}>;
   };
@@ -291,6 +291,9 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now, release?:N
         const subject=/^eip155:([1-9]\d{0,15}):(0x[0-9a-f]{40})$/.exec(typeof input.subject==='string'?input.subject:'');
         ensure(Object.keys(input).sort().join(' ')===(input.standBy===true?'name standBy subject':'name subject') && subject && typeof input.name==='string' &&
           /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(input.name));
+        // A name just paid for is issued within seconds of being found. The vault's key service token takes a third of
+        // a second and depends on nothing here, so it is asked for now (Ring 0 spec 466 L52). It lives under a minute.
+        if(input.standBy===true)void (async()=>env.ISSUER_VAULT.ready?.())().catch(()=>undefined);
         const found=await env.REGISTRATIONS.locateName(input.name,{chainId:Number(subject[1]),account:subject[2] as Hex},...(input.standBy===true?[true] as const:[] as const));
         const headers={'cache-control':'no-store','x-content-type-options':'nosniff'};
         if(!found?.origin) return Response.json({state:'unknown'},{status:404,headers});
