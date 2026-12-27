@@ -120,7 +120,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       }));
   }
 
-  async function authorize(proof:Proof, type:Claim, op:Action['operation'], reference?:string) {
+  async function authorize(proof:Proof, type:Claim, op:Action['operation'], reference?:string, beside?:(request:Authorized)=>void) {
     const selected = profiles[type], issuer = addresses[type], vault = vaults[type];
     requireFact(selected && issuer && vault);
     const profile = selected;
@@ -174,6 +174,7 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
       return grant;
     }
 
+    beside?.(request); // the proof is redeemed: what else must be known may be asked while the standing is
     const grant = await standing();
     return { request, type, profile, issuer, vault, key, requestDigest, grant, standing };
   }
@@ -401,8 +402,15 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
     async registered(proof:Proof, operationId:string) {
       try {
         requireFact(hash(operationId));
-        const session = await authorize(proof,naming,'registered',operationId);
-        const { observation, verification } = await ownership(session.request as NameRequest);
+        // Ring 0 spec 466 L53. The registration and the standing are separate questions (L30), asked together once the
+        // proof is redeemed and judged in the order they always were: without standing the registration is not used.
+        let owned:ReturnType<typeof ownership> | undefined;
+        const session = await authorize(proof,naming,'registered',operationId,request => {
+          owned = ownership(request as NameRequest);
+          owned.catch(() => undefined); // judged below, after the standing
+        });
+        requireFact(owned);
+        const { observation, verification } = await owned;
         const {r,sealed} = await record(session,observation,now(),operationId,verification);
         const recorded = {state:'recorded',offerRef:r.offerRef} as const;
         // As a confirmed mailbox is (spec 463 §3.3): the credential goes to the holder whose proof this request redeemed,
