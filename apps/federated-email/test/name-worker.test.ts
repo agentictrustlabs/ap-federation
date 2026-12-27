@@ -95,7 +95,8 @@ async function setup(withMember=false) {
       state.chainReads++;
       return state.bound&&subject.account===reg.owner ? {ok:true,node:word('6'),owner:reg.owner,epoch:reg.epoch,binding:word('5'),
         finalizedBlockHash:word('7'),finalizedBlockNumber:12n} : {ok:false};
-    },async locateName(name,subject){
+    },async locateName(name,subject,standBy){
+      if(standBy!==undefined&&standBy!==true)return null;
       return name===registration.name&&subject.account===registration.owner&&subject.chainId===registration.origin!.originChainId?registration:null;
     }},
     TRUST:{
@@ -340,6 +341,8 @@ it('answers where an owned name was registered in the form the enrolment accepts
   expect(found.body).toEqual({state:'located',registration:f.wire(f.registration)});
   // The answer goes straight into the enrolment.
   expect((await f.post('enrol-name',{proof:await f.proof('enrol'),registration:(found.body as unknown as {registration:object}).registration})).status).toBe(200);
+  expect((await f.post('locate-name',{name:f.registration.name,subject,standBy:true})).body).toEqual(found.body);
+  for(const standBy of [false,1,'true'])expect((await f.post('locate-name',{name:f.registration.name,subject,standBy})).status).toBe(403);
   expect((await f.post('locate-name',{name:'another-name.me',subject})).status).toBe(404);
   expect((await f.post('locate-name',{name:f.registration.name,subject:'eip155:1:0x'+'9'.repeat(40)})).status).toBe(404);
   for(const bad of [{name:f.registration.name},{name:'Bad.me',subject},{name:f.registration.name,subject:f.registration.owner},

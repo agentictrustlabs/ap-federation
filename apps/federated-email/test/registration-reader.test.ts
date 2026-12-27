@@ -14,8 +14,10 @@ it('sends a check and a search to one named object near the chains, and returns 
   expect(await service.verifyNameRegistration({name:'a.me'} as never,{chainId:3,account},7)).toEqual({ok:false});
   expect(w.verify).toHaveBeenCalledWith({name:'a.me'},{chainId:3,account},7);
   await service.locateName('a.me',{chainId:3,account});
-  expect(w.locate).toHaveBeenCalledWith('a.me',{chainId:3,account});
-  expect(w.get.mock.calls).toEqual([['read-11@wnam',{locationHint:'wnam'}],['read-11@wnam',{locationHint:'wnam'}]]);
+  expect(w.locate).toHaveBeenCalledWith('a.me',{chainId:3,account},false);
+  await service.locateName('a.me',{chainId:3,account},true);
+  expect(w.locate).toHaveBeenLastCalledWith('a.me',{chainId:3,account},true);
+  expect(w.get.mock.calls).toEqual(Array(3).fill(['read-11@wnam',{locationHint:'wnam'}]));
 });
 it('gives every account an object, and a malformed one no error that differs',()=>{
   expect(new Set(Array.from({length:16},(_,i)=>readerName('0x'+'1'.repeat(39)+i.toString(16)))).size).toBe(8);

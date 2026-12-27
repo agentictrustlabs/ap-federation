@@ -9,7 +9,7 @@ import {CATCH_UP_MS,HeadAhead,NEAR,READ_OBJECTS,nearChain,takenOver,whereAmI} fr
 import {FinalFacts,HeadQuestions,finalHeaders,finalReads} from './final-facts.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
-import {locateRegistration} from './name-locator.js';
+import {arrived,locateRegistration} from './name-locator.js';
 import {commonsCoin} from './origin-chains.js';
 import {originChains} from './origin-chains.js';
 import type {Checkpoint} from './qbft-chain.js';
@@ -127,7 +127,9 @@ export class RegistrationReader extends DurableObject<Environment> {
   #asked:Asked=new Map();
   async where() {return whereAmI();}
   async verify(evidence:Registration,subject:Subject,nowSeconds:number) {return verifyRegistration(this.env,evidence,subject,nowSeconds,this.#asked);}
-  async locate(name:string,subject:Subject) {
+  async locate(name:string,subject:Subject,standBy=false) {
+    if(standBy&&!await arrived({name,account:subject.account,registry:commonsCoin.registry,
+      commons:chainClient(commons.rpc,this.env.COMMONS_RPC_TOKEN)}))return null;
     // A search is followed by an issuance, which first needs both chains'
     // heads. Prove them while the search runs. The answer is not used here.
     const chain=Object.hasOwn(originChains,subject?.chainId)?originChains[subject.chainId]:undefined;
@@ -160,8 +162,8 @@ export default class NameRegistrations extends WorkerEntrypoint<Environment> {
   async verifyNameRegistration(evidence:Registration,subject:Subject,nowSeconds:number) {
     return reader(this.env,subject?.account).verify(evidence,subject,nowSeconds);
   }
-  async locateName(name:string,subject:Subject) {
-    return reader(this.env,subject?.account).locate(name,subject);
+  async locateName(name:string,subject:Subject,standBy=false) {
+    return reader(this.env,subject?.account).locate(name,subject,standBy===true);
   }
   /** Keep each origin checkpoint near its head so a request replays little. */
   override async scheduled() {

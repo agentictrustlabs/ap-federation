@@ -3,7 +3,7 @@
 // state reads by height and receipts by hash. It has no log query.
 import {expect,it} from 'vitest';
 import type {Hex} from 'viem';
-import {firstHeight,locateRegistration} from '../src/name-locator.js';
+import {arrived,firstHeight,locateRegistration} from '../src/name-locator.js';
 import raw from './commons-name-receipt.json';
 import town from './origin-paid-receipt.json';
 
@@ -93,4 +93,17 @@ it('finds the first height wherever it is, and a recent one in two rounds',async
     expect(found).toBe(first);
     expect(rounds).toBeLessThanOrEqual(head-first<=8n?2:7);
   }
+});
+
+// Ring 0 spec 466 L44: a name paid for a moment ago is waited for beside the chain, for a bounded time.
+it('waits for the registry to name this owner, and stops at its limit',async()=>{
+  let asked=0;
+  const commons=(answers:(Hex|Error)[])=>({readContract:async()=>{const a=answers[Math.min(asked++,answers.length-1)]!;if(a instanceof Error)throw a;return a;}}) as never;
+  const input={name:'abc.me',account:person,registry:pins.commons.registry};
+  const nobody=('0x'+'0'.repeat(40)) as Hex,other=('0x'+'9'.repeat(40)) as Hex;
+  expect(await arrived({...input,commons:commons([nobody,Error('one lost answer'),person])})).toBe(true);
+  expect(asked).toBe(3);
+  asked=0;let clock=0;
+  expect(await arrived({...input,commons:commons([other])},300,()=>clock+=100)).toBe(false);
+  expect(asked).toBeLessThan(5);
 });
