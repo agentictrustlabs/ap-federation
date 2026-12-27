@@ -62,18 +62,21 @@ export async function locateRegistration(input:{
       input.commons.readContract({address:registry,abi:registryAbi,functionName:'recordState',args:[node],blockNumber}),
       input.commons.readContract({address:registry,abi:registryAbi,functionName:'registeredAt',args:[node],blockNumber}),
     ]);
-    if(await input.commons.getChainId()!==pins.commons.chainId||await origin.getChainId()!==subject.chainId)return null;
 
     // Commons: the block in which this name's current epoch began.
-    const head=await input.commons.getBlockNumber();
-    const [[live,epoch],owner]=await Promise.all([state(head).then(s=>s[0]),
-      input.commons.readContract({address:registry,abi:registryAbi,functionName:'owner',args:[node],blockNumber:head})]);
+    // Questions that do not wait for each other's answer go together.
+    const [commonsId,originId,head,originHead]=await Promise.all([input.commons.getChainId(),origin.getChainId(),
+      input.commons.getBlockNumber(),origin.getBlockNumber()]);
+    if(commonsId!==pins.commons.chainId||originId!==subject.chainId)return null;
+    const now=state(head);
+    const [[[live,epoch]],owner,blockNumber]=await Promise.all([now,
+      input.commons.readContract({address:registry,abi:registryAbi,functionName:'owner',args:[node],blockNumber:head}),
+      // An epoch never goes down, and a registered name keeps a registration time.
+      firstHeight(head,async height=>{
+        const [[[,at],time],[[,current]]]=await Promise.all([state(height),now]);
+        return time!==0n&&at>=current;
+      })]);
     if(live!==true||typeof epoch!=='bigint'||!same(owner,subject.account))return null;
-    // An epoch never goes down, and a registered name keeps a registration time.
-    const blockNumber=await firstHeight(head,async height=>{
-      const [[,at],time]=await state(height);
-      return time!==0n&&at>=epoch;
-    });
     const claimed=await receipts(input.commons,blockNumber);
     if(!claimed)return null;
     const found=claimed.receipts.flatMap(receipt=>receipt.logs.filter(l=>same(l.address,registry)&&l.topics[1]===node).map(log=>({receipt,log})))
@@ -89,9 +92,9 @@ export async function locateRegistration(input:{
 
     // The origin chain: the block in which the bridge first held this message.
     const sent=(blockNumber:bigint)=>origin.readContract({address:route.bridge,abi:originActAbi,functionName:'sent',args:[message],blockNumber});
-    const originHead=await origin.getBlockNumber();
-    if(await sent(originHead)!==true)return null;
-    const originBlockNumber=await firstHeight(originHead,sent);
+    // The message was sent before Commons received it, so it is at or below a head read before this search.
+    const [held,originBlockNumber]=await Promise.all([sent(originHead),firstHeight(originHead,sent)]);
+    if(held!==true)return null;
     const paid=await receipts(origin,originBlockNumber);
     if(!paid)return null;
     const payments=paid.receipts.flatMap(receipt=>receipt.logs.filter(l=>same(l.address,route.credits)).map(log=>({receipt,log})))

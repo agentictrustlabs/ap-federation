@@ -150,8 +150,9 @@ export function qbftChain(profile:Readonly<QbftProfile>, checkpoint:Readonly<Che
     const headers=await Promise.all(Array.from({length:end-prior.height},(_,i)=>read.header(prior.height+i+1)))
     let point=prior
     for(const h of headers)point=await successor(point,h,validators,clock())
-    await confirm(point,await read.header(point.height))
-    const after=Number(uint(await read.height()))
+    const [again,last]=await Promise.all([read.header(point.height),read.height()])
+    await confirm(point,again)
+    const after=Number(uint(last))
     check(after>=target && after<profile.firstExcludedHeight,'rollback_or_epoch_change')
     if(end>prior.height)await store.save(point)
     if(target!==after || end!==target)return null

@@ -1,4 +1,4 @@
-import {CATCH_UP_MS,nearChain,takenOver} from './near-chain.js';
+import {CATCH_UP_MS,HeadAhead,nearChain,takenOver} from './near-chain.js';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {advance,checkpoint,profile,requireFresh,sameLiveHead,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
 import {commonsHeaders} from './commons-reader.js';
@@ -11,8 +11,6 @@ interface Environment {
 type Refusal={word:string;at:number};
 type HttpRun={head:Checkpoint|null;at:number};
 const HTTP_RUN_WINDOW_MS=15_000;
-/** One block period of the chain. */
-export const HEAD_KEPT_MS=2_000;
 
 export class CommonsCheckpoint extends DurableObject<Environment> {
   #httpRun?:Promise<Checkpoint|null>;
@@ -31,7 +29,7 @@ export class CommonsCheckpoint extends DurableObject<Environment> {
         return kept.head;
       }catch{return null;}
     }
-    const head=await this.verifiedHead();
+    const head=await this.currentHead();
     await this.ctx.storage.put('http-run',{head,at:Date.now()});
     return head;
   }
@@ -50,47 +48,33 @@ export class CommonsCheckpoint extends DurableObject<Environment> {
       }catch{return false;}
     });
   }
-  // One verification answers everyone who asks while it runs, and for one block
-  // period from its start (Ring 0 spec 466 L16, as the town's reader does). It
-  // is always a head this object verified, held to the freshness rule again
-  // when it is given. A refusal is never kept.
-  #asking?:Promise<Checkpoint|null>;
-  #kept?:{head:Checkpoint;at:number};
-  async verifiedHead():Promise<Checkpoint|null> {
-    const kept=this.#kept,age=kept?Date.now()-kept.at:-1;
-    if(kept&&age>=0&&age<HEAD_KEPT_MS) {
-      try {requireFresh(kept.head,Math.floor(Date.now()/1000));return kept.head;}catch{this.#kept=undefined;}
-    }
-    return this.#asking??=this.#verified().finally(()=>{this.#asking=undefined;});
-  }
-  async #verified():Promise<Checkpoint|null> {
-    let at=0;
-    const head=await this.#advance(()=>{at=Date.now();});
-    this.#kept=head?{head,at}:undefined;
-    return head;
-  }
-  async #advance(begun:()=>void):Promise<Checkpoint|null> {
-    return this.ctx.blockConcurrencyWhile(async()=>{
-      begun();
-      const storage=this.ctx.storage;
-      try {
-        // A pass that saw a block land, or that is still behind, gives no head.
-        // The next pass follows at once instead of the caller coming back.
-        for(const until=Date.now()+CATCH_UP_MS;Date.now()<until;) {
-          const head=await advance(commonsHeaders(this.env.COMMONS_RPC_TOKEN),{
-            load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.CONTINUITY,this.ctx.id,profile.deploymentEpoch),
-            save:p=>storage.put('head',p),
-          },()=>Math.floor(Date.now()/1000));
-          if(head)return head;
-        }
-        return null;
-      }catch(e){
-        // Keep only a fixed word: an error's text may carry HTTP client options.
-        const word=e instanceof Error&&/^[a-z][a-z0-9_]{2,47}$/.test(e.message)?e.message:'error';
-        await storage.put('last-refusal',{word,at:Math.floor(Date.now()/1000)}).catch(()=>undefined);
-        return null;
+  // Ring 0 spec 466 L16 and L26: one proof answers all who ask while it runs,
+  // and while decisions are being made the next one is ready before it is needed.
+  readonly #heads=new HeadAhead(()=>this.#advance(),head=>requireFresh(head,Math.floor(Date.now()/1000)));
+  async verifiedHead():Promise<Checkpoint|null> {return this.#heads.wanted();}
+  /** For the timer and the public route: one answer, and nothing kept going for later. */
+  async currentHead():Promise<Checkpoint|null> {return this.#heads.current();}
+  // Only #heads calls this, one at a time. It does not hold other callers: a
+  // kept head is given while the next is being proved.
+  async #advance():Promise<Checkpoint|null> {
+    const storage=this.ctx.storage;
+    try {
+      // A pass that saw a block land, or that is still behind, gives no head.
+      // The next pass follows at once instead of the caller coming back.
+      for(const until=Date.now()+CATCH_UP_MS;Date.now()<until;) {
+        const head=await advance(commonsHeaders(this.env.COMMONS_RPC_TOKEN),{
+          load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.CONTINUITY,this.ctx.id,profile.deploymentEpoch),
+          save:p=>storage.put('head',p),
+        },()=>Math.floor(Date.now()/1000));
+        if(head)return head;
       }
-    });
+      return null;
+    }catch(e){
+      // Keep only a fixed word: an error's text may carry HTTP client options.
+      const word=e instanceof Error&&/^[a-z][a-z0-9_]{2,47}$/.test(e.message)?e.message:'error';
+      await storage.put('last-refusal',{word,at:Math.floor(Date.now()/1000)}).catch(()=>undefined);
+      return null;
+    }
   }
 }
 
@@ -115,7 +99,10 @@ export default class CommonsReader extends WorkerEntrypoint<Environment> impleme
     const ns=this.env.CONTINUITY;
     return nearChain(ns,profile.deploymentEpoch).verifiedHead();
   }
-  override async scheduled(){for(let i=0;i<8&&!await this.verifiedHead();i++);}
+  override async scheduled(){
+    const object=nearChain(this.env.CONTINUITY,profile.deploymentEpoch);
+    for(let i=0;i<8&&!await object.currentHead();i++);
+  }
   // Read-only public data for estates in other accounts. No route changes what is verified.
   override async fetch(request:Request) {
     const url=new URL(request.url);

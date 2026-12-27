@@ -103,7 +103,14 @@ type Subject={chainId:number;account:Hex};
 // settled facts.
 export class RegistrationReader extends DurableObject<Environment> {
   async verify(evidence:Registration,subject:Subject,nowSeconds:number) {return verifyRegistration(this.env,evidence,subject,nowSeconds);}
-  async locate(name:string,subject:Subject) {return locate(this.env,name,subject);}
+  async locate(name:string,subject:Subject) {
+    // A search is followed by an issuance, which first needs both chains'
+    // heads. Prove them while the search runs. The answer is not used here.
+    const chain=Object.hasOwn(originChains,subject?.chainId)?originChains[subject.chainId]:undefined;
+    if(chain)this.ctx.waitUntil(Promise.allSettled([this.env.COMMONS_FINALITY.verifiedHead(),
+      nearChain(this.env.ORIGINS,chain.qbft.profile.deploymentEpoch).verifiedHead(chain.qbft.profile.chainId)]));
+    return locate(this.env,name,subject);
+  }
 }
 const READERS=8;
 export const readerName=(account:unknown)=>'read-'+parseInt(/^0x[0-9a-f]{39}([0-9a-f])$/i.exec(String(account))?.[1]??'0',16)%READERS+'@'+NEAR;
