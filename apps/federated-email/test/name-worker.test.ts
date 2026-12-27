@@ -209,7 +209,7 @@ async function setup(withMember=false) {
     return {audience:'names',evidenceToken:'one-release'};
   };
   return {post,proof,state,registration,ids,wire,pins,scope,env,privateVault,testHsm,memberProof,memberProfile,memberGrant,operationId,
-    seen,told,link,storage,db,live,asked,custodian};
+    seen,told,link,storage,db,live,asked,custodian,keys:()=>custody!};
 }
 
 it('enrols an owned name, issues one credential and delivers it to its holder',async()=>{
@@ -282,6 +282,34 @@ it('issues through the private vault only while the holder release is live and t
   // A repeat finds the sealed record and signs nothing.
   expect(await registered()).toEqual(recorded);
   expect(f.state.signatures).toBe(1);
+});
+
+// Ring 0 spec 466 L51. Keys are asked for beside the checks. The checks still decide.
+it('has both data keys of a write asked for before the holder is answered for, and writes nothing when the holder is refused',async()=>{
+  const f=await setup();await f.privateVault();
+  await f.post('enrol-name',{proof:await f.proof('enrol'),registration:f.wire(f.registration)});
+  const registered=async()=>(await f.post('registered',{proof:await f.proof('registered'),operationId:f.ids.operationId})).body.state;
+  const rows=()=>Number((f.db.prepare('SELECT COUNT(*) AS n FROM batches').get() as {n:number}).n);
+  const {relay}=f.told,ready:number[]=[];
+  let refuse=true;
+  f.told.relay=async ref=>{
+    const before=f.keys().calls();
+    await new Promise(r=>setTimeout(r,20));
+    ready.push(f.keys().calls()-before);
+    return refuse?null:relay(ref);
+  };
+  expect(await registered()).toBe('pending');
+  expect(ready).toEqual([2]);
+  expect(rows()).toBe(0);
+  expect(f.state.signatures).toBe(0);
+  refuse=false;
+  expect(await registered()).toBe('recorded');
+  expect(rows()).toBe(2); // the reservation and its credential
+  expect(ready).toEqual([2,2,2]);
+  // A repeat has nothing to write, so no key is made for it.
+  expect(await registered()).toBe('recorded');
+  expect(rows()).toBe(2);
+  expect(ready).toEqual([2,2,2,0]);
 });
 
 it('yields a credential a stranger verifies: issuer key, both signed status lists and the current owner',async()=>{

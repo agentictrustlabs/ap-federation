@@ -6,7 +6,7 @@ import {akcsVaultKeyRef,selectVaultKeyProvider} from '@agenticprimitives/key-cus
 
 export type Wrapper=Pick<ReturnType<typeof selectVaultKeyProvider>,'generateSessionDataKey'|'decryptSessionDataKey'>&{
   /** Holds a current token for new data keys. A hint: a failure is met by the write itself. */
-  ready?():void;
+  ready?():Promise<void>;
 };
 export interface Envelope {
   envelope:{owner:string;resource:string;classification:string;crypto:{dekKid:string;keyVersion:string;aadFormat?:number}};
@@ -59,7 +59,7 @@ export function issuerWrapper(account:string,keyId:string,keys:VaultKeys,transpo
     }});
   }
   return {
-    ready() {void token('data-key-generate').catch(()=>undefined);},
+    ready() {return token('data-key-generate').then(()=>undefined,()=>undefined);},
     async generateSessionDataKey(input) {
       const dk=await provider('data-key-generate').generateSessionDataKey(input);
       if(dk.keyId!==keyId||!dk.encryptedDataKey.length||!/^\d+$/.test(dk.keyVersion)||Number(dk.keyVersion)<1){

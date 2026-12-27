@@ -334,10 +334,12 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     ...store,
     async read(key){ensure(hash(key));return store.read(key);},
     async reserve(key,r){
-      wrapper.ready?.(); // while the holder and the registration are checked
-      const release=await confirmed(key,r);
-      try{return await scopedStore(release.freshUntil).reserve(key,r);}
-      catch(e){trace('reserve_refused');throw e;}
+      if(!ledger.reserved(key))ledger.prepare(); // while the holder and the registration are checked
+      try{
+        const release=await confirmed(key,r);
+        try{return await scopedStore(release.freshUntil).reserve(key,r);}
+        catch(e){trace('reserve_refused');throw e;}
+      }finally{ledger.forget();}
     },
     async enroll(key,d,sealed){
       ensure(hash(key)&&hash(d));
@@ -347,13 +349,16 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       // The registration was read from the chain before the reservation
       // existed and again before the key signed. Here only the holder release
       // and the issuer's standing are rechecked.
-      const release=await authorize(key,entry.reservation,false);
-      try{await verifyEnrollment(entry.reservation,release.subject,sealed);}
-      catch(e){trace('enroll_verification_refused');throw e;}
-      trace(now()<release.freshUntil?'enroll':'enroll_expired',release.freshUntil-now());
-      ensure(now()<release.freshUntil);
-      try{return await scopedStore(release.freshUntil).enroll(key,d,sealed);}
-      catch(e){trace('enroll_write_refused');throw e;}
+      ledger.prepare(); // beside those two checks
+      try{
+        const release=await authorize(key,entry.reservation,false);
+        try{await verifyEnrollment(entry.reservation,release.subject,sealed);}
+        catch(e){trace('enroll_verification_refused');throw e;}
+        trace(now()<release.freshUntil?'enroll':'enroll_expired',release.freshUntil-now());
+        ensure(now()<release.freshUntil);
+        try{return await scopedStore(release.freshUntil).enroll(key,d,sealed);}
+        catch(e){trace('enroll_write_refused');throw e;}
+      }finally{ledger.forget();}
     },
   };
   /**

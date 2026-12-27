@@ -162,3 +162,46 @@ it('opens a ledger created before the member type under pins that now carry it, 
     await expect(issuerLedger(storage,issuer,credentialDigestOf(withMember),codec,api).open()).rejects.toThrow();
   }finally{db.close();}
 });
+
+// Ring 0 spec 466 L51.
+it('seals under the revision it writes, whatever keys were asked for ahead, and forgets the rest',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const storage:TemporarySql={
+    sql:{exec(q,...args){const rows=db.prepare(q).all(...args);return {toArray:()=>rows};}},
+    transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v;}
+      catch(e){db.exec('ROLLBACK');throw e;}},
+  };
+  const issuer='eip155:3431798:0x'+'a'.repeat(40);
+  const api:StatusCore={
+    createCredentialStatusHistory(){throw Error('out of scope');},
+    credentialStatusHead(){return {type:'CredentialStatusHeadV1',issuer,sequence:0,count:0,inventoryDigest:'0xaa'};},
+    restoreCredentialStatusSlots(){return [];},
+    planCredentialStatusChange(){throw Error('out of scope');},
+  };
+  const custody=()=>{
+    const ahead=new Set<string>(),sealed:string[]=[];
+    return {ahead,sealed,codec:{
+      prepare(r:string){ahead.add(r);},release(){ahead.clear();},
+      async seal(resource:string,object:object){sealed.push(resource+(ahead.delete(resource)?' ahead':' now'));return JSON.stringify({resource,object});},
+      async open(_:string,value:string){return JSON.parse(value).object;},
+    }};
+  };
+  const names=(n:number)=>['credential.handoff:batch:'+n,'credential.publication:inventory:'+n];
+  const one=custody(),two=custody();
+  const first=issuerLedger(storage,issuer,'0xbb',one.codec,api),second=issuerLedger(storage,issuer,'0xbb',two.codec,api);
+  const write=(l:typeof first,n:number)=>l.transaction(tx=>tx.create('credential.handoff:allocated:jose:'+n,{n}));
+  try{
+    first.prepare();second.prepare();
+    expect([...one.ahead]).toEqual(names(1));
+    await write(second,1);
+    expect(two.sealed).toEqual(names(1).map(r=>r+' ahead'));
+    // Another write landed first: nothing is sealed under the revision this one expected.
+    await write(first,2);
+    expect(one.sealed).toEqual(names(2).map(r=>r+' ahead'));
+    expect(one.ahead.size).toBe(0);
+    expect((await first.open()).version).toBe(2);
+    first.prepare();first.forget();
+    expect(one.ahead.size).toBe(0);
+    expect((await first.open()).version).toBe(2);
+  }finally{db.close();}
+});
