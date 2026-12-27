@@ -5,8 +5,8 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
-import {CATCH_UP_MS,NEAR,nearChain,takenOver} from './near-chain.js';
-import {FinalFacts,finalHeaders,finalReads} from './final-facts.js';
+import {CATCH_UP_MS,HeadAhead,NEAR,nearChain,takenOver} from './near-chain.js';
+import {FinalFacts,HeadQuestions,finalHeaders,finalReads} from './final-facts.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
 import {locateRegistration} from './name-locator.js';
@@ -31,58 +31,74 @@ function reads(env:Environment,chainId:number) {
   return one&&typeof one.rpc==='string'&&typeof one.token==='string'?one:null;
 }
 
-// A sealed head stays final. One issuance verifies a registration three
-// times inside a holder proof that lives 30 seconds, and proving the head
-// again each time cost about four seconds a call. The head proved in the last
-// ten seconds answers instead. It is only ever compared with the block of a
-// payment that AP Commons has already settled, which is minutes older.
-export const keepHeadMs=10_000;
+// One proof answers all who ask while it runs, and while checks are being made
+// the next one is ready before it is needed (Ring 0 spec 466 L26 and L30).
 export class OriginCheckpoint extends DurableObject<Environment> {
-  #kept=new Map<number,{head:Checkpoint;at:number}>();
+  #heads=new Map<number,HeadAhead>();
   /** The proved height, for the object that takes over from this one. */
   async stored() {return this.ctx.storage.get<Checkpoint>('head');}
-  async verifiedHead(chainId:number):Promise<Checkpoint|null> {
-    return this.ctx.blockConcurrencyWhile(async()=>{
-      const storage=this.ctx.storage;
-      const kept=this.#kept.get(chainId);
-      if(kept&&Date.now()-kept.at<keepHeadMs)return kept.head;
-      try {
-        const chain=Object.hasOwn(originChains,chainId)?originChains[chainId]:undefined;
-        const read=reads(this.env,chainId);
-        if(!chain||!read)return null;
-        // A gap is replayed twelve sealed blocks at a time until there is none.
-        for(const until=Date.now()+CATCH_UP_MS;Date.now()<until;){
-          const head=await chain.qbft.advance(chainHeaders(read.rpc,read.token),{
-            load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.ORIGINS,this.ctx.id,chain.qbft.profile.deploymentEpoch),
-            save:p=>storage.put('head',p),
-          },()=>Math.floor(Date.now()/1000));
-          if(head){this.#kept.set(chainId,{head,at:Date.now()});return head;}
-        }
-        return null;
-      }catch{return null;} // no diagnostics containing HTTP client options
-    });
+  #of(chainId:number) {
+    const chain=Object.hasOwn(originChains,chainId)?originChains[chainId]:undefined;
+    if(!chain||!reads(this.env,chainId))return null;
+    let heads=this.#heads.get(chainId);
+    if(!heads)this.#heads.set(chainId,heads=new HeadAhead(()=>this.#advance(chainId),
+      head=>chain.qbft.requireFresh(head,Math.floor(Date.now()/1000))));
+    return heads;
+  }
+  async verifiedHead(chainId:number):Promise<Checkpoint|null> {return await this.#of(chainId)?.wanted()??null;}
+  /** For the timer: one answer, and nothing kept going for later. */
+  async currentHead(chainId:number):Promise<Checkpoint|null> {return await this.#of(chainId)?.current()??null;}
+  // Only the head keeper calls this, one at a time for a chain.
+  async #advance(chainId:number):Promise<Checkpoint|null> {
+    const storage=this.ctx.storage,chain=originChains[chainId],read=reads(this.env,chainId);
+    if(!chain||!read)return null;
+    try {
+      // A gap is replayed twelve sealed blocks at a time until there is none.
+      for(const until=Date.now()+CATCH_UP_MS;Date.now()<until;){
+        const head=await chain.qbft.advance(chainHeaders(read.rpc,read.token),{
+          load:async()=>await storage.get<Checkpoint>('head')??await takenOver(this.env.ORIGINS,this.ctx.id,chain.qbft.profile.deploymentEpoch),
+          save:p=>storage.put('head',p),
+        },()=>Math.floor(Date.now()/1000));
+        if(head)return head;
+      }
+      return null;
+    }catch{return null;} // no diagnostics containing HTTP client options
   }
 }
 
 const facts=new FinalFacts();
-async function verifyRegistration(env:Environment,evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
+/** What one registration's check asked last time: the questions, not the answers. */
+export type Asked=Map<string,Map<number,HeadQuestions>>;
+const ASKED=64;
+async function verifyRegistration(env:Environment,evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number,asked:Asked) {
+  const which=`${evidence?.chainId}:${evidence?.transactionHash}:${evidence?.logIndex}:${subject?.chainId}:${subject?.account}`;
+  const before=asked.get(which),mine=new Map<number,HeadQuestions>(),raw=new Map<number,ReturnType<typeof chainClient>>();
+  const questions=(id:number,client:ReturnType<typeof chainClient>)=>{
+    const q=new HeadQuestions(before?.get(id));
+    mine.set(id,q);raw.set(id,client);return q;
+  };
   // The height each chain proved final in THIS verification. Reads at or
   // below it are kept (final-facts.ts); the heads themselves never are.
   const proved=new Map<number,number>();
   const prove=async(id:number,head:Promise<Checkpoint|null>)=>{
     const point=await head;
-    if(point)proved.set(id,point.height);
+    if(point){
+      proved.set(id,point.height);
+      const client=raw.get(id);
+      if(client)mine.get(id)?.ask(client,point.height);
+    }
     return point;
   };
   const height=(id:number)=>()=>proved.get(id)??null;
+  const ours=chainClient(commons.rpc,env.COMMONS_RPC_TOKEN);
   const verify=nameRegistrationVerifier({
-    commons:finalReads(chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),commons.chainId,commons.deploymentEpoch,facts,height(commons.chainId)) as never,
+    commons:finalReads(ours,commons.chainId,commons.deploymentEpoch,facts,height(commons.chainId),questions(commons.chainId,ours)) as never,
     commonsFinal:()=>prove(commons.chainId,env.COMMONS_FINALITY.verifiedHead()),
     origin(chain) {
       const id=chain.qbft.profile.chainId, read=reads(env,id);
       if(!read)return null;
-      const scope=chain.qbft.profile.deploymentEpoch;
-      return {client:finalReads(chainClient(read.rpc,read.token),id,scope,facts,height(id)) as never,
+      const scope=chain.qbft.profile.deploymentEpoch,theirs=chainClient(read.rpc,read.token);
+      return {client:finalReads(theirs,id,scope,facts,height(id),questions(id,theirs)) as never,
         headers:finalHeaders(chainHeaders(read.rpc,read.token),scope,facts,height(id)),
         final:()=>prove(id,nearChain(env.ORIGINS,scope).verifiedHead(id))};
     },
@@ -90,7 +106,12 @@ async function verifyRegistration(env:Environment,evidence:Registration,subject:
     maxFinalityLagSeconds:commons.maxAgeMs/1000,
     trace:stage=>console.log(JSON.stringify({registrations:'name',stage})),
   });
-  return verify(evidence,subject,nowSeconds);
+  const result=await verify(evidence,subject,nowSeconds);
+  if(result.ok){
+    asked.delete(which);asked.set(which,mine);
+    if(asked.size>ASKED)asked.delete(asked.keys().next().value!);
+  }
+  return result;
 }
 
 type Subject={chainId:number;account:Hex};
@@ -102,14 +123,20 @@ type Subject={chainId:number;account:Hex};
 // the same heads. An account's checks share one object, so they share its
 // settled facts.
 export class RegistrationReader extends DurableObject<Environment> {
-  async verify(evidence:Registration,subject:Subject,nowSeconds:number) {return verifyRegistration(this.env,evidence,subject,nowSeconds);}
+  #asked:Asked=new Map();
+  async verify(evidence:Registration,subject:Subject,nowSeconds:number) {return verifyRegistration(this.env,evidence,subject,nowSeconds,this.#asked);}
   async locate(name:string,subject:Subject) {
     // A search is followed by an issuance, which first needs both chains'
     // heads. Prove them while the search runs. The answer is not used here.
     const chain=Object.hasOwn(originChains,subject?.chainId)?originChains[subject.chainId]:undefined;
     if(chain)this.ctx.waitUntil(Promise.allSettled([this.env.COMMONS_FINALITY.verifiedHead(),
       nearChain(this.env.ORIGINS,chain.qbft.profile.deploymentEpoch).verifiedHead(chain.qbft.profile.chainId)]));
-    return locate(this.env,name,subject);
+    const found=await locate(this.env,name,subject);
+    // The issuance checks what was found. Check it once now, while the holder
+    // signs, so its settled facts are here. This answer is not used either: the
+    // issuance makes its own check at its own heads (L30).
+    if(found)this.ctx.waitUntil(this.verify(found,subject,Math.floor(Date.now()/1000)).catch(()=>undefined));
+    return found;
   }
 }
 const READERS=8;
@@ -138,7 +165,7 @@ export default class NameRegistrations extends WorkerEntrypoint<Environment> {
   override async scheduled() {
     for(const chain of Object.values(originChains)) {
       const {chainId,deploymentEpoch}=chain.qbft.profile;
-      for(let i=0;i<8&&!await nearChain(this.env.ORIGINS,deploymentEpoch).verifiedHead(chainId);i++);
+      for(let i=0;i<8&&!await nearChain(this.env.ORIGINS,deploymentEpoch).currentHead(chainId);i++);
     }
   }
   override async fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
