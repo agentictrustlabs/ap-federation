@@ -100,6 +100,32 @@ export function predicateDigestOf(request: unknown): Hex {
   return intentDigest(compiled.expression);
 }
 
+export interface CredentialReceiptFacts {
+  ref: string;
+  issuerKeyId: string;
+  predicateDigest: string;
+  nullifierGrade: string | null;
+  statusSequence: number | null;
+  verifierPlacement: string | null;
+}
+
+/** Project a held predicate into the receipt. Its raw nullifier is scoped to the verifier. */
+export function credentialReceiptFacts(ref: string, issuerKeyId: string, evidenceRefs: string[], verifierPlacement: string | null): CredentialReceiptFacts {
+  const value = (field: string) => {
+    const prefix = `credential:${issuerKeyId}:${field}:`;
+    return evidenceRefs.find(entry => entry.startsWith(prefix))?.slice(prefix.length);
+  };
+  const sequence = value('status-sequence');
+  return { ref, issuerKeyId, predicateDigest: value('predicate') ?? '', nullifierGrade: value('nullifier')?.split(':')[0] ?? null,
+    statusSequence: sequence !== undefined && /^\d+$/.test(sequence) && Number.isSafeInteger(Number(sequence)) ? Number(sequence) : null,
+    verifierPlacement };
+}
+
+/** The estate origin receives only these three facts from the credential evaluator. */
+export function originPredicateHeader(facts: CredentialReceiptFacts): string {
+  return `${facts.issuerKeyId}:${facts.predicateDigest}@${facts.statusSequence ?? '-'}`;
+}
+
 export interface VerifierClient {
   placement: 'container' | 'url';
   /** POST /verify on the Node verifier. Throws when it cannot be reached — the evaluator turns that into INDETERMINATE. */

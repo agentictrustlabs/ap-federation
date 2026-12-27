@@ -206,6 +206,9 @@ importers:
       '@cloudflare/containers':
         specifier: 0.3.7
         version: 0.3.7
+      jose:
+        specifier: 6.3.1
+        version: 6.3.1
       viem:
         specifier: 2.52.2
         version: 2.52.2(typescript@5.9.3)(zod@4.6.7)

@@ -7,7 +7,8 @@
 import { describe, expect, it } from 'vitest';
 import { compileOpenAcPredicates } from '@agenticprimitives/privacy-credentials';
 import { intentDigest } from '@agenticprimitives/delegation';
-import { credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierClient, type DoorCredentialPolicy, acceptedIssuers, issuerOfKey, type RegisterIssuer } from '../src/credential';
+import { credentialPresentationEvaluator, type AdmissionRequest } from '@agenticprimitives/admission';
+import { credentialReceiptFacts, originPredicateHeader, credentialVerify, parsePresentation, parsePresentationRef, predicateDigestOf, presentationRef, proofRequestFor, verifierClient, type DoorCredentialPolicy, acceptedIssuers, issuerOfKey, type RegisterIssuer } from '../src/credential';
 
 const policy: DoorCredentialPolicy = { predicates: [{ claim: 'age', op: 'gte', value: 18 }], claimSchema: ['age', 'roc_birthday'], vcSize: '1k', acceptedVersions: ['0.1.0'], nullifier: { require: true, grade: 'asserted' }, status: 'required' };
 const ORIGIN = 'https://door.example';
@@ -136,5 +137,32 @@ describe('the trust set — a door accepts credentials under the issuers it name
     const accepted = acceptedIssuers({ predicates: [], claimSchema: [], vcSize: '1k', acceptedVersions: [], issuers: ['org-issuer'] } as DoorCredentialPolicy, issuers);
     expect(issuerOfKey(accepted, 'issuer-key:sd-jwt:org-issuer-1')?.id).toBe('org-issuer');
     expect(issuerOfKey(accepted, 'issuer-key:sd-jwt:other-issuer-1')).toBeNull();
+  });
+});
+
+describe('synthetic membership disclosure at a receiving door', () => {
+  it('requests zero identifying claims and passes only the facet, predicate and status to the estate origin', async () => {
+    const origin = 'https://faithnet-door.example';
+    const issuerKeyId = 'issuer-key:sd-jwt:org-issuer-1';
+    const predicate = { claim: 'member', op: 'gte' as const, value: 1 };
+    const req = proofRequestFor({ ...policy, predicates: [predicate], claimSchema: ['member'],
+      issuers: ['org-issuer'], credentialTypes: ['urn:test:membership'] }, origin, { audience: origin, nonce: '0xab' }, REGISTER);
+    expect(req.requestedClaims).toEqual([]);
+    expect(req.predicates).toEqual([predicate]);
+    expect(req.acceptedIssuers).toEqual([SA_ORG.toLowerCase()]);
+    const ref = 'credential:' + issuerKeyId + ':presentation:synthetic';
+    // Only the proof backend's verdict is simulated. The request compiler, admission and receiver projections execute.
+    const evaluator = credentialPresentationEvaluator({
+      resolve: async () => ({ presentation: {}, request: req }), predicateDigestOf,
+      verify: async () => ({ valid: true, reason: 'ok', issuerKeyId, expressionResult: true, statusSequence: 0,
+        nullifier: { grade: 'asserted', audience: origin, value: 'synthetic-pairwise-value' } }),
+    });
+    const contribution = await evaluator.evaluate({ entitlementRefs: [ref], relationshipRefs: [] } as unknown as AdmissionRequest);
+    expect(contribution.effect).toBe('ALLOW');
+    expect(contribution.reasonCodes).toContain('CREDENTIAL_PREDICATE_HELD');
+    const digest = predicateDigestOf(req);
+    const facts = credentialReceiptFacts(ref, issuerKeyId, contribution.evidenceRefs ?? [], 'node:container');
+    expect(facts).toEqual({ ref, issuerKeyId, predicateDigest: digest, nullifierGrade: 'asserted', statusSequence: 0, verifierPlacement: 'node:container' });
+    expect(originPredicateHeader(facts)).toBe(issuerKeyId + ':' + digest + '@0');
   });
 });
