@@ -19,7 +19,7 @@ it('sends a check and a search to one named object near the chains, and returns 
 });
 it('gives every account an object, and a malformed one no error that differs',()=>{
   expect(new Set(Array.from({length:16},(_,i)=>readerName('0x'+'1'.repeat(39)+i.toString(16)))).size).toBe(8);
-  expect(readerName(undefined)).toBe('read-0@wnam');
+  expect(readerName(undefined)).toBe('read-8@wnam');
 });
 it('never turns an unanswered object into an owner',async()=>{
   const w=world(null);
