@@ -4,6 +4,7 @@
 import {credentialDigestOf as digest} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,IssuerTransaction,IssuerCore,Reservation,TemporarySql} from '@ap-federation/federated-email';
 import type {createCodec} from './issuer-envelopes.js';
+import type {StatusCommand} from './status-change.js';
 
 type Origin=Parameters<IssuerCore['createCredentialStatusHistory']>[0];
 type History=Origin & {type:'CredentialStatusHistoryV1';events:unknown[]};
@@ -14,11 +15,18 @@ export interface StatusCore {
   createCredentialStatusHistory(origin:Origin):History;
   credentialStatusHead(issuer:string,sequence:number,histories:History[]):Inventory;
   restoreCredentialStatusSlots(head:Inventory,histories:History[]):readonly Slot[];
+  /** Throws an error with a fixed `reason` when the change is not the next one this history allows. */
+  planCredentialStatusChange(history:History,command:StatusCommand):{history:History;duplicate:boolean};
 }
 type Index={tag:Hex;revision:number};
-type Meta={binding:Hex;index:Hex;batches:Hex[];head:Inventory;histories:History[]};
+type Meta={binding:Hex;index:Hex;batches:Hex[];head:Inventory;histories:History[];
+  /** The sequence each changed credential last changed at. Absent in a ledger with no change. */
+  changes?:Record<string,number>};
+/** What a change keeps beside the new history: the command and the signature that allowed it. */
+export interface KeptChange {command:StatusCommand;signature:Hex}
 const replay='credential.status:';
 const pending='credential.handoff:reserved:';
+const change='credential.change:';
 const resource=(revision:number)=>'credential.handoff:batch:'+revision;
 const metaResource=(revision:number)=>'credential.publication:inventory:'+revision;
 const tag=(resource:string)=>digest({resource});
@@ -37,6 +45,8 @@ export interface Opened {
   inventory?:{sealed:string;meta:unknown};
   batches:Map<number,{sealed:string;records:Record<string,object>;until:number}>;
 }
+/** How often a change reads the ledger again when other writes land first. */
+export const changeTries=5;
 export const openedBatches=4;
 export const openedBatchMs=120_000;
 export const opened=():Opened=>({batches:new Map()});
@@ -156,6 +166,19 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Cod
         // The only authoritative copy of each history is in the encrypted
         // inventory. A status change cannot silently edit a sealed handoff.
         staged.delete(key);
+      }else if(key.startsWith(change)){
+        // One change of one credential. The issued record, its reservation and
+        // its slots stay as they are. Core replays the whole history first.
+        const {command}=value as KeptChange;
+        const n=meta.histories.findIndex(h=>h.credentialDigest===command.credentialDigest);
+        if(n<0)throw Error('unknown_credential');
+        ensure(staged.size===1&&key===change+command.operationId);
+        const plan=core.planCredentialStatusChange(meta.histories[n]!,command);
+        ensure(!plan.duplicate);
+        meta.histories[n]=plan.history;
+        meta.head=core.credentialStatusHead(issuer,meta.head.sequence+1,meta.histories);
+        meta.changes={...meta.changes,[command.credentialDigest]:meta.head.sequence};
+        added.push({tag:tag(key),revision:next});
       }else added.push({tag:tag(key),revision:next});
     }
     meta.index=digest({keys:sorted([...keys,...added])});
@@ -176,6 +199,31 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Cod
   }
   return {
     transaction,open,
+    async recorded(operationId:Hex) {
+      return transaction(tx=>tx.read(change+operationId)) as Promise<KeptChange|null>;
+    },
+    /**
+     * Record one status change, once. A repeat of the same command finds it. The same id with another command is
+     * refused. The new history and head are one guarded write: when another write lands first, this one reads again,
+     * because another person's issuance does not change what this command means.
+     */
+    async change(kept:KeptChange,guard:()=>void):Promise<'recorded'|'duplicate'> {
+      const key=change+kept.command.operationId;
+      for(let tries=1;;tries++) {
+        const at=revision();
+        try {
+          return await transaction(async tx=>{
+            const prior=await tx.read(key) as KeptChange|null;
+            if(prior) {
+              if(digest({command:prior.command})!==digest({command:kept.command}))throw Error('operation_conflict');
+              return 'duplicate' as const;
+            }
+            await tx.create(key,kept);
+            return 'recorded' as const;
+          },guard);
+        }catch(e) {if(tries>=changeTries||revision()===at)throw e;}
+      }
+    },
     async lookup(reservationDigest:Hex){
       const before=revision();
       return transaction(async tx=>{

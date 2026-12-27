@@ -10,6 +10,7 @@ import {emailStation,nameStation} from './stations.js';
 import {memberStation} from './member-station.js';
 import {profile,requireFresh,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
 import {commonsClient} from './commons-reader.js';
+import {changeHash,changeSignedForSeconds,statusCommand,type ChangeApprover} from './status-change.js';
 
 type Trust = Pick<IssuerCore,'resolveProtectedRole'|'checkIssuanceProfile'>;
 type Verdict = Awaited<ReturnType<Trust['resolveProtectedRole']>>;
@@ -239,7 +240,7 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
     /** Runs a read after the answer is returned. Without it nothing is read ahead. */
     background?:(work:Promise<unknown>)=>void;
     /** Private fixed stage words and milliseconds for the operator. Never request data. */
-    trace?:(stage:string,ms:number,left?:number)=>void}={}):Trust {
+    trace?:(stage:string,ms:number,left?:number)=>void}={}):Trust&ChangeApprover {
   const p=structuredClone(input);
   const {root,issuer,resources,expected,station}=issuerSettings(p);
   const now=options.now??clock;
@@ -362,6 +363,22 @@ export function createIssuerTrust(input:Pins,core:Core,status:GrantStatus,
       }catch{trace('threw_at_'+step);return {decision:'indeterminate'};}
   };
   return {
+    async approvesStatusChange(input,signature) {
+      // The issuer's one enrolled custodian signs through the issuer's own
+      // account. Both are read at one block that is proved final. No session,
+      // delegate, other account or bearer token can answer here.
+      try {
+        const command=statusCommand(input),at=now();
+        if(command.issuer!==p.issuer||command.at>at||at-command.at>changeSignedForSeconds||
+          typeof signature!=='string'||!/^0x[0-9a-fA-F]{130}$/.test(signature))return null;
+        const hash=changeHash(command);
+        const snap=await finalizedSnapshot(client,p,{now:at},now,options.commons,undefined,true);
+        const [account,signed]=await Promise.all([snap.accountMatches(issuer,p.issuerCustodian),
+          snap.reader.verifier.verifyHash({address:issuer,hash,signature})]);
+        if(account!==true||signed!==true||!await snap.recheck())return null;
+        return now()<snap.freshUntil?{hash,freshUntil:snap.freshUntil}:null;
+      }catch{return null;}
+    },
     checkIssuanceProfile(type,pins,facts) {
       try {
         const at=now();

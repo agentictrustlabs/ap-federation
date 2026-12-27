@@ -4,6 +4,7 @@ import {issuerWrapper,type VaultKeys} from './issuer-envelopes.js';
 import {opened} from './issuer-ledger.js';
 import {createPrivateVault,type Ports,type VaultCore,type VaultPins,type VerifiedStatusHead} from './issuer-vault.js';
 import type {Services} from './worker.js';
+import type {ChangeReply,StatusCommand} from './status-change.js';
 
 interface Environment extends Ports {
   /** Exactly one of the two. NAME_VAULT is the naming station's pins (spec 464). */
@@ -49,6 +50,7 @@ export class IssuerRecords extends DurableObject<Environment> {
   async initialize(...args:Parameters<Vault['createCredentialStatusHistory']>){
     return this.#vault().vault.createCredentialStatusHistory(...args);
   }
+  async change(command:StatusCommand,signature:`0x${string}`){return this.#vault().change(command,signature);}
   async approved(digest:string){return this.#vault().current(digest);}
   async candidate(){return this.#vault().source.current();}
   async restore(head:VerifiedStatusHead){return this.#vault().source.restore(head);}
@@ -85,6 +87,18 @@ export default class EmailVault extends WorkerEntrypoint<Environment> {
 
 export class IssuerState extends WorkerEntrypoint<Environment> {
   async current(digest:string){try{return await records(this.env).approved(digest);}catch{return null;}}
+  override async fetch(){return unavailable();}
+}
+
+/**
+ * The operator's one act on an issued credential. No Worker is bound to this
+ * entrypoint and it has no route. The command carries its own authority: the
+ * signature of the issuer's account, checked by TRUST at a final block.
+ */
+export class StatusChange extends WorkerEntrypoint<Environment> {
+  async change(command:StatusCommand,signature:`0x${string}`):Promise<ChangeReply>{
+    return confined(async()=>await records(this.env).change(command,signature) as ChangeReply);
+  }
   override async fetch(){return unavailable();}
 }
 

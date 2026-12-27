@@ -1,6 +1,7 @@
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {createIssuerTrust,RecentEndorsements,type Core,type GrantStatus,type Pins} from './issuer-trust.js';
 import type {IssuerCore} from '@ap-federation/federated-email';
+import type {ChangeApprover} from './status-change.js';
 
 import type {CommonsFinality} from './commons-qbft.js';
 
@@ -100,11 +101,19 @@ export function issuerTrustDecisions(core:Core):new(ctx:DurableObjectState,env:E
 // The bundler supplies the pinned Core modules. RPC callers supply only the
 // arguments defined in Services['TRUST']. No fetch surface is exposed.
 export function issuerTrustWorker(core:Core):new(ctx:ExecutionContext,env:Environment)=>WorkerEntrypoint<Environment>
-  & Pick<IssuerCore,"resolveProtectedRole"|"checkIssuanceProfile"> {
+  & Pick<IssuerCore,"resolveProtectedRole"|"checkIssuanceProfile">&ChangeApprover {
   // One kept decision per set of pins.
   const kept={email:new RecentEndorsements(),member:new RecentEndorsements()};
   return class extends WorkerEntrypoint<Environment> {
     override fetch() {return new Response(null,{status:404});}
+    // One issuer signs for both of its types, so the station's first pins answer. Nothing is kept: every change is read anew.
+    async approvesStatusChange(...args:Parameters<ChangeApprover['approvesStatusChange']>) {
+      try {
+        return await createIssuerTrust(pinsFor(this.env,undefined),core,this.env.ROLE_STATUS,{
+          commons:this.env.COMMONS_QBFT,readToken:this.env.COMMONS_RPC_TOKEN,
+        }).approvesStatusChange(...args);
+      }catch{return null;}
+    }
     async checkIssuanceProfile(...args:Parameters<IssuerCore['checkIssuanceProfile']>) {
       try {
         const pins=pinsFor(this.env,args[0]);
