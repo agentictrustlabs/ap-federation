@@ -1,4 +1,4 @@
-import {CATCH_UP_MS,HeadAhead,nearChain,takenOver} from './near-chain.js';
+import {CATCH_UP_MS,HeadAhead,nearChain,takenOver,whereAmI} from './near-chain.js';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {advance,checkpoint,profile,requireFresh,sameLiveHead,type Checkpoint,type CommonsFinality} from './commons-qbft.js';
 import {commonsHeaders} from './commons-reader.js';
@@ -33,6 +33,7 @@ export class CommonsCheckpoint extends DurableObject<Environment> {
     await this.ctx.storage.put('http-run',{head,at:Date.now()});
     return head;
   }
+  async where() {return whereAmI();}
   /** The proved height, for the object that takes over from this one. */
   async stored() {return this.ctx.storage.get<Checkpoint>('head');}
   // Stored values only. A status read never calls the chain.

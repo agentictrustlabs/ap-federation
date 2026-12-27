@@ -9,6 +9,18 @@
 import type {Checkpoint} from './qbft-chain.js';
 
 export const NEAR='wnam' as const;
+/** Ring 0 spec 466 L37. That location covers half a continent: objects asked for
+ * there answered from Denver, Dallas, Seattle and San Jose, 80 to 250 ms from
+ * the same chain, and an object stays where it is first made. These numbers are
+ * the ones measured beside the chains. A wrong number costs time, nothing else. */
+export const HEAD_OBJECT:number=0;
+export const READ_OBJECTS:readonly number[]=[0,1,2,3,4,5,6,7];
+/** Where this object runs, for the operator who chooses the numbers. */
+export async function whereAmI():Promise<string> {
+  const res=await fetch('https://www.cloudflare.com/cdn-cgi/trace');
+  return /^colo=([A-Z]{3})$/m.exec(await res.text())?.[1]??'unknown';
+}
+export const headName=(epoch:string,n=HEAD_OBJECT)=>epoch+'@'+NEAR+(n?'.'+n:'');
 /** How long one ask may replay sealed blocks. An object that blocks for thirty
  * seconds is reset by the platform. */
 export const CATCH_UP_MS=15_000;
@@ -68,12 +80,18 @@ type Stored={stored():Promise<Checkpoint|undefined>};
 type Namespace={idFromName(name:string):DurableObjectId;get(id:DurableObjectId,options?:{locationHint?:DurableObjectLocationHint}):unknown};
 
 export const nearChain=<T>(ns:{idFromName(name:string):DurableObjectId;get(id:DurableObjectId,options?:{locationHint?:DurableObjectLocationHint}):T},epoch:string):T=>
-  ns.get(ns.idFromName(epoch+'@'+NEAR),{locationHint:NEAR});
+  ns.get(ns.idFromName(headName(epoch)),{locationHint:NEAR});
 
-/** The proved height the object named by the bare epoch reached. Asked only
- * while this object has none of its own. Never asks itself. */
+/** The proved height an earlier object for this epoch reached: the region's
+ * first, then the bare epoch's. Asked only while this object has none of its
+ * own, and proved again like any stored height. Never asks itself. */
 export async function takenOver(ns:Namespace,self:DurableObjectId,epoch:string):Promise<Checkpoint|undefined> {
-  const id=ns.idFromName(epoch);
-  if(id.equals(self))return undefined;
-  return (ns.get(id) as Stored).stored();
+  for(const name of [headName(epoch,0),epoch]) {
+    const id=ns.idFromName(name);
+    if(id.equals(self))continue;
+    if(name!==epoch&&ns.idFromName(epoch).equals(self))continue; // the oldest asks nobody
+    const head=await (ns.get(id) as Stored).stored();
+    if(head)return head;
+  }
+  return undefined;
 }
