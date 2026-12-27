@@ -5,7 +5,7 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
-import {CATCH_UP_MS,nearChain,takenOver} from './near-chain.js';
+import {CATCH_UP_MS,NEAR,nearChain,takenOver} from './near-chain.js';
 import {FinalFacts,finalHeaders,finalReads} from './final-facts.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
@@ -21,6 +21,7 @@ interface Environment {
   /** JSON: chain id → {rpc, token}. An origin chain absent here cannot be read. */
   ORIGIN_READS:string;
   ORIGINS:DurableObjectNamespace<OriginCheckpoint>;
+  READERS:DurableObjectNamespace<RegistrationReader>;
   /** Only the owner check reads it: operation id → public chain coordinates. */
   POINTERS?:Pick<NameServices['AUTHORITY'],'settled'>;
 }
@@ -92,17 +93,39 @@ async function verifyRegistration(env:Environment,evidence:Registration,subject:
   return verify(evidence,subject,nowSeconds);
 }
 
+type Subject={chainId:number;account:Hex};
+// Ring 0 spec 466 L24. A check asks the chains nine questions, a search about
+// fourteen, one after another. An entrypoint runs beside its caller, on the
+// other side of the country from both chains, so each question cost a crossing.
+// These objects live near the chains and only the question and the answer
+// cross. They store nothing and decide nothing: the same code, the same pins,
+// the same heads. An account's checks share one object, so they share its
+// settled facts.
+export class RegistrationReader extends DurableObject<Environment> {
+  async verify(evidence:Registration,subject:Subject,nowSeconds:number) {return verifyRegistration(this.env,evidence,subject,nowSeconds);}
+  async locate(name:string,subject:Subject) {return locate(this.env,name,subject);}
+}
+const READERS=8;
+export const readerName=(account:unknown)=>'read-'+parseInt(/^0x[0-9a-f]{39}([0-9a-f])$/i.exec(String(account))?.[1]??'0',16)%READERS+'@'+NEAR;
+function reader(env:Environment,account:unknown) {
+  const ns=env.READERS;
+  return ns.get(ns.idFromName(readerName(account)),{locationHint:NEAR});
+}
+/** Spec 464 §3. Public coordinates of a name this subject owns, or null.
+ * A search of contract state and two blocks' receipts. It grants nothing. */
+function locate(env:Environment,name:string,subject:Subject) {
+  return locateRegistration({name,subject,
+    pins:{commons:commonsCoin,origins:Object.fromEntries(Object.entries(originChains).map(([id,c])=>[id,{credits:c.credits,bridge:c.bridge}]))},
+    commons:chainClient(commons.rpc,env.COMMONS_RPC_TOKEN),
+    origin:id=>{const read=reads(env,id);return read?chainClient(read.rpc,read.token):null;}});
+}
+
 export default class NameRegistrations extends WorkerEntrypoint<Environment> {
-  async verifyNameRegistration(evidence:Registration,subject:{chainId:number;account:Hex},nowSeconds:number) {
-    return verifyRegistration(this.env,evidence,subject,nowSeconds);
+  async verifyNameRegistration(evidence:Registration,subject:Subject,nowSeconds:number) {
+    return reader(this.env,subject?.account).verify(evidence,subject,nowSeconds);
   }
-  /** Spec 464 §3. Public coordinates of a name this subject owns, or null.
-   * A search of contract state and two blocks' receipts. It grants nothing. */
-  async locateName(name:string,subject:{chainId:number;account:Hex}) {
-    return locateRegistration({name,subject,
-      pins:{commons:commonsCoin,origins:Object.fromEntries(Object.entries(originChains).map(([id,c])=>[id,{credits:c.credits,bridge:c.bridge}]))},
-      commons:chainClient(commons.rpc,this.env.COMMONS_RPC_TOKEN),
-      origin:id=>{const read=reads(this.env,id);return read?chainClient(read.rpc,read.token):null;}});
+  async locateName(name:string,subject:Subject) {
+    return reader(this.env,subject?.account).locate(name,subject);
   }
   /** Keep each origin checkpoint near its head so a request replays little. */
   override async scheduled() {
@@ -118,7 +141,7 @@ export class NameOwners extends WorkerEntrypoint<Environment> {
   async verifyOwner(input:Parameters<typeof verifyOwner>[2]) {
     const {POINTERS}=this.env;
     if(!POINTERS)return false;
-    return verifyOwner(POINTERS,(...args)=>verifyRegistration(this.env,...args),input);
+    return verifyOwner(POINTERS,(evidence,subject,at)=>reader(this.env,subject.account).verify(evidence,subject,at),input);
   }
   override async fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
 }
