@@ -1,9 +1,12 @@
-# The federation's site (spec 440 §B): ap-federation.faithnet.io. One Worker, no key, no secret, no Durable Object.
+# The federation's site (spec 440 §B): federation.agenticprimitives.foundation. One Worker, no key, no secret, no Durable Object.
 # The register (../../federation.yaml) is bundled as text at build time; everything else is fetched live from the
 # towns' own public surfaces. Deployed by THIS repository (DEPLOYER.md).
 name = "ap-federation-site"
 main = "src/index.ts"
 compatibility_date = "2026-09-01"
+# The site reads towns' public surfaces, and a listed town's may be a workers.dev host on this same account: read over
+# the public internet rather than refused (CF-1042). The site holds no key and sends nothing but GETs.
+compatibility_flags = ["global_fetch_strictly_public"]
 
 [[rules]]
 type = "Text"
@@ -14,7 +17,7 @@ fallthrough = true
 # read it, and MAA's signature over it is the whole point. Minted by scripts/mint-cvm-attestation.mts.
 [[rules]]
 type = "Text"
-globs = ["**/*.jwt"]
+globs = ["**/*.jwt", "**/dependency-licenses.txt"]
 fallthrough = true
 
 [vars]
@@ -27,8 +30,15 @@ name = "ap-federation-site"
 # should not learn to. The condition asks for the attestation at the operator host, and this is that, without
 # teaching a key-custody service to be a web server.
 routes = [
-  { pattern = "ap-federation.faithnet.io", custom_domain = true },
+  # THE FEDERATION'S OWN ADDRESS (2026-12-20): on the foundation's domain, not any town's or estate's. The first
+  # address, ap-federation.faithnet.io, was removed the same day (nothing operational pointed at it).
+  { pattern = "federation.agenticprimitives.foundation", custom_domain = true },
   { pattern = "kms.faithnet.io/.well-known/attestation*", zone_name = "faithnet.io" },
 ]
+# The federation's own Workers, through bindings (no public round trip).
+services = [
+  { binding = "DIRECTORY", service = "ap-federation-directory" },
+  { binding = "CATALOG", service = "ap-federation-catalog" },
+]
 [env.faithnet.vars]
-PUBLIC_ORIGIN = "https://ap-federation.faithnet.io"
+PUBLIC_ORIGIN = "https://federation.agenticprimitives.foundation"

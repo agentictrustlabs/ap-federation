@@ -3,6 +3,19 @@
 Two deployers must never both believe they own a live environment. This file names, per app and per
 environment, which repository is the deployer of record.
 
+## Existing development estate scripts
+
+For an existing Faithchain or Hopechain estate, set `AP_FEDERATION_DEPLOYMENT_34348` or
+`AP_FEDERATION_DEPLOYMENT_34349` to the path of that chain's reviewed operator deployment JSON.
+`setup-member-holder.mts --deployments <file>` accepts the same record. The scripts require the
+top-level chain ID, deployment generation, factory, account implementation, delegation manager,
+signature validator and enforcers. They check the deployment epoch and the pinned contracts used
+by the scripts. Review governance and implementation bytecode separately before any live operation.
+
+The checks cover only those existing development deployments. A redeployment needs a reviewed
+manifest and new pins. The scripts never use test fixtures, a sibling checkout or npm as a source
+of live addresses. These settings do not select a chain for the Commons email issuer.
+
 ## What is live (2026-11-11 — generation 4 on hopechain and neutral ground, spec 445)
 
 Six Workers, one container, one contract on neutral ground, and the ceremonies that put records where they belong:
@@ -12,7 +25,7 @@ Six Workers, one container, one contract on neutral ground, and the ceremonies t
 | `EstateProjectionRegistry` | faithchain (34348) `0x489E2b147C7F13fCf1c9e7A827a4D9Fd7bE2FEb9` | Ring 0 `packages/contracts` (`script/DeployEstateProjectionRegistry.s.sol`); generation 4 (rows keyed `(estateId, signer)`, v2 leaves); every estate and issuer row re-anchored from sequence 1 | 2026-11-11 (the 2026-10-13 `0xb4E116F5…` is history) |
 | `apps/projector` — **projector.ap-federation.faithnet.io** | Cloudflare Worker `ap-federation-projector`, env `faithnet`, cron every 6h, DO `SubmissionStoreDO` (the serving projection; the record is each estate's and issuer's vault). Secrets: `FEDERATION_RPC_URL`, `HOPECHAIN_RPC_URL`, `OPS_TOKEN`, `AKCS_TOKEN_FAITHNET` + `AKCS_TOKEN_IMB` (key-service callers `projector-faithnet` / `projector-imb`, bound to `projector:<tenant>` keys, `key-public-key,key-sign`, `EIP155_TRANSACTION,PERSONAL_SIGN_DIGEST,RAW_32_BYTE_DIGEST`), `ANCHORING_WIRES` (per ESTATE) + `ISSUER_ANCHORING_WIRES` (per ISSUER — never the estate's wire under the estate's name), `VAULT_CREDENTIALS_<ESTATE>` and `VAULT_CREDENTIALS_ISSUER_<ID>` (the vault credential each row is read with; its `signer` is a key-service reference). **No key**: each row's anchoring key is the register's `anchorKey` (2026-10-17 — the held keys `0x9d0c…`/`0xadcd…` were retired and every wire and leaf naming them revoked on chain) | ap-federation (`pnpm projector:deploy`) | 2026-10-14; issuer rows 2026-10-16 |
 | `apps/projector` CLI | an operator's machine, for submitting and presenting | ap-federation | 2026-10-13 |
-| `apps/site` — **ap-federation.faithnet.io** (spec 440 §B) | Cloudflare Worker `ap-federation-site`, env `faithnet`, custom domain on `faithnet.io` | ap-federation (`pnpm site:deploy`) | 2026-10-14 |
+| `apps/site` — **federation.agenticprimitives.foundation** (spec 440 §B; on `ap-federation.faithnet.io` until 2026-12-20) | Cloudflare Worker `ap-federation-site`, env `faithnet`, custom domain on `agenticprimitives.foundation` | ap-federation (`pnpm site:deploy`) | 2026-10-14 |
 | the shared KMS operator record (spec 440 §A) | `federation.yaml#kms` — the AKCS CVM in `RG-AKCS-PILOT-WESTUS`; code `agentictrustlabs/faithkms` | **operated**, not deployed, by the AKCS operator (one holder); recorded here | 2026-10-14 |
 | `apps/door` — **door.ap-federation.faithnet.io** (spec 439 F2, the receiving door in front of impact-agent's A2A door) | Cloudflare Worker `ap-federation-door`, env `impact-agent` (envs are keyed by the RECEIVING estate; the Worker name never changed), DO `DoorLedgerDO`; secrets `FEDERATION_RPC_URL`, `DOOR_SECRET` | ap-federation (`pnpm door:deploy`) | 2026-10-14 |
 | `apps/door` — **door-faithnet.ap-federation.faithnet.io** (the receiving door in front of faithnet's A2A door, target alice.me) | Cloudflare Worker `ap-federation-door-faithnet`, env `faithnet`, its own DO and `DOOR_SECRET` | ap-federation (`pnpm door:deploy`) | 2026-10-14 |
@@ -24,6 +37,8 @@ Six Workers, one container, one contract on neutral ground, and the ceremonies t
 | the predicate gate's issuer + holder ceremony (`scripts/setup-predicate-issuer.mts`, once) | faithchain: facet attestation `0x4aee783d…` on `AttestationRegistry` (tx `0xe506b393…`); issuer row `0x07c51491…` on neutral ground (signer = faithnet's registry agent, anchored under its wire); `.secrets/predicate-*.json` (keys, two credentials, the holder's standing wire) | ap-federation | 2026-10-15 |
 | **the organization as issuer** (spec 444): `credentials.issuers[imbnet-org]` | imbnet's own organization agent `0xaB0DE293…` on hopechain (generation 4; the gen-3 `0x2Ce39743…` is history); its issuing key is a P-256 key in the key service's `imb` tenant (purpose `issuer-key:imbnet-org-1`); its facet `issuer-key:sd-jwt:imbnet-org-1` attested on hopechain (`scripts/publish-issuer-facet.mts`); its row on neutral ground is signed by the estate's faithchain registry agent (`rowSigner 0x78D46090…`, generation 4 since 2026-11-11 — the gen-1 `0x432FE71e…` is history; anchoring under that agent's wire, because an account on hopechain cannot sign on faithchain); `ledger: vault` — the organization's `credential.issue` act writes each issuance's submission into the organization's OWN vault, and the projector reads it there (`VAULT_CREDENTIALS_ISSUER_IMBNET_ORG`; the CLI's `.secrets/vault-secret-issuer-imbnet-org.json`). Issuing itself runs in ap-home. | ap-federation (the register, the facet ceremony, the row); ap-home (the act) | 2026-10-16 |
 | a member's records (`scripts/setup-member-holder.mts`, per member) | HER VAULT at her estate's Home (hannah: mcp.impact-agent.io, as her agent under `.secrets/vault-creds-hannah.json`): the credentials her organization DELIVERED there, the revoked one with its kept status, her device key — `--device akcs:<keyId>`, a P-256 key in her estate's key-service tenant (`01a14642…`, purpose `device-key:hannah-1`), the record a reference, never the scalar — her holder secret, her standing presentation wire for one door. The key-service token is per tenant: `AKCS_HOLDER_TOKEN` (faithnet), `AKCS_HOLDER_TOKEN_IMB`. | ap-federation | 2026-10-16 |
+| `apps/directory` — **federation.agenticprimitives.foundation/directory** (the town directory) | Cloudflare Worker `ap-federation-directory`, env `faithnet`, no route of its own (the site forwards `/directory/*` over a service binding; `faithnet.io` has no custom domains left), KV `ap-federation-directory-towns` (`8aaa2bdb…`). No secret, no key: a row is written only by a listing the town's own descriptor key signed | ap-federation (`pnpm directory:deploy`) | 2026-12-20 |
+| `apps/catalog` — **federation.agenticprimitives.foundation/catalog** (the standard skills catalog) | Cloudflare Worker `ap-federation-catalog`, env `faithnet`, no route of its own (the site forwards `/catalog/*`), R2 bucket `ap-federation-catalog`. Read-only; no route writes. Filled by `pnpm catalog:publish --run` (the operator, with the catalog key at `~/.config/ap-federation/catalog.key`, signer `0x252da8e0…8d2b` in `federation.yaml#catalog`) | ap-federation | 2026-12-20 |
 | `apps/nanda-adapter` (F4) | per town | ap-federation | — |
 
 **The projector anchors as each estate's registry agent, on a schedule** (spec 439 §4). Since 2026-10-14
@@ -95,3 +110,18 @@ the one chain we run. What F1 proves is CROSS-ESTATE. The id is chain-scoped by 
 (`keccak256("eip155:<chainId>:<governance>")`), so an estate on a second chain registers here unchanged and
 not a line of verifier code moves — but until a second chain exists, that is a design property and not a
 demonstration.
+
+## Worker change checks
+
+Use the package deploy scripts. Direct Wrangler commands bypass these checks. For a deployment to
+a different declared environment use `node ../../scripts/wrangler-deploy.mjs --env <id>` in the
+app directory after its normal build. A root build and `pnpm check:foundation` validate the template
+and every present app TOML with Python 3.11+. Deployment validates the selected environment and
+top-level defaults. Put all configuration in `wrangler.toml`. The wrapper refuses ad hoc variable,
+target and config overrides, including `--keep-vars`.
+
+The secret uploader checks the names in the entire `.secrets.<env>` file before writing. Use one
+`NAME=value` per line. A deploy with `--secrets-file` also accepts a JSON object of string values.
+Local checks cannot establish who holds a key. Before production, review existing remote bindings
+and CI secrets, remove stale demo settings, and verify the production authorities use fresh keys
+that have never belonged to the development roster. Check this again after deployment.

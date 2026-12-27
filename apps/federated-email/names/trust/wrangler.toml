@@ -1,0 +1,27 @@
+# Naming station (spec 464): the issuer's own trust checks. Same locked code as the email station, with this station's pins (ISSUER_TRUST secret, station "names") and its own decisions.
+name = "ap-federation-names-trust"
+main = "../../trust/dist/worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+[build]
+command = "node ../../trust/bundle.mjs"
+[env.split]
+name = "ap-federation-names-trust-split"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.split.services]]
+binding = "ROLE_STATUS"
+service = "ap-federation-names-grant-status-split"
+[[env.split.services]]
+binding = "COMMONS_QBFT"
+service = "ap-federation-commons-qbft-split"
+[[env.split.durable_objects.bindings]]
+name = "DECISIONS"
+class_name = "TrustDecisions"
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["TrustDecisions"]

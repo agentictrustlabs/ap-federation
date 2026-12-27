@@ -1,0 +1,24 @@
+# Naming station (spec 464): reads this issuer's two key facets from AP Commons for its public descriptor.
+name = "ap-federation-names-facets"
+main = "../../facets/dist/worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+[build]
+command = "node ../../facets/bundle.mjs"
+[env.split]
+name = "ap-federation-names-facets-split"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.split.services]]
+binding = "COMMONS_QBFT"
+service = "ap-federation-commons-qbft-split"
+[[env.split.durable_objects.bindings]]
+name = "VIEWS"
+class_name = "FacetViews"
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["FacetViews"]

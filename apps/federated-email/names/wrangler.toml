@@ -1,0 +1,48 @@
+# Spec 464 §4. The naming issuer: private, no route, nothing on disk. Its one
+# object keeps the in-flight holder releases in memory.
+# NAME_ISSUER (the issuer profile and custody key reference) is a secret.
+name = "ap-federation-names"
+main = "../src/name-index.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.split]
+name = "ap-federation-names-split"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[env.split.durable_objects.bindings]]
+name = "RELEASES"
+class_name = "NameService"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["NameService"]
+
+[[env.split.services]]
+binding = "AUTHORITY"
+service = "ap-federation-names-authority-split"
+
+[[env.split.services]]
+binding = "REGISTRATIONS"
+service = "ap-federation-names-registrations-split"
+
+[[env.split.services]]
+binding = "TRUST"
+service = "ap-federation-names-trust-split"
+
+[[env.split.services]]
+binding = "ISSUER_VAULT"
+service = "ap-federation-names-vault-split"
+
+[[env.split.services]]
+binding = "DELEGATION"
+service = "ap-federation-names-delegation-split"
+
+[[env.split.services]]
+binding = "AKCS"
+service = "ap-federation-names-custody-split"

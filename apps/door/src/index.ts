@@ -45,6 +45,7 @@ import { acceptBearerV1From, presentationVerifier } from './presentation';
 import { createPublicClient, formatUnits, hashMessage, http, keccak256, parseUnits, toHex, type Address, type Hex } from 'viem';
 import { proofKeyId, accountAddressOfKeyId, configuredValidator } from './proof-key';
 import { verifyAccountSignature } from './account-signature';
+import { trqpRoute, type TrqpBinding } from './trqp';
 import { issueChallenge, verifyChallengeHeader } from './challenge';
 import { verifyDoorSignature, isPublicRoute, nonceStoreOf, CLIENT_KEY_BINDING_HEADER, type DoorSignatureVerdict } from './http-signature';
 import { bindingVerifier } from './client-key';
@@ -56,6 +57,7 @@ export { DoorLedgerDO } from './ledger-do';
 export { VerifierContainer } from './verifier-container';
 
 interface Env {
+  TRQP?: TrqpBinding;
   /** Days a receipt keeps its parties before the ledger collapses it (receipt-retention.ts); default 30. */
   RECEIPT_FULL_RECORD_DAYS?: string;
   WORKLOAD_DIRECTORY?: Fetcher;
@@ -502,6 +504,8 @@ export default {
       if (!evidence) return json({ error: 'workload_identity_unverified' }, 401);
       if (verifyOnly) return json({ transport: evidence });
     }
+    if (req.method === 'POST' && p === '/trqp/authorization') return trqpRoute(req,'authorization',env.TRQP);
+    if (req.method === 'POST' && p === '/trqp/recognition') return trqpRoute(req,'recognition',env.TRQP);
     if (req.method === 'GET' && (p === '/' || p === '/health')) {
       const account = estate?.governance && `eip155:${estate.chainId}:${estate.governance.toLowerCase()}`;
       const identity = account && estate?.wimseTrustDomain ? { agentId: account,

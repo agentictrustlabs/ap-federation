@@ -96,7 +96,7 @@ Everything in this repository is a consequence of that sentence.
 | issuers | imbnet's organization (`imbnet-org`, hopechain, its ledger in its own vault) and two registry-agent issuers |
 | a door in front of each estate | `door.ap-federation.faithnet.io` (impact-agent, with the predicate grade and pay tickets), `door-faithnet.ap-federation.faithnet.io` (faithnet) |
 | a company door | `ligonier-door.ap-federation.faithnet.io` in front of ligonier.svc; faithnet's personal-agent service at `pap.faithnet.io` |
-| the site | `ap-federation.faithnet.io`: towns, KMS, names, doors, neutral ground |
+| the site | `federation.agenticprimitives.foundation`: towns, KMS, names, doors, neutral ground |
 | kept fresh by | the projector on a six-hourly cron at `projector.ap-federation.faithnet.io`, for every estate and every vault-ledger issuer |
 | the key service | `kms.faithnet.io`: one tenant per estate, P-256 device and issuing keys, the platform root released only to the attested machine |
 | the proof | `pnpm gate:twin` across the two chains in both directions; `pnpm gate:predicate` (a member proves over 18 and a member, nameless) and `pnpm gate:member-payment` (she pays dues on that proof); `pnpm gate:pap-twin` |

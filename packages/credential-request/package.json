@@ -1,0 +1,35 @@
+{
+  "name": "@ap-federation/credential-request",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "One agent asks a person's agent for several held credentials (Ring 0 spec 467): OpenID4VP 1.0 signed requests with DCQL, carried over A2A, answered with one vp+jwt presentation per credential by direct_post. Both sides, pure over injected ports; holds no key.",
+  "main": "src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agenticprimitives/types": "1.0.0-alpha.54",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
+    "jose": "6.3.1"
+  },
+  "devDependencies": {
+    "@agenticprimitives/a2a": "0.0.0-alpha.56",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.55",
+    "@openid4vc/openid4vp": "0.12.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3",
+    "viem": "2.52.2",
+    "vitest": "^4.1.8"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src"
+  ]
+}

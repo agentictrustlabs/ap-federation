@@ -1,0 +1,19 @@
+# Naming station (spec 464): the only path from this station's Workers to the key service. It accepts this station's workload key and the naming tenants only. EMAIL_WORKLOAD_X is the gateway's setting name for that key; the value here is the naming station's, set at provisioning.
+name = "ap-federation-names-custody"
+main = "../../src/custody-gateway.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.split]
+name = "ap-federation-names-custody-split"
+workers_dev = false
+preview_urls = false
+routes = []
+[env.split.vars]
+EMAIL_WORKLOAD_X = "replace-with-the-naming-workload-public-key"
+[[env.split.vpc_services]]
+binding = "EMAIL_TRANSPORT"
+service_id = "replace-with-the-naming-vpc-service-id"

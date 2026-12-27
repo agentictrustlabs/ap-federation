@@ -5,7 +5,7 @@
 // resolves across every live town with every row QUALIFIED (never bare) and carrying { name, chain } + a CAIP-10
 // identity. Twin: no row is ever bare, a retired town is never queried, and a chain in the name is refused.
 // No key, no HOME_URL. FEDERATION_SITE_URL overrides the host.
-const base = (process.env.FEDERATION_SITE_URL ?? 'https://ap-federation.faithnet.io').replace(/\/$/, '');
+const base = (process.env.FEDERATION_SITE_URL ?? 'https://federation.agenticprimitives.foundation').replace(/\/$/, '');
 const checks: { name: string; ok: boolean; detail: string }[] = [];
 const check = (name: string, ok: boolean, detail = '') => { checks.push({ name, ok, detail }); console.log(`${ok ? '✓' : '✗'} ${name}${detail ? ` — ${detail}` : ''}`); };
 const get = async (p: string) => { const r = await fetch(base + p, { signal: AbortSignal.timeout(30_000) }); return { status: r.status, body: (await r.json().catch(() => null)) as any }; };

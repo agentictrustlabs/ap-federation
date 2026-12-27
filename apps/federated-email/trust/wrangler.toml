@@ -1,0 +1,32 @@
+name = "ap-federation-issuer-trust-split"
+main = "dist/worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[build]
+command = "node bundle.mjs"
+
+[env.split]
+name = "ap-federation-issuer-trust-split"
+workers_dev = false
+preview_urls = false
+
+[[env.split.services]]
+binding = "ROLE_STATUS"
+service = "ap-federation-email-grant-status-split"
+
+# Explicit Commons mode also requires the private COMMONS_RPC_TOKEN.
+[[env.split.services]]
+binding = "COMMONS_QBFT"
+service = "ap-federation-commons-qbft-split"
+
+# One holder for the current role decision, shared by every caller.
+[[env.split.durable_objects.bindings]]
+name = "DECISIONS"
+class_name = "TrustDecisions"
+
+[[env.split.migrations]]
+tag = "v1"
+new_sqlite_classes = ["TrustDecisions"]

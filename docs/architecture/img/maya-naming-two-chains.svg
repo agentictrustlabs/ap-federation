@@ -145,7 +145,7 @@
   <text x="70" y="1028" class="body">The federation site asks</text>
   <text x="70" y="1046" class="mono">/api/names/</text>
   <text x="70" y="1064" class="mono">maya-fernandes.me</text>
-  <text x="70" y="1086" class="small">ap-federation.faithnet.io</text>
+  <text x="70" y="1086" class="small">federation.agenticprimitives.foundation</text>
   <text x="70" y="1104" class="small">holds no copy; it reads live.</text>
   <path d="M336,1052 L356,1052" stroke="#4a5468" stroke-width="2" marker-end="url(#arrow)"/>
 

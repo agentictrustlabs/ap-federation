@@ -1,0 +1,55 @@
+# Served at https://federation.agenticprimitives.foundation/directory/… through the federation site's service binding (the zone has
+# no custom domains left, and one federation address is better anyway): no route of its own, no workers.dev.
+#
+# The federation's TOWN DIRECTORY: a town lists itself here with its own key, and from then on every federation
+# service (the site, the skills catalog's consumers, any town's estate builder) finds it without a redeploy of
+# anything. No account, no session, no town's or estate's code in the path: a listing is a statement signed by the
+# key that signs the town's descriptor, and the descriptor is fetched and checked here.
+#
+#   PUT  /api/towns/:id   {listing, signature, signer}   a town lists itself (ap.town-listing.v1, AP Studio `town join`)
+#   DELETE /api/towns/:id {statement: {delist, at}, signature, signer}   the same key takes its town out again
+#   GET  /api/towns                                      every listed town, with what its descriptor says
+#   GET  /api/towns/:id                                  one
+#   GET  /api/homes                                      every estate Home a town names (register towns too): origins
+#
+# The register's towns (federation.yaml) are listed by the register and cannot be claimed here.
+name = "ap-federation-directory"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+# Town Workers on this same Cloudflare account are read over the public internet, not refused with 1042.
+compatibility_flags = ["global_fetch_strictly_public"]
+
+[[rules]]
+type = "Text"
+globs = ["**/*.yaml"]
+fallthrough = true
+
+[[kv_namespaces]]
+binding = "TOWNS"
+id = "local-towns"
+
+[vars]
+PUBLIC_ORIGIN = "http://localhost:8787"
+MIN_GENERATION = "5"
+# THE NAMING ROOT, AP Commons (eip155:3431798): a name claimed at its open .town or .estate root is taken (src/chain.ts).
+NAMING_RPC = "https://commons-rpc.agenticprimitives.foundation"
+NAMING_REGISTRY = "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"
+TOWN_ROOT_NODE = "0x4e64474f406bfb88babba9d48fc501844ea2246343195cdcfe2fb6b54571b71b"
+ESTATE_ROOT_NODE = "0x30d7069635785d97d464df22e5b8bc4917bc4a35ec5d28407fa7f242796a2757"
+
+[env.faithnet]
+name = "ap-federation-directory"
+workers_dev = false
+kv_namespaces = [{ binding = "TOWNS", id = "8aaa2bdb3fe84b549eed876eeb8b9f73" }]
+[env.faithnet.vars]
+PUBLIC_ORIGIN = "https://federation.agenticprimitives.foundation/directory"
+# A listing signed for the directory's first address is still a listing for this directory.
+ALSO_ORIGINS = "https://ap-federation.faithnet.io/directory"
+MIN_GENERATION = "5"
+# Names one sender may hold a day (src/names.ts holdsPerDay; the code's default is 5). Raised while towns and estates
+# are being built out (owner, 2026-12-21).
+HOLDS_PER_DAY = "50"
+
+# Every estate a town lists is built: its name is taken (src/names.ts). Hourly.
+[env.faithnet.triggers]
+crons = ["17 * * * *"]

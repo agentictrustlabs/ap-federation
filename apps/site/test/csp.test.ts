@@ -9,8 +9,10 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('the site page is served under a CSP (audit P10-federation-7)', () => {
   it('blocks every script but the page\'s own, by hash; no framing, no plugins, fetches to itself only', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ towns: [] }));
     const r = await worker.fetch(new Request('https://ap-federation.example/'), {} as never);
     expect(r.headers.get('content-type')).toMatch(/^text\/html/);
+    expect(r.headers.get('cache-control')?.split(/,\s*/)).toContain('no-transform');
     const csp = r.headers.get('content-security-policy') ?? '';
     expect(csp).toMatch(/default-src 'none'/);
     expect(csp).toMatch(/frame-ancestors 'none'/);
@@ -26,4 +28,16 @@ describe('the site page is served under a CSP (audit P10-federation-7)', () => {
     const r = await worker.fetch(new Request('https://ap-federation.example/api/scene.svg'), {} as never);
     expect(r.headers.get('content-security-policy') ?? '').toMatch(/default-src 'none'/);
   });
+});
+
+it('makes the dependency licenses available as plain text', async () => {
+  const response = await worker.fetch(new Request('https://ap-federation.example/dependency-licenses.txt'), {} as never);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('Content-Type')).toMatch(/^text\/plain/);
+  const licenses = await response.text();
+  expect(licenses).toContain('Dependency lock SHA-256');
+  expect(licenses).toContain('Copyright Eemeli Aro');
+  expect(licenses).toContain('Copyright (c) 2026 Ethereum Foundation');
+  expect(licenses).toContain('@cloudflare/containers 0.3.7');
+  expect(licenses).toContain('Copyright (c) 2020 Cloudflare, Inc.');
 });

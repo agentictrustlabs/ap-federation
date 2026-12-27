@@ -12,12 +12,12 @@
     "test": "vitest run",
     "projector": "tsx bin/projector.mts",
     "deploy": "node ../../scripts/wrangler-deploy.mjs",
-    "deploy:faithnet": "wrangler deploy --env faithnet"
+    "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet"
   },
   "dependencies": {
-    "@agenticprimitives/delegation": "1.0.0-alpha.50",
-    "@agenticprimitives/estate-projection": "0.0.0-alpha.25",
-    "@agenticprimitives/types": "1.0.0-alpha.50",
+    "@agenticprimitives/delegation": "1.0.0-alpha.54",
+    "@agenticprimitives/estate-projection": "0.0.0-alpha.29",
+    "@agenticprimitives/types": "1.0.0-alpha.54",
     "@ap-federation/key-service-account": "workspace:*",
     "viem": "2.52.2",
     "yaml": "2.8.1"

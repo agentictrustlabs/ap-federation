@@ -11,10 +11,10 @@ export interface FederationTown {
   status: TownStatus;
   repo?: string;
   manifest?: string;
-  /** The town agent (ap-town apps/town-agent): /api/health · /api/town · /api/estates · /api/services. Custom domain only (CF-1042). */
+  /** The town agent (ap-town apps/town-agent): /api/health · /api/town · /api/estates · /api/services. Demo towns may use workers.dev (spec 440 §B2). */
   agent?: string;
   portal?: string;
-  /** The town's naming read API (spec 430 §4). Custom domain only. Absent when `namesRootedAt` is set. */
+  /** The town's naming read API (spec 430 §4). Absent when `namesRootedAt` is set. */
   naming?: string;
   /** THIS TOWN SELLS NO NAMES. Spec 440 §C puts the universal namespace on ONE root chain, so a second town
    *  legitimately has no naming API of its own — its names are resolved by the town named here. Saying so is
@@ -101,6 +101,12 @@ export interface FederationNaming {
   roots: string[];
   resolver: string;
   note?: string;
+  /** The root chain's public gateway: anyone reads it, and sends transactions to the naming contracts with no token. */
+  gateway?: string;
+  /** The root's attribute resolver: a name's records (atl:a2aEndpoint, atl:cardUri, …), written by its owner only. */
+  attributeResolver?: string;
+  /** Open roots: anyone claims `<label>.<root>` at its registrar (commit-reveal) and owns it. */
+  registrars?: Record<string, { node: string; subregistry: string }>;
 }
 
 export interface DoorCredentialPolicy { predicates: Array<{ claim: string; op: string; value: unknown }>; claimSchema: string[]; vcSize: string; acceptedVersions?: string[]; nullifier?: { require: boolean; grade: string; windowSeconds?: number }; status?: string; maxAgeSeconds?: number; /** the trust set: ids from credentials.issuers; required when a door asks a credential */ issuers?: string[]; /** the credential type(s) the door asks for (Ring 0 spec 445 / DATA-7); a door that states none refuses every credential presentation */ credentialTypes?: string[] }
@@ -142,6 +148,10 @@ export interface Federation {
   kms: FederationKms;
   naming: FederationNaming;
   credentials?: FederationCredentials;
+  /** The town directory (apps/directory): towns that listed themselves with their own key, read live. */
+  directory?: { url: string };
+  /** The standard skills catalog (apps/catalog): its origin and the key its index must be signed by. */
+  catalog?: { url: string; signer: string; standard?: string };
 }
 
 export function parseFederation(text: string): Federation {
@@ -156,19 +166,24 @@ export function parseFederation(text: string): Federation {
     kms: raw.kms as FederationKms,
     naming: raw.naming as FederationNaming,
     ...(raw.credentials ? { credentials: raw.credentials as FederationCredentials } : {}),
+    ...(raw.directory ? { directory: raw.directory as Federation['directory'] } : {}),
+    ...(raw.catalog ? { catalog: raw.catalog as Federation['catalog'] } : {}),
     ...((raw as { protocols?: FederationProtocolsEstate[] }).protocols ? { protocols: (raw as { protocols?: FederationProtocolsEstate[] }).protocols } : {}),
   };
 }
 
 const HEX40 = /^0x[0-9a-fA-F]{40}$/;
 const isUrl = (s: unknown): s is string => typeof s === 'string' && /^https:\/\/[^/\s]+/.test(s);
-/** A Worker cannot fetch a same-account workers.dev host (CF-1042), so a town surface the site reads must be a custom domain. */
-const isWorkersDev = (s: string) => /\.workers\.dev(\/|$)/.test(s);
+/** The site routes demo probes through the public network. Live towns and doors use custom domains. */
+const isWorkersDev = (s: string) => URL.canParse(s) && new URL(s).hostname.replace(/\.$/, '').endsWith('.workers.dev');
 
 /** Every reason the register is not fit to publish, in words. Empty = fit. */
 export function validateFederation(f: Federation): string[] {
   const errs: string[] = [];
   if (!f.registry || typeof f.registry.chainId !== 'number' || !HEX40.test(f.registry.address ?? '')) errs.push('registry: chainId (number) and address (0x…40) are required');
+
+  if (f.directory && !isUrl(f.directory.url)) errs.push('directory.url: an https URL');
+  if (f.catalog && (!isUrl(f.catalog.url) || !HEX40.test(f.catalog.signer ?? ''))) errs.push('catalog: url (https) and signer (0x…40) are required');
 
   const townIds = new Set<string>();
   // EVERY id up front, because `namesRootedAt` points ACROSS the list and a check that only knows the towns
@@ -198,8 +213,11 @@ export function validateFederation(f: Federation): string[] {
       } else if (!isUrl(t.naming)) {
         errs.push(`${at}: a ${t.status} town needs its naming read API URL (https), or namesRootedAt naming the town whose root serves it`);
       }
+      const descriptorDemo = t.status === 'demo' && !!t.agent && t.manifest === `${t.agent}/.well-known/ap-town.json`;
       for (const [k, v] of [['agent', t.agent], ['naming', t.naming], ['registry', t.registry]] as const) {
-        if (typeof v === 'string' && isWorkersDev(v)) errs.push(`${at}.${k}: a workers.dev host cannot be fetched from the site's Worker (CF-1042) — declare a custom domain`);
+        if (typeof v === 'string' && isWorkersDev(v) && !descriptorDemo) {
+          errs.push(`${at}.${k}: workers.dev requires a demo with a town descriptor. Otherwise declare a custom domain.`);
+        }
       }
     }
     if (t.status === 'live') liveChains.add(t.chainId);
