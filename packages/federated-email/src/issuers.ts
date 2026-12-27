@@ -398,8 +398,17 @@ export function createFederatedIssuers<Proof>(cfg:IssuerConfig<Proof> | EmailIss
         requireFact(hash(operationId));
         const session = await authorize(proof,naming,'registered',operationId);
         const { observation, verification } = await ownership(session.request as NameRequest);
-        const {r} = await record(session,observation,now(),operationId,verification);
-        return {state:'recorded',offerRef:r.offerRef} as const;
+        const {r,sealed} = await record(session,observation,now(),operationId,verification);
+        const recorded = {state:'recorded',offerRef:r.offerRef} as const;
+        // As a confirmed mailbox is (spec 463 §3.3): the credential goes to the holder whose proof this request redeemed,
+        // behind the same gate as a later offer read. The ledger says valid, and the registration, the grant and the
+        // holder are read again. When the gate does not pass the reference stands and nothing is delivered.
+        try {
+          requireFact(sealed);
+          const [status] = await Promise.all([session.vault.status(sealed.digest),live(session,r)]);
+          requireFact(status === 'valid');
+          return {...recorded, delivered:{credential:sealed.credential}};
+        } catch { trace('not_delivered'); return recorded; }
       } catch (e) { return e instanceof Refusal ? {state:'refused'} as const : {state:'pending'} as const; }
     },
     /** Spec 465 §4. The proof is the estate's attestation. No caller names the operation. */
