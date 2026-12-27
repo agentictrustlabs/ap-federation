@@ -32,6 +32,8 @@ export const HEAD_AHEAD_MS=1_000;
 /** How long after the last question the head is still kept current. */
 export const HEAD_ASKED_MS=15_000;
 
+/** How long a question that names a height may wait for a proof that reaches it. */
+export const HEAD_REACH_MS=4_000;
 /** Ring 0 spec 466 L26. One proof at a time, shared by all who ask while it
  * runs. While callers ask, the next proof runs before the kept one ends, so a
  * decision that needs a current head does not wait for one. With nobody
@@ -43,10 +45,22 @@ export class HeadAhead {
   #asked=-Infinity;
   #timer?:ReturnType<typeof setTimeout>;
   constructor(private readonly prove:()=>Promise<Checkpoint|null>,private readonly fresh:(head:Checkpoint)=>void) {}
-  /** For a decision. Keeps the head current for the next one. */
-  async wanted():Promise<Checkpoint|null> {
+  /** For a decision. Keeps the head current for the next one.
+   * `atLeast` is the height the caller is about to check a fact at (L48). A kept
+   * head can be a few seconds old, and a fact from one second ago is above it:
+   * the check would refuse something true and the person would start over. So a
+   * head below that height is not given while a newer one can be proved within
+   * `HEAD_REACH_MS`. It is a question about time only. What is given is still a
+   * head this object proved, and the caller judges it exactly as before. */
+  async wanted(atLeast=0):Promise<Checkpoint|null> {
     this.#asked=Date.now();
-    const head=await this.current();
+    let head=await this.current();
+    if(Number.isSafeInteger(atLeast)&&atLeast>0)
+      for(const until=Date.now()+HEAD_REACH_MS;head&&head.height<atLeast&&Date.now()<until;){
+        const before:number=head.height;
+        head=await this.#proof();
+        if(head&&head.height<atLeast&&head.height===before)await new Promise(r=>setTimeout(r,100));
+      }
     this.#ahead();
     return head;
   }

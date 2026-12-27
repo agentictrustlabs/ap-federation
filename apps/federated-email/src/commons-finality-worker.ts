@@ -52,7 +52,7 @@ export class CommonsCheckpoint extends DurableObject<Environment> {
   // Ring 0 spec 466 L16 and L26: one proof answers all who ask while it runs,
   // and while decisions are being made the next one is ready before it is needed.
   readonly #heads=new HeadAhead(()=>this.#advance(),head=>requireFresh(head,Math.floor(Date.now()/1000)));
-  async verifiedHead():Promise<Checkpoint|null> {return this.#heads.wanted();}
+  async verifiedHead(atLeast?:number):Promise<Checkpoint|null> {return this.#heads.wanted(atLeast);}
   /** For the timer and the public route: one answer, and nothing kept going for later. */
   async currentHead():Promise<Checkpoint|null> {return this.#heads.current();}
   // Only #heads calls this, one at a time. It does not hold other callers: a
@@ -96,9 +96,10 @@ export default class CommonsReader extends WorkerEntrypoint<Environment> impleme
     const ns=this.env.CONTINUITY;
     return nearChain(ns,profile.deploymentEpoch).sameLiveHead(point);
   }
-  async verifiedHead():Promise<Checkpoint|null> {
+  /** `atLeast`: the height the caller is about to check a fact at (near-chain.ts `wanted`). */
+  async verifiedHead(atLeast?:number):Promise<Checkpoint|null> {
     const ns=this.env.CONTINUITY;
-    return nearChain(ns,profile.deploymentEpoch).verifiedHead();
+    return nearChain(ns,profile.deploymentEpoch).verifiedHead(atLeast);
   }
   override async scheduled(){
     const object=nearChain(this.env.CONTINUITY,profile.deploymentEpoch);

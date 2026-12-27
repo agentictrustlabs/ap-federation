@@ -40,7 +40,7 @@ export interface NameServices {
   };
   /** Reads both chains at blocks their consensus proved final (name-registration.ts). */
   REGISTRATIONS:Pick<IssuerCore,'verifyNameRegistration'> & {
-    locateName(name:string,subject:{chainId:number;account:Hex}):Promise<Registration|null>;
+    locateName(name:string,subject:{chainId:number;account:Hex},standBy?:boolean):Promise<Registration|null>;
   };
   TRUST:Pick<IssuerCore,'resolveProtectedRole'|'checkIssuanceProfile'>;
   ISSUER_VAULT:IssuerVault & {createCredentialStatusHistory(origin:SlotOrigin):Promise<object>};
@@ -289,9 +289,9 @@ export function nameWorker(env:NameServices, now:()=>number=Date.now, release?:N
       try {
         const input=await body(request,512);
         const subject=/^eip155:([1-9]\d{0,15}):(0x[0-9a-f]{40})$/.exec(typeof input.subject==='string'?input.subject:'');
-        ensure(Object.keys(input).sort().join(' ')==='name subject' && subject && typeof input.name==='string' &&
+        ensure(Object.keys(input).sort().join(' ')===(input.standBy===true?'name standBy subject':'name subject') && subject && typeof input.name==='string' &&
           /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(input.name));
-        const found=await env.REGISTRATIONS.locateName(input.name,{chainId:Number(subject[1]),account:subject[2] as Hex});
+        const found=await env.REGISTRATIONS.locateName(input.name,{chainId:Number(subject[1]),account:subject[2] as Hex},...(input.standBy===true?[true] as const:[] as const));
         const headers={'cache-control':'no-store','x-content-type-options':'nosniff'};
         if(!found?.origin) return Response.json({state:'unknown'},{status:404,headers});
         const {origin:act,...commons}=found;

@@ -28,7 +28,7 @@ it('checks the pinned roster, actual round and two distinct Commons signatures',
   expect(()=>requireFresh(checkpoint,checkpoint.timestamp+300)).toThrow();
 });
 
-it('advances only from durable, canonical progress and withholds a moving or stale head',async()=>{
+it('advances only from durable, canonical progress and gives the block it checked when another lands meanwhile, and withholds a stale head',async()=>{
   let saved:Checkpoint|undefined;
   const store={async load(){return saved;},async save(p:Checkpoint){saved=p;}};
   const read:HeaderReader={chainId:async()=>numberToHex(profile.chainId),height:async()=>next.number,
@@ -39,7 +39,7 @@ it('advances only from durable, canonical progress and withholds a moving or sta
     await expect(run(patch)).rejects.toThrow();
   expect(saved).toBeUndefined();
   let count=0;
-  expect(await run({height:async()=>count++===0?next.number:numberToHex(4544)})).toBeNull();
+  expect(await run({height:async()=>count++===0?next.number:numberToHex(4544)})).toEqual(saved);
   expect(saved?.hash).toBe(next.hash);
   expect(await run()).toEqual(saved);
   await expect(run({height:async()=>first.number})).rejects.toThrow('rollback');

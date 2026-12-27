@@ -75,3 +75,24 @@ it('a refused proof ends the earlier head too',async()=>{
   await vi.advanceTimersByTimeAsync(HEAD_AHEAD_MS);
   expect(await heads.current()).toBeNull();
 });
+// Ring 0 spec 466 L48.
+it('a question that names a height is not given a kept head from before it, and is not kept waiting for ever',async()=>{
+  vi.useFakeTimers();
+  let height=5;
+  const prove=slow(()=>({...point,height}) as never),heads=new HeadAhead(prove,fresh);
+  const first=heads.wanted();
+  await vi.advanceTimersByTimeAsync(500);
+  expect((await first)?.height).toBe(5);
+  // The fact is in block 6, sealed a moment ago. The kept head is block 5.
+  height=6;
+  expect((await heads.wanted())?.height).toBe(5);
+  const reaching=heads.wanted(6);
+  await vi.advanceTimersByTimeAsync(500);
+  expect((await reaching)?.height).toBe(6);
+  // A height the chain never reaches: the newest proved head, after a bounded time. The caller refuses it itself.
+  let done=false;
+  const never=heads.wanted(1_000_000).then(h=>{done=true;return h;});
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(done).toBe(true);
+  expect((await never)?.height).toBe(6);
+});

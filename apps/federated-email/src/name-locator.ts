@@ -46,6 +46,22 @@ async function receipts(reader:Reader,height:bigint) {
 }
 const decoded=<T,>(read:()=>T)=>{try{return read();}catch{return null;}};
 
+export const STAND_BY_MS=8_000;
+const LOOK_AGAIN_MS=150;
+/** A name paid for a moment ago arrives with Commons' next block. Wait beside
+ * the chain until the registry names this owner, or the time is up (Ring 0
+ * spec 466 L44). It decides nothing: the search that follows asks everything. */
+export async function arrived(input:{name:string;account:Hex;registry:Hex;commons:Pick<Reader,'readContract'>},
+  forMs=STAND_BY_MS,now:()=>number=Date.now) {
+  const until=now()+forMs,node=namehash(input.name);
+  for(;;){
+    const owner=await input.commons.readContract({address:input.registry,abi:registryAbi,functionName:'owner',args:[node]}).catch(()=>null);
+    if(typeof owner==='string'&&same(owner,input.account))return true;
+    if(now()>=until)return false;
+    await new Promise(r=>setTimeout(r,LOOK_AGAIN_MS));
+  }
+}
+
 export async function locateRegistration(input:{
   name:string; subject:{chainId:number;account:Hex}; pins:OriginActPins;
   commons:Reader; origin(chainId:number):Reader|null;
