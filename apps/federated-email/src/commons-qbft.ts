@@ -167,7 +167,9 @@ export async function advance(read:HeaderReader,store:Progress,clock:()=>number)
   const after=Number(uint(await read.height()))
   check(after>=target && after<profile.firstExcludedHeight,'rollback_or_epoch_change')
   if(end>prior.height)await store.save(point)
-  if(target!==after || end!==target)return null
+  // A block that landed WHILE this pass ran does not undo it (Ring 0 spec 466 L47): this point was sealed, checked
+  // and confirmed a moment ago. Only a pass that is still behind the height it set out for has no head.
+  if(end!==target)return null
   requireFresh(point,clock())
   return point
 }
