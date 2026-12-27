@@ -46,7 +46,7 @@ export class OriginCheckpoint extends DurableObject<Environment> {
       head=>chain.qbft.requireFresh(head,Math.floor(Date.now()/1000))));
     return heads;
   }
-  async verifiedHead(chainId:number):Promise<Checkpoint|null> {return await this.#of(chainId)?.wanted()??null;}
+  async verifiedHead(chainId:number,atLeast?:number):Promise<Checkpoint|null> {return await this.#of(chainId)?.wanted(atLeast)??null;}
   /** For the timer: one answer, and nothing kept going for later. */
   async currentHead(chainId:number):Promise<Checkpoint|null> {return await this.#of(chainId)?.current()??null;}
   // Only the head keeper calls this, one at a time for a chain.
@@ -91,17 +91,19 @@ async function verifyRegistration(env:Environment,evidence:Registration,subject:
     return point;
   };
   const height=(id:number)=>()=>proved.get(id)??null;
+  // The heights this evidence names. A head proved before them cannot answer for it (L48).
+  const needs=(n:unknown)=>typeof n==='bigint'&&n>0n&&n<=BigInt(Number.MAX_SAFE_INTEGER)?Number(n):0;
   const ours=chainClient(commons.rpc,env.COMMONS_RPC_TOKEN);
   const verify=nameRegistrationVerifier({
     commons:finalReads(ours,commons.chainId,commons.deploymentEpoch,facts,height(commons.chainId),questions(commons.chainId,ours)) as never,
-    commonsFinal:()=>prove(commons.chainId,env.COMMONS_FINALITY.verifiedHead()),
+    commonsFinal:()=>prove(commons.chainId,env.COMMONS_FINALITY.verifiedHead(needs(evidence?.blockNumber))),
     origin(chain) {
       const id=chain.qbft.profile.chainId, read=reads(env,id);
       if(!read)return null;
       const scope=chain.qbft.profile.deploymentEpoch,theirs=chainClient(read.rpc,read.token);
       return {client:finalReads(theirs,id,scope,facts,height(id),questions(id,theirs)) as never,
         headers:finalHeaders(chainHeaders(read.rpc,read.token),scope,facts,height(id)),
-        final:()=>prove(id,nearChain(env.ORIGINS,scope).verifiedHead(id))};
+        final:()=>prove(id,nearChain(env.ORIGINS,scope).verifiedHead(id,needs(evidence?.origin?.originBlockNumber)))};
     },
     digest:credentialDigestOf,
     maxFinalityLagSeconds:commons.maxAgeMs/1000,

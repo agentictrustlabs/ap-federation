@@ -4,7 +4,7 @@ import {fromRlp,toRlp,toHex,keccak256,recoverAddress,numberToHex,zeroHash,type H
 export type RawHeader = Record<string,unknown>
 export type Checkpoint={height:number;hash:Hex;stateRoot:Hex;timestamp:number;epoch:string}
 export interface CommonsFinality {
-  verifiedHead():Promise<Checkpoint|null>
+  verifiedHead(atLeast?:number):Promise<Checkpoint|null>
   sameLiveHead?(point:Checkpoint):Promise<boolean>
 }
 
