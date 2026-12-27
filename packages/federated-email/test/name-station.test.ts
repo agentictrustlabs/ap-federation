@@ -63,6 +63,25 @@ describe('naming-only station',()=>{
     expect(f.state.receiptCount).toBe(0);
   });
 
+  it('returns the credential with the registration, the same one a later offer read returns',async()=>{
+    const f=await station();
+    const result=await f.service.registered('registered',f.ids.operationId);
+    if (result.state!=='recorded'||!('delivered' in result)) throw Error('not delivered');
+    expect(Object.keys(result.delivered)).toEqual(['credential']);
+    expect((await f.service.offer('offer',result.offerRef)).credential).toBe(result.delivered.credential);
+    expect(f.state.signed).toBe(1);
+  });
+
+  it('returns only the reference when the ledger does not say valid',async()=>{
+    for (const status of ['suspended','revoked','unknown'] as const) {
+      const f=await station();
+      f.names.state.status=status;
+      const result=await f.service.registered('registered',f.ids.operationId);
+      expect(result.state).toBe('recorded');
+      expect(result).not.toHaveProperty('delivered');
+    }
+  });
+
   it('refuses ids that do not commit to the registration and origin coordinates',async()=>{
     const f=await station();
     f.registration.origin!.paidLogIndex++;
