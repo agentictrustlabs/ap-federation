@@ -401,6 +401,8 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
 
   return {
     vault,change,
+    /** Holds a current token for new data keys, for a write that is about to be asked for. It opens nothing. */
+    async ready() {await wrapper.ready?.();},
     async current(d:string) {
       let step='lookup';
       try {

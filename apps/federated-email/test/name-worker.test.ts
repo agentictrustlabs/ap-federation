@@ -312,6 +312,28 @@ it('has both data keys of a write asked for before the holder is answered for, a
   expect(ready).toEqual([2,2,2,0]);
 });
 
+// Ring 0 spec 466 L52.
+it('gets the vault its key service token while a name just paid for is looked for, and never depends on it',async()=>{
+  const f=await setup(),open=await f.privateVault();
+  f.keys().state.tokenUntil=f.state.now+30_000;
+  let asked=0;
+  f.env.ISSUER_VAULT={...open().vault,ready:async()=>{asked++;await open().ready();}};
+  const subject=f.scope.subject,name=f.registration.name;
+  expect((await f.post('locate-name',{name,subject})).status).toBe(200);
+  expect(asked).toBe(0); // only a name that is about to be issued
+  expect((await f.post('locate-name',{name,subject,standBy:true})).status).toBe(200);
+  await new Promise(r=>setTimeout(r,5));
+  expect([asked,f.keys().mints(),f.keys().calls()]).toEqual([1,1,0]); // a token, and no key
+  await f.post('enrol-name',{proof:await f.proof('enrol'),registration:f.wire(f.registration)});
+  const registered=async()=>(await f.post('registered',{proof:await f.proof('registered'),operationId:f.ids.operationId})).body.state;
+  expect(await registered()).toBe('recorded');
+  expect(f.keys().mints()).toBe(2); // the same one for every new key, and one to open records
+  for(const ready of [async()=>{throw Error('offline');},()=>new Promise<void>(()=>{}),undefined]) {
+    f.env.ISSUER_VAULT={...open().vault,...(ready?{ready}:{})};
+    expect((await f.post('locate-name',{name,subject,standBy:true})).status).toBe(200);
+  }
+});
+
 it('yields a credential a stranger verifies: issuer key, both signed status lists and the current owner',async()=>{
   const f=await setup();
   await f.privateVault();

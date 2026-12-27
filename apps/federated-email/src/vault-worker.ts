@@ -45,6 +45,7 @@ export class IssuerRecords extends DurableObject<Environment> {
   }
   async read(...args:Parameters<Vault['read']>){return this.#vault().vault.read(...args);}
   async status(...args:Parameters<Vault['status']>){return this.#vault().vault.status(...args);}
+  async ready(){return this.#vault().ready();}
   async reserve(...args:Parameters<Vault['reserve']>){return this.#vault().vault.reserve(...args);}
   async enroll(...args:Parameters<Vault['enroll']>){return this.#vault().vault.enroll(...args);}
   async initialize(...args:Parameters<Vault['createCredentialStatusHistory']>){
@@ -77,6 +78,8 @@ async function confined<T>(work:()=>Promise<T>) {
 export default class EmailVault extends WorkerEntrypoint<Environment> {
   async read(...args:Parameters<Vault['read']>){return confined(()=>records(this.env).read(...args));}
   async status(...args:Parameters<Vault['status']>){return confined(()=>records(this.env).status(...args));}
+  /** A hint with no input and no answer. A failure is met by the write itself. */
+  async ready(){await records(this.env).ready().catch(()=>undefined);}
   async reserve(...args:Parameters<Vault['reserve']>){return confined(()=>records(this.env).reserve(...args));}
   async enroll(...args:Parameters<Vault['enroll']>){return confined(()=>records(this.env).enroll(...args));}
   async createCredentialStatusHistory(...args:Parameters<Vault['createCredentialStatusHistory']>){
