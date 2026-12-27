@@ -324,6 +324,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
     ...store,
     async read(key){ensure(hash(key));return store.read(key);},
     async reserve(key,r){
+      wrapper.ready?.(); // while the holder and the registration are checked
       const release=await confirmed(key,r);
       try{return await scopedStore(release.freshUntil).reserve(key,r);}
       catch(e){trace('reserve_refused');throw e;}

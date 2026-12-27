@@ -41,7 +41,8 @@ export const openedBatches=4;
 export const openedBatchMs=120_000;
 export const opened=():Opened=>({batches:new Map()});
 
-export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:ReturnType<typeof createCodec>,core:StatusCore,
+type Codec=Pick<ReturnType<typeof createCodec>,'seal'|'open'>&Partial<ReturnType<typeof createCodec>>;
+export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Codec,core:StatusCore,
                              kept?:Opened,now:()=>number=Date.now) {
   const {sql}=db;
   const keepBatch=(n:number,sealed:string,records:Record<string,object>)=>{
@@ -97,6 +98,9 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Ret
   }
 
   async function transaction<T>(work:(tx:IssuerTransaction)=>Promise<T>,guard?:()=>void) {
+    try{return await attempt(work,guard);}finally{codec.release?.();}
+  }
+  async function attempt<T>(work:(tx:IssuerTransaction)=>Promise<T>,guard?:()=>void) {
     const {version,meta,keys,slots,check}=await open();
     const byId=new Map(keys.map(x=>[x.tag,x.revision]));
     const histories=new Map(meta.histories.map(h=>[replay+h.credentialDigest,h]));
@@ -126,6 +130,8 @@ export function issuerLedger(db:TemporarySql,issuer:string,binding:Hex,codec:Ret
       },
       async create(key,value) {
         ensure(!staged.has(key)&&!byId.has(tag(key))&&!histories.has(key));
+        // There is something to write: ask custody for both data keys now.
+        codec.prepare?.(resource(version+1));codec.prepare?.(metaResource(version+1));
         staged.set(key,value);
         if(key.startsWith(pending)){
           const reservation=value as Reservation;
