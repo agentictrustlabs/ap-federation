@@ -21,9 +21,18 @@ routes = []
 name = "ORIGINS"
 class_name = "OriginCheckpoint"
 
+# The reads run beside the chains (Ring 0 spec 466 L24). Nothing is stored in them.
+[[env.split.durable_objects.bindings]]
+name = "READERS"
+class_name = "RegistrationReader"
+
 [[env.split.migrations]]
 tag = "v1"
 new_sqlite_classes = ["OriginCheckpoint"]
+
+[[env.split.migrations]]
+tag = "v2"
+new_sqlite_classes = ["RegistrationReader"]
 
 [[env.split.services]]
 binding = "COMMONS_FINALITY"
