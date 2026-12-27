@@ -93,27 +93,46 @@ function memberPins(env:NameServices,naming:IssuerProfile):MemberPins|undefined 
 
 function custodyFor(env:NameServices,pins:NamePins,now:()=>number):Custody {
   const {profile,akcs} = pins;
-  const access:KeyRequest = {...akcs,issuer:profile.account,purpose:'ES256_ISSUE_SHA256'};
+  const {account:issuer}=profile;
+  const access:KeyRequest = {...akcs,issuer,purpose:'ES256_ISSUE_SHA256'};
+  // Ring 0 spec 466 L34. The key service's access token and the key's public
+  // half do not depend on what is signed, so they are asked for while the
+  // evidence is judged. Neither can sign: the key signs only under evidence.
+  // One token serves the two calls of one signature, and is judged at each.
+  async function open() {
+    let held:Awaited<ReturnType<NameServices['DELEGATION']['workload']>>|undefined;
+    const good=(grant:NonNullable<typeof held>)=>{
+      const at=now();
+      return grant.issuer===issuer && grant.purpose===access.purpose &&
+        grant.baseUrl===akcs.baseUrl && grant.tenantId===akcs.tenantId && grant.keyId===akcs.keyId &&
+        typeof grant.token==='string' && grant.token.length>0 && Number.isSafeInteger(grant.expiresAt) &&
+        grant.expiresAt>at && grant.expiresAt<=at+60_000;
+    };
+    const signer = await createAkcsEs256Signer({
+      baseUrl:akcs.baseUrl,tenantId:akcs.tenantId,
+      tokenProvider:async()=>{
+        if(!held||!good(held)||held.expiresAt<=now()+5_000)held=await env.DELEGATION.workload({...access});
+        ensure(good(held));
+        return held.token;
+      },
+      fetch:(url,init)=>env.AKCS.fetch(new Request(url,init)),
+    },{keyId:akcs.keyId,signingPurpose:access.purpose});
+    const point=signer.publicJwk();
+    ensure(point.x===profile.publicKeyJwk.x && point.y===profile.publicKeyJwk.y);
+    return signer;
+  }
+  let opening:ReturnType<typeof open>|undefined;
   return {
-    issuanceEvidence:(r,claims)=>env.DELEGATION.issuanceEvidence(r,claims),
-    async signCredential(issuer,keyId,message,release) {
-      ensure(issuer===profile.account && keyId===profile.keyId);
-      const signer = await createAkcsEs256Signer({
-        baseUrl:akcs.baseUrl,tenantId:akcs.tenantId,
-        tokenProvider:async()=>{
-          const grant=await env.DELEGATION.workload({...access});
-          const at=now();
-          ensure(grant.issuer===issuer && grant.purpose===access.purpose &&
-            grant.baseUrl===akcs.baseUrl && grant.tenantId===akcs.tenantId && grant.keyId===akcs.keyId &&
-            typeof grant.token==='string' && grant.token.length>0 && Number.isSafeInteger(grant.expiresAt) &&
-            grant.expiresAt>at && grant.expiresAt<=at+60_000);
-          return grant.token;
-        },
-        fetch:(url,init)=>env.AKCS.fetch(new Request(url,init)),
-      },{keyId:akcs.keyId,signingPurpose:access.purpose});
-      const point=signer.publicJwk();
-      ensure(point.x===profile.publicKeyJwk.x && point.y===profile.publicKeyJwk.y);
-      return signer.sign(message,release);
+    issuanceEvidence(r,claims) {
+      opening=open();
+      opening.catch(()=>undefined); // judged when it signs
+      return env.DELEGATION.issuanceEvidence(r,claims);
+    },
+    async signCredential(account,keyId,message,release) {
+      ensure(account===issuer && keyId===profile.keyId);
+      const ready=opening??open();
+      opening=undefined;
+      return (await ready).sign(message,release);
     },
   };
 }
