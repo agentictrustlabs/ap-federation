@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import CommonsReader,{CommonsCheckpoint,HEAD_KEPT_MS} from '../src/commons-finality-worker.js';
+import CommonsReader,{CommonsCheckpoint} from '../src/commons-finality-worker.js';
 import {checkpoint,profile} from '../src/commons-qbft.js';
 
 vi.mock('cloudflare:workers',()=>({
@@ -92,7 +92,7 @@ it('adds no method to the service binding surface',()=>{
 it('starts one verification for many public calls in 15 seconds, and one more after',async()=>{
   vi.useFakeTimers({now:checkpoint.timestamp*1000});
   const {holder}=object();
-  const run=vi.spyOn(holder,'verifiedHead').mockResolvedValue(checkpoint);
+  const run=vi.spyOn(holder,'currentHead').mockResolvedValue(checkpoint);
   const worker=reader(holder);
   const many=()=>Promise.all(Array.from({length:50},async()=>(await get(worker,'/v1/head')).status));
   expect(new Set(await many())).toEqual(new Set([200]));
@@ -107,7 +107,7 @@ it('starts one verification for many public calls in 15 seconds, and one more af
 it('keeps a failed run for the window too',async()=>{
   vi.useFakeTimers({now:checkpoint.timestamp*1000});
   const {holder}=object();
-  const run=vi.spyOn(holder,'verifiedHead').mockResolvedValue(null);
+  const run=vi.spyOn(holder,'currentHead').mockResolvedValue(null);
   const worker=reader(holder);
   for(let i=0;i<5;i++)expect((await get(worker,'/v1/head')).status).toBe(503);
   expect(run).toHaveBeenCalledTimes(1);
@@ -117,7 +117,7 @@ it('never serves a kept head past its age limit',async()=>{
   // Verified 5 seconds before the block reaches maxAgeMs.
   vi.useFakeTimers({now:checkpoint.timestamp*1000+profile.maxAgeMs-5000});
   const {holder}=object();
-  const run=vi.spyOn(holder,'verifiedHead').mockResolvedValue(checkpoint);
+  const run=vi.spyOn(holder,'currentHead').mockResolvedValue(checkpoint);
   const worker=reader(holder);
   expect((await get(worker,'/v1/head')).status).toBe(200);
   vi.advanceTimersByTime(5000);
@@ -136,32 +136,12 @@ it('leaves the service call to verify every time',async()=>{
   expect(recentHead).not.toHaveBeenCalled();
 });
 
-it('shares one verification among everyone asking and for one block period from its start (Ring 0 spec 466 L16)',async()=>{
+it('keeps nothing going for the timer or a public caller',async()=>{
   vi.useFakeTimers({now:checkpoint.timestamp*1000+1000});
   const {holder}=object();
-  let runs=0,answer:typeof checkpoint|null=checkpoint;
-  (holder as unknown as {ctx:{blockConcurrencyWhile:unknown}}).ctx.blockConcurrencyWhile=async(work:()=>Promise<unknown>)=>{
-    runs++;await work();await new Promise(r=>setTimeout(r,500));return answer;};
-  const ask=async(n:number)=>{const all=Promise.all(Array.from({length:n},()=>holder.verifiedHead()));await vi.advanceTimersByTimeAsync(500);return all;};
-  expect(await ask(6)).toEqual(Array(6).fill(checkpoint));
-  expect(runs).toBe(1);
-  await vi.advanceTimersByTimeAsync(HEAD_KEPT_MS-501);          // 1999 ms from the start
-  expect(await holder.verifiedHead()).toEqual(checkpoint);
-  expect(runs).toBe(1);
-  await vi.advanceTimersByTimeAsync(1);
-  answer=null;
-  expect(await ask(1)).toEqual([null]);                        // asked again, and a refusal is not kept
-  answer=checkpoint;
-  expect(await ask(1)).toEqual([checkpoint]);
-  expect(runs).toBe(3);
-});
-
-it('never gives a kept head past its age limit to a service caller',async()=>{
-  vi.useFakeTimers({now:checkpoint.timestamp*1000+profile.maxAgeMs-1000});
-  const {holder}=object();
-  const answers=[checkpoint,null];
-  (holder as unknown as {ctx:{blockConcurrencyWhile:unknown}}).ctx.blockConcurrencyWhile=async(work:()=>Promise<unknown>)=>{await work();return answers.shift()??null;};
-  expect(await holder.verifiedHead()).toEqual(checkpoint);
-  vi.advanceTimersByTime(1000);                                // still within two seconds, no longer fresh
-  expect(await holder.verifiedHead()).toBeNull();
+  await holder.currentHead();
+  await get(reader(holder),'/v1/head');
+  expect(vi.getTimerCount()).toBe(0);
+  await holder.verifiedHead();
+  expect(vi.getTimerCount()).toBe(1);
 });

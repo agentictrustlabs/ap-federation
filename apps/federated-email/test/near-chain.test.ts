@@ -1,5 +1,5 @@
-import {expect,it,vi} from 'vitest';
-import {nearChain,takenOver} from '../src/near-chain.js';
+import {afterEach,expect,it,vi} from 'vitest';
+import {HEAD_AHEAD_MS,HEAD_ASKED_MS,HEAD_KEPT_MS,HeadAhead,nearChain,takenOver} from '../src/near-chain.js';
 
 const id=(name:string)=>({name,equals:(o:{name:string})=>o.name===name,toString:()=>name}) as unknown as DurableObjectId;
 const point={height:9,hash:'0x01',stateRoot:'0x02',timestamp:1,epoch:'ep'} as const;
@@ -16,4 +16,57 @@ it('takes the proved height from the bare epoch, and never asks itself',async()=
   expect(await takenOver({idFromName:id,get},id('ep@wnam'),'ep')).toEqual(point);
   expect(await takenOver({idFromName:id,get},id('ep'),'ep')).toBeUndefined();
   expect(stored).toHaveBeenCalledTimes(1);
+});
+
+// Ring 0 spec 466 L16 and L26.
+afterEach(()=>{vi.useRealTimers();});
+const fresh=()=>undefined;
+const slow=(answer:()=>typeof point|null)=>vi.fn(async()=>{await new Promise(r=>setTimeout(r,500));return answer();});
+
+it('one proof answers everyone who asks while it runs, and the next one runs before it is needed',async()=>{
+  vi.useFakeTimers();
+  let height=1;
+  const prove=slow(()=>({...point,height:height++}) as never),heads=new HeadAhead(prove,fresh);
+  const all=Promise.all(Array.from({length:6},()=>heads.wanted()));
+  await vi.advanceTimersByTimeAsync(500);
+  expect((await all).map(h=>h?.height)).toEqual(Array(6).fill(1));
+  expect(prove).toHaveBeenCalledTimes(1);
+  // The next proof begins one second after the first began. A caller gets the kept head at once meanwhile.
+  await vi.advanceTimersByTimeAsync(HEAD_AHEAD_MS-500+100);
+  expect(prove).toHaveBeenCalledTimes(2);
+  expect((await heads.wanted())?.height).toBe(1);
+  await vi.advanceTimersByTimeAsync(400);
+  expect((await heads.wanted())?.height).toBe(2);
+});
+it('stops when nobody asks, and then a caller waits for a new proof',async()=>{
+  vi.useFakeTimers();
+  const prove=slow(()=>point as never),heads=new HeadAhead(prove,fresh);
+  void heads.wanted();
+  await vi.advanceTimersByTimeAsync(HEAD_ASKED_MS+HEAD_KEPT_MS);
+  const runs=prove.mock.calls.length;
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(prove).toHaveBeenCalledTimes(runs);
+  void heads.wanted();
+  expect(prove).toHaveBeenCalledTimes(runs+1);
+});
+it('never gives a head past its age limit, and keeps no refusal',async()=>{
+  vi.useFakeTimers();
+  let old=false,answer:typeof point|null=point;
+  const heads=new HeadAhead(async()=>answer as never,()=>{if(old)throw Error('expired');});
+  expect(await heads.current()).toEqual(point);
+  old=true;answer=null;
+  expect(await heads.current()).toBeNull();
+  old=false;
+  expect(await heads.current()).toBeNull();
+  answer=point;
+  expect(await heads.current()).toEqual(point);
+});
+it('a refused proof ends the earlier head too',async()=>{
+  vi.useFakeTimers();
+  const answers=[point,null];
+  const heads=new HeadAhead(async()=>answers.shift() as never??null,fresh);
+  expect(await heads.wanted()).toEqual(point);
+  await vi.advanceTimersByTimeAsync(HEAD_AHEAD_MS);
+  expect(await heads.current()).toBeNull();
 });
