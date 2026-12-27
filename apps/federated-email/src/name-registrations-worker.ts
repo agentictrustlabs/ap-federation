@@ -5,7 +5,7 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {credentialDigestOf} from '@agenticprimitives/verifiable-credentials';
 import type {Hex,Registration} from '@ap-federation/federated-email';
 import {chainClient,chainHeaders} from './chain-reader.js';
-import {CATCH_UP_MS,HeadAhead,NEAR,nearChain,takenOver} from './near-chain.js';
+import {CATCH_UP_MS,HeadAhead,NEAR,READ_OBJECTS,nearChain,takenOver,whereAmI} from './near-chain.js';
 import {FinalFacts,HeadQuestions,finalHeaders,finalReads} from './final-facts.js';
 import {profile as commons,type CommonsFinality} from './commons-qbft.js';
 import {nameRegistrationVerifier,verifyOwner} from './name-registration.js';
@@ -35,6 +35,7 @@ function reads(env:Environment,chainId:number) {
 // the next one is ready before it is needed (Ring 0 spec 466 L26 and L30).
 export class OriginCheckpoint extends DurableObject<Environment> {
   #heads=new Map<number,HeadAhead>();
+  async where() {return whereAmI();}
   /** The proved height, for the object that takes over from this one. */
   async stored() {return this.ctx.storage.get<Checkpoint>('head');}
   #of(chainId:number) {
@@ -124,6 +125,7 @@ type Subject={chainId:number;account:Hex};
 // settled facts.
 export class RegistrationReader extends DurableObject<Environment> {
   #asked:Asked=new Map();
+  async where() {return whereAmI();}
   async verify(evidence:Registration,subject:Subject,nowSeconds:number) {return verifyRegistration(this.env,evidence,subject,nowSeconds,this.#asked);}
   async locate(name:string,subject:Subject) {
     // A search is followed by an issuance, which first needs both chains'
@@ -139,8 +141,8 @@ export class RegistrationReader extends DurableObject<Environment> {
     return found;
   }
 }
-const READERS=8;
-export const readerName=(account:unknown)=>'read-'+parseInt(/^0x[0-9a-f]{39}([0-9a-f])$/i.exec(String(account))?.[1]??'0',16)%READERS+'@'+NEAR;
+export const readerName=(account:unknown)=>'read-'+
+  READ_OBJECTS[parseInt(/^0x[0-9a-f]{39}([0-9a-f])$/i.exec(String(account))?.[1]??'0',16)%READ_OBJECTS.length]+'@'+NEAR;
 function reader(env:Environment,account:unknown) {
   const ns=env.READERS;
   return ns.get(ns.idFromName(readerName(account)),{locationHint:NEAR});

@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {HEAD_AHEAD_MS,HEAD_ASKED_MS,HEAD_KEPT_MS,HeadAhead,nearChain,takenOver} from '../src/near-chain.js';
+import {HEAD_AHEAD_MS,HEAD_ASKED_MS,HEAD_KEPT_MS,HeadAhead,headName,nearChain,takenOver} from '../src/near-chain.js';
 
 const id=(name:string)=>({name,equals:(o:{name:string})=>o.name===name,toString:()=>name}) as unknown as DurableObjectId;
 const point={height:9,hash:'0x01',stateRoot:'0x02',timestamp:1,epoch:'ep'} as const;
@@ -7,15 +7,20 @@ const point={height:9,hash:'0x01',stateRoot:'0x02',timestamp:1,epoch:'ep'} as co
 it('names a new object with a location, never the bare epoch',()=>{
   const get=vi.fn((_:DurableObjectId,_o?:object)=>'object');
   expect(nearChain({idFromName:id,get},'ep')).toBe('object');
-  expect(String(get.mock.calls[0]![0])).toBe('ep@wnam');
+  expect(String(get.mock.calls[0]![0])).toBe(headName('ep'));
+  expect([headName('ep',0),headName('ep',7)]).toEqual(['ep@wnam','ep@wnam.7']);
   expect(get.mock.calls[0]![1]).toEqual({locationHint:'wnam'});
 });
 
-it('takes the proved height from the bare epoch, and never asks itself',async()=>{
-  const stored=vi.fn(async()=>point),get=vi.fn(()=>({stored}));
-  expect(await takenOver({idFromName:id,get},id('ep@wnam'),'ep')).toEqual(point);
-  expect(await takenOver({idFromName:id,get},id('ep'),'ep')).toBeUndefined();
-  expect(stored).toHaveBeenCalledTimes(1);
+it('takes the proved height from the last object that has one, and never asks itself',async()=>{
+  const has:Record<string,typeof point|undefined>={'ep@wnam':{...point,height:12} as never,ep:point},asked:string[]=[];
+  const ns={idFromName:id,get:(i:DurableObjectId)=>({stored:async()=>{asked.push(String(i));return has[String(i)];}})};
+  expect((await takenOver(ns,id('ep@wnam.7'),'ep'))?.height).toBe(12);
+  expect((await takenOver(ns,id('ep@wnam'),'ep'))?.height).toBe(9);
+  expect(await takenOver(ns,id('ep'),'ep')).toBeUndefined();
+  has['ep@wnam']=undefined;
+  expect((await takenOver(ns,id('ep@wnam.7'),'ep'))?.height).toBe(9);
+  expect(asked).toEqual(['ep@wnam','ep','ep@wnam','ep']);
 });
 
 // Ring 0 spec 466 L16 and L26.

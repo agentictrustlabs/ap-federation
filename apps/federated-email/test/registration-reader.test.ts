@@ -15,11 +15,11 @@ it('sends a check and a search to one named object near the chains, and returns 
   expect(w.verify).toHaveBeenCalledWith({name:'a.me'},{chainId:3,account},7);
   await service.locateName('a.me',{chainId:3,account});
   expect(w.locate).toHaveBeenCalledWith('a.me',{chainId:3,account});
-  expect(w.get.mock.calls).toEqual([['read-3@wnam',{locationHint:'wnam'}],['read-3@wnam',{locationHint:'wnam'}]]);
+  expect(w.get.mock.calls).toEqual([['read-11@wnam',{locationHint:'wnam'}],['read-11@wnam',{locationHint:'wnam'}]]);
 });
 it('gives every account an object, and a malformed one no error that differs',()=>{
   expect(new Set(Array.from({length:16},(_,i)=>readerName('0x'+'1'.repeat(39)+i.toString(16)))).size).toBe(8);
-  expect(readerName(undefined)).toBe('read-0@wnam');
+  expect(readerName(undefined)).toBe('read-8@wnam');
 });
 it('never turns an unanswered object into an owner',async()=>{
   const w=world(null);
