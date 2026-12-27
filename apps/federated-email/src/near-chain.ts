@@ -13,8 +13,8 @@ export const NEAR='wnam' as const;
  * there answered from Denver, Dallas, Seattle and San Jose, 80 to 250 ms from
  * the same chain, and an object stays where it is first made. These numbers are
  * the ones measured beside the chains. A wrong number costs time, nothing else. */
-export const HEAD_OBJECT:number=0;
-export const READ_OBJECTS:readonly number[]=[0,1,2,3,4,5,6,7];
+export const HEAD_OBJECT:number=8;
+export const READ_OBJECTS:readonly number[]=[8,9,10,11,13,16,17,18];
 /** Where this object runs, for the operator who chooses the numbers. */
 export async function whereAmI():Promise<string> {
   const res=await fetch('https://www.cloudflare.com/cdn-cgi/trace');
