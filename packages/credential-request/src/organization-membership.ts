@@ -1,7 +1,7 @@
-// Spec 470 §5.1. A separate, opt-in mixed agreement. The church, its estate, the verifier and the person are distinct accounts.
+// Spec 470 §5.1. Two independent mixed agreements. Issuer policy always comes from trusted local records.
 // The verifier and issuer have web identities. The person needs only a private contact and a holder key.
 import { jcsCanonicalize } from '@agenticprimitives/types';
-import { bitstringStatusEntries, issueVcJwt, parseIssuerDidWeb, VC_CONTEXT_V2, verifyVcJwt } from '@agenticprimitives/verifiable-credentials';
+import { bitstringStatusEntries, isPinnedStatusUrl, issueVcJwt, parseIssuerDidWeb, parseVcJwtKid, VC_CONTEXT_V2, verifyVcJwt } from '@agenticprimitives/verifiable-credentials';
 import { sendDeclined, sendPresentations, signPresentations, type HolderPorts } from './holder.js';
 import { b64url, didWebHost, randomToken, readRequest, type CredentialRequest } from './request.js';
 import { createVerifier, type Answer, type TypedCheck, type VerifierPorts } from './verifier.js';
@@ -9,16 +9,28 @@ import { createVerifier, type Answer, type TypedCheck, type VerifierPorts } from
 export const ORGANIZATION_MEMBER = 'urn:ap:OrganizationMember';
 
 /** From trusted local policy, never learned from a request or credential. */
-export interface OrganizationScope {
+export interface DirectOrganizationIssuer {
   readonly organization: string; // CAIP-10
+  readonly issuerRole: 'organization';
+  readonly issuer: string;       // the organization's exact did:web
+  readonly issuerKeyId: string;  // approved facet on that account
+  readonly estate?: never;
+}
+
+type IssuerPolicy = DirectOrganizationIssuer | {
+  readonly organization: string;
   readonly estate: string;       // governing CAIP-10
   readonly issuer: string;       // this estate's did:web
-  readonly holder: string;       // person's did:pkh
-}
-export interface OrganizationContact extends OrganizationScope {
-  readonly verifier: string;         // independently trusted did:web
-  readonly verifierAccount: string;  // CAIP-10 of the fourth participant
-}
+  readonly issuerRole?: never;
+  readonly issuerKeyId?: never;
+};
+
+export type OrganizationScope = IssuerPolicy & { readonly holder: string }; // person's did:pkh
+type VerifierDid = CredentialRequest['did'];
+export type OrganizationContact = OrganizationScope & {
+  readonly verifier: VerifierDid;         // independently trusted did:web
+  readonly verifierAccount: string;  // distinct CAIP-10 of the workshop
+};
 
 function validContact(c: OrganizationContact) {
   return scoped(c) && !!didWebHost(c.verifier) && c.verifier !== c.issuer &&
@@ -36,16 +48,20 @@ function scoped(s: OrganizationScope): boolean {
   const org = account.exec(s.organization);
   if (!issuer || !org || !Number.isSafeInteger(Number(org[1])) || typeof s.holder !== 'string' || !s.holder.startsWith('did:pkh:')) return false;
   const person = s.holder.slice('did:pkh:'.length);
-  const identities = [s.organization, s.estate, person];
-  return new Set(identities).size === 3 && s.estate === `eip155:${org[1]}:${issuer.address}` &&
-    identities.every(id => account.exec(id)?.[1] === org[1] && !id.endsWith('0x' + '0'.repeat(40)));
+  const signer = `eip155:${org[1]}:${issuer.address}`;
+  if (s.issuerRole === 'organization') {
+    if ('estate' in s || signer !== s.organization || typeof s.issuerKeyId !== 'string' ||
+        !parseVcJwtKid(s.issuer + '#' + s.issuerKeyId)) return false;
+  } else if ('issuerRole' in s || 'issuerKeyId' in s || signer !== s.estate || signer === s.organization) return false;
+  return [s.organization, signer, person].every(id => account.exec(id)?.[1] === org[1] && !id.endsWith('0x' + '0'.repeat(40))) &&
+    person !== signer && person !== s.organization;
 }
 
-export interface OrganizationReservation extends OrganizationScope {
+export type OrganizationReservation = OrganizationScope & {
   readonly membershipEpoch: string;
   readonly profile: 'mixed';
   readonly type: typeof ORGANIZATION_MEMBER;
-}
+};
 
 export interface OrganizationIssuance {
   now(): number;
@@ -55,50 +71,109 @@ export interface OrganizationIssuance {
     membershipEpoch: string; accepted: boolean; approved: boolean; active: boolean; freshUntil: number;
     validFrom: number; validUntil: number;
   }) | null>;
-  /** Independently check this estate's mandate for this organization and type, subject control and signing release. */
+  /** Check subject control and signing release for this exact scope. Require the organization's steward
+   * mandate for direct issuance, or an independently verified governing mandate for estate issuance. */
   authorizeIssue(reservation: OrganizationReservation): Promise<boolean>;
   /** Reserve idempotently under this full scope and reconcile a pending issue before retrying. */
   allocateStatus(reservation: OrganizationReservation): Promise<Parameters<typeof bitstringStatusEntries>[0]>;
   signing: Parameters<typeof issueVcJwt>[1];
 }
 
-/** Only the governing estate can issue this specific fact. Never infer it from email, name or estate enrollment. */
-export async function issueOrganizationMember(scope: OrganizationScope, ports: OrganizationIssuance): Promise<string> {
+/** Select a single issuer before consulting the roster. Never infer it from someone else's Home. */
+export function issueOrganizationMember(scope: OrganizationScope, ports: OrganizationIssuance): Promise<string> {
+  return issue(scope, ports, Number.MAX_SAFE_INTEGER);
+}
+
+async function issue(scope: OrganizationScope, ports: OrganizationIssuance, expiresAt: number): Promise<string> {
   const s = Object.freeze({ ...scope });
-  if (!scoped(s) || parseIssuerDidWeb(s.issuer)!.address !== ports.signing.facet.subjectAgent ||
-      !ports.signing.facet.credentialTypes?.includes(ORGANIZATION_MEMBER)) throw new TypeError('invalid_scope');
+  const signing = ports.signing;
+  if (!scoped(s) || parseIssuerDidWeb(s.issuer)!.address !== signing.facet.subjectAgent ||
+      !signing.facet.credentialTypes?.includes(ORGANIZATION_MEMBER)) throw new TypeError('invalid_scope');
+  if (s.issuerRole === 'organization' && (s.issuerKeyId !== signing.facet.keyId ||
+      typeof signing.evidence !== 'function' || signing.signContext !== undefined)) throw new Error('issue_not_authorized');
   const a = await ports.currentApproval(s);
   const now = ports.now();
-  if (!a || a.organization !== s.organization || a.estate !== s.estate || a.holder !== s.holder || a.issuer !== s.issuer ||
+  if (!a || !scoped(a) || a.issuerRole !== s.issuerRole || a.issuerKeyId !== s.issuerKeyId ||
+      a.organization !== s.organization || a.estate !== s.estate || a.holder !== s.holder || a.issuer !== s.issuer ||
       a.accepted !== true || a.active !== true || a.approved !== true || typeof a.membershipEpoch !== 'string' || !a.membershipEpoch.trim() ||
       ![a.validFrom, a.validUntil, a.freshUntil, now].every(Number.isSafeInteger) ||
-      a.validFrom > now || a.validUntil <= now || a.freshUntil <= now) throw new Error('no_current_approval');
+      now < 0 || a.validFrom > now || a.validUntil <= now || a.freshUntil <= now || expiresAt <= now) throw new Error('no_current_approval');
+  const validUntil = a.validUntil, deadline = Math.min(validUntil, a.freshUntil, expiresAt);
+  const requireFresh = () => {
+    const current = ports.now();
+    if (!Number.isSafeInteger(current) || current < now || current >= deadline) throw new Error('no_current_approval');
+  };
   const reservation: OrganizationReservation = Object.freeze({ ...s, membershipEpoch: a.membershipEpoch, profile: 'mixed', type: ORGANIZATION_MEMBER });
   if (await ports.authorizeIssue(reservation) !== true) throw new Error('issue_not_authorized');
-  const status = bitstringStatusEntries(await ports.allocateStatus(reservation));
-  if (ports.now() >= Math.min(a.validUntil, a.freshUntil)) throw new Error('no_current_approval');
+  requireFresh();
+  const allocation = await ports.allocateStatus(reservation);
+  const origin = 'https://' + parseIssuerDidWeb(s.issuer)!.host;
+  if (allocation.revocationList === allocation.suspensionList || !isPinnedStatusUrl(allocation.revocationList, origin) ||
+      !isPinnedStatusUrl(allocation.suspensionList, origin)) throw new Error('untrusted_list');
+  const status = bitstringStatusEntries(allocation);
+  requireFresh();
   return issueVcJwt({
     '@context': [VC_CONTEXT_V2], type: ['VerifiableCredential', ORGANIZATION_MEMBER], issuer: s.issuer,
-    validFrom: new Date(now * 1000).toISOString(), validUntil: new Date(a.validUntil * 1000).toISOString(),
+    validFrom: new Date(now * 1000).toISOString(), validUntil: new Date(validUntil * 1000).toISOString(),
     credentialSubject: { id: s.holder, organization: s.organization, member: true }, credentialStatus: status,
-  }, ports.signing);
+  }, s.issuerRole === 'organization' ? {
+    facet: signing.facet, signer: signing.signer,
+    async evidence(claims) {
+      if (claims.issuer_key_id !== s.issuerKeyId || claims.credential_type !== ORGANIZATION_MEMBER) throw new Error('issue_not_authorized');
+      const release = await signing.evidence!(claims);
+      requireFresh();
+      if (!release?.audience || !release.evidenceToken) throw new Error('issue_not_authorized');
+      return release;
+    },
+  } : signing);
 }
 
 type Checks = Parameters<typeof verifyVcJwt>[1];
 export interface OrganizationChecks {
   now(): number;
-  /** Trusted policy for exactly this organization, estate and issuer. No holder data goes to this lookup. */
-  governs(policy: Pick<OrganizationScope, 'organization' | 'estate' | 'issuer'>, type: typeof ORGANIZATION_MEMBER): Promise<boolean>;
+  /** Current trust in this exact role, issuer and organization. No holder data goes to this lookup. */
+  governs(policy: IssuerPolicy, type: typeof ORGANIZATION_MEMBER): Promise<boolean>;
   /** Independently authenticated issuer-side evidence at issuance. Resolve locally, never by querying a church roster. */
-  governedAtIssue(policy: Pick<OrganizationScope, 'organization' | 'estate' | 'issuer'>, credentialDigest: string): Promise<boolean>;
+  governedAtIssue(policy: IssuerPolicy, credentialDigest: string): Promise<boolean>;
   /** Known shared issuer lists. Never contact credential-selected URLs. */
   statusLists: { revocation: string; suspension: string };
   resolveFacet: Checks['resolveFacet'];
   fetchStatusList: NonNullable<Checks['fetchStatusList']>;
 }
-const policy = ({ organization, estate, issuer }: OrganizationScope) => ({ organization, estate, issuer });
+function policy(s: OrganizationScope): IssuerPolicy {
+  const { organization, issuer } = s;
+  return s.issuerRole === 'organization'
+    ? { organization, issuer, issuerRole: s.issuerRole, issuerKeyId: s.issuerKeyId }
+    : { organization, issuer, estate: s.estate };
+}
 const exact = (o: unknown, keys: string): o is Record<string, unknown> =>
   !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).sort().join(' ') === keys;
+
+export interface OrganizationRequestPorts extends OrganizationIssuance {
+  /** Authenticate the caller and atomically claim one unexpired private request under its grant.
+   * Only a trusted local record identifies the person and intended organization. */
+  takeRequest(requestRef: string): Promise<{ scope: DirectOrganizationIssuer & { holder: string }; expiresAt: number } | null>;
+  /** Recheck the delivery grant, record issuance and queue protected delivery to this holder.
+   * Reconcile interruptions by request and reservation, never by signing again. */
+  deliver(requestRef: string, scope: OrganizationScope, jwt: string): Promise<void>;
+}
+
+/** At the organization's A2A agent, after admission. The task carries one opaque reference.
+ * Keep outcomes internal. Send a uniform acknowledgement with no roster information or credential. */
+export async function fulfillOrganizationRequest(data: unknown, issuer: DirectOrganizationIssuer, ports: OrganizationRequestPorts): Promise<void> {
+  if (!exact(data, 'requestRef') || typeof data.requestRef !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(data.requestRef) ||
+      issuer.issuerRole !== 'organization' || 'estate' in issuer) throw new TypeError('invalid_request');
+  const { requestRef } = data;
+  const { organization, issuer: did, issuerKeyId } = issuer;
+  const r = await ports.takeRequest(requestRef);
+  const now = ports.now();
+  if (!r || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(r.expiresAt) ||
+      r.expiresAt <= now || r.scope.issuerRole !== 'organization' || r.scope.organization !== organization ||
+      r.scope.issuer !== did || r.scope.issuerKeyId !== issuerKeyId) throw new Error('request_refused');
+  const scope = Object.freeze({ ...r.scope });
+  const jwt = await issue(scope, ports, r.expiresAt);
+  await ports.deliver(requestRef, scope, jwt);
+}
 
 /** Checking an exported file establishes the issuer's claim. A fresh VP is still required to authenticate the holder. */
 export async function verifyOrganizationMember(jwt: string, scope: OrganizationScope, ports: OrganizationChecks): Promise<TypedCheck> {
@@ -107,6 +182,7 @@ export async function verifyOrganizationMember(jwt: string, scope: OrganizationS
   if (!scoped(s) || await ports.governs(policy(s), ORGANIZATION_MEMBER) !== true) return refused;
   const checked = await verifyVcJwt(jwt, { expectedIssuerDid: s.issuer, nowMs: ports.now() * 1000,
     resolveFacet: async (keyId, context) => {
+      if (s.issuerRole === 'organization' && s.issuerKeyId !== keyId) return { ok: false, reason: 'issuer_binding_invalid' };
       const found = await ports.resolveFacet(keyId, context);
       return found.ok && !found.facet.credentialTypes?.includes(ORGANIZATION_MEMBER)
         ? { ok: false, reason: 'issuer_binding_invalid' } : found;
@@ -145,9 +221,12 @@ async function permitted(c: OrganizationContact, ports: ContactPorts) {
 
 /** DCQL signs the query ID. Bind it to the intended relationship without a reusable public identifier. */
 async function queryId(c: OrganizationContact, salt: string) {
-  const bytes = new TextEncoder().encode(jcsCanonicalize({ type: ORGANIZATION_MEMBER, organization: c.organization,
-    estate: c.estate, holder: c.holder, issuer: c.issuer, verifier: c.verifier, verifierAccount: c.verifierAccount,
-    purpose: ORGANIZATION_MEMBERSHIP_PURPOSE, paths: [...claimPaths], salt }));
+  // Preserve the original estate wire field names. "verifier" is the requester's DID.
+  const bytes = new TextEncoder().encode(jcsCanonicalize({
+    'type': ORGANIZATION_MEMBER, ...policy(c),
+    'holder': c.holder, 'verifier': c.verifier, 'verifierAccount': c.verifierAccount,
+    'purpose': ORGANIZATION_MEMBERSHIP_PURPOSE, 'paths': [...claimPaths], 'salt': salt,
+  }));
   return 'om_' + b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 }
 
@@ -192,7 +271,7 @@ export interface OrganizationHolderPorts extends ContactPorts, Pick<HolderPorts,
   /** Atomically admit this signed request once, retaining replay protection through expiry. */
   admitOnce(contact: OrganizationContact, requestDigest: string, expiresAt: number): Promise<boolean>;
   held(contact: OrganizationContact): Promise<string | null>;
-  /** Display the exact church, estate, verified requester and full disclosure. Consent is specific to this digest. */
+  /** Display the exact church, issuer, verified requester and full disclosure. Consent is specific to this digest. */
   consent(input: { contact: OrganizationContact; request: CredentialRequest; paths: typeof claimPaths; credentialDigest: string | null }): Promise<boolean>;
 }
 

@@ -31,11 +31,13 @@ export async function issuer(host: string, type: string, address: Address = '0x0
   const k = await p256(), did = `did:web:${host}:a:${address}`;
   const facet: VcJwtIssuerFacet = { subjectAgent: address, keyId: type, suite: 'es256-vc-jose', publicKeyJwk: k.jwk, credentialTypes: [type] };
   const signer = { alg: 'ES256' as const, sign: k.sign, publicJwk: () => ({ x: k.jwk.x, y: k.jwk.y }) };
-  const urls = { revocation: `https://${host}/status/${type}/r`, suspension: `https://${host}/status/${type}/s` };
-  const bits = createStatusBitstring();
+  const base = `https://${host}/status/${address}/${type}`;
+  const urls = { revocation: base + '/r', suspension: base + '/s' };
+  const bits = createStatusBitstring(), suspended = createStatusBitstring();
   let next = 0;
   return {
     did, facet, signer, urls, revoke: (i: number) => setStatusBit(bits, i, true),
+    suspend: (i: number, value: boolean) => setStatusBit(suspended, i, value),
     async issue(subject: string) {
       const index = next++;
       const jwt = await issueVcJwt({ '@context': [VC_CONTEXT_V2], type: ['VerifiableCredential', type], issuer: did, validFrom: '2026-12-01T00:00:00Z', validUntil: '2027-12-01T00:00:00Z',
@@ -44,7 +46,7 @@ export async function issuer(host: string, type: string, address: Address = '0x0
     },
     async list(url: string) {
       const purpose = url === urls.revocation ? 'revocation' as const : 'suspension' as const;
-      return issueVcJwt(buildStatusListCredential({ issuerDid: did, listId: url, purpose, encodedList: await encodeStatusList(purpose === 'revocation' ? bits : createStatusBitstring()),
+      return issueVcJwt(buildStatusListCredential({ issuerDid: did, listId: url, purpose, encodedList: await encodeStatusList(purpose === 'revocation' ? bits : suspended),
         validFrom: new Date((NOW - 3600) * 1000).toISOString(), validUntil: new Date((NOW + 3600) * 1000).toISOString() }), { facet, signer });
     },
   };
