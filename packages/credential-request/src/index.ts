@@ -5,3 +5,6 @@ export { OID4VP_EXTENSION_URI, authorizationRequestMetadata, authorizationReques
 export { answerRequest, openRequest, sendDeclined, sendPresentations, signPresentations,
   type FetchPort, type HolderKeyPort, type HolderOutcome, type HolderPorts, type ReadOutcome, type ReadPorts, type SigningOrder } from './holder.js';
 export { createVerifier, type Answer, type OpenRequest, type RequestStore, type TypedCheck, type VerifierPorts } from './verifier.js';
+export { ORGANIZATION_MEMBER, ORGANIZATION_MEMBERSHIP_PURPOSE, answerOrganizationRequest, createOrganizationVerifier, issueOrganizationMember, verifyOrganizationMember,
+  type OrganizationChecks, type OrganizationContact, type OrganizationHolderPorts, type OrganizationIssuance,
+  type OrganizationReservation, type OrganizationScope, type OrganizationVerifierPorts, type PrivateMembershipRequest } from './organization-membership.js';

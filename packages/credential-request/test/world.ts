@@ -9,7 +9,7 @@ import { VC_CONTEXT_V2, bitstringStatusEntries, buildStatusListCredential, creat
   verifyVcJwt, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import { recoverAddress, type Address } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { answerRequest, authorizationRequestMetadata, authorizationRequestOf, createVerifier, oid4vpCardExtension, type AskedCredential, type HolderOutcome, type HolderPorts, type OpenRequest, type TypedCheck } from '../src/index.js';
+import { answerRequest, authorizationRequestMetadata, authorizationRequestOf, createVerifier, oid4vpCardExtension, type AskedCredential, type HolderOutcome, type HolderPorts, type OpenRequest, type TypedCheck, type VerifierPorts } from '../src/index.js';
 
 /** A test's stand-in for the chain's verifier: a plain key's own signature. */
 const testKeyVerifier = () => async ({ address, hash, signature }: { address: `0x${string}`; hash: `0x${string}`; signature: `0x${string}` }) => (await recoverAddress({ hash, signature })).toLowerCase() === address.toLowerCase();
@@ -27,15 +27,15 @@ export async function p256() {
 export const didPkh = (a: string) => `did:pkh:eip155:${CHAIN}:${a.toLowerCase()}`;
 
 /** An issuer with a signed, current status list. */
-async function issuer(host: string, type: string) {
-  const k = await p256(), address = '0x00000000000000000000000000000000000000a1' as const, did = `did:web:${host}:a:${address}`;
+export async function issuer(host: string, type: string, address: Address = '0x00000000000000000000000000000000000000a1') {
+  const k = await p256(), did = `did:web:${host}:a:${address}`;
   const facet: VcJwtIssuerFacet = { subjectAgent: address, keyId: type, suite: 'es256-vc-jose', publicKeyJwk: k.jwk, credentialTypes: [type] };
   const signer = { alg: 'ES256' as const, sign: k.sign, publicJwk: () => ({ x: k.jwk.x, y: k.jwk.y }) };
   const urls = { revocation: `https://${host}/status/${type}/r`, suspension: `https://${host}/status/${type}/s` };
   const bits = createStatusBitstring();
   let next = 0;
   return {
-    did, facet, revoke: (i: number) => setStatusBit(bits, i, true),
+    did, facet, signer, urls, revoke: (i: number) => setStatusBit(bits, i, true),
     async issue(subject: string) {
       const index = next++;
       const jwt = await issueVcJwt({ '@context': [VC_CONTEXT_V2], type: ['VerifiableCredential', type], issuer: did, validFrom: '2026-12-01T00:00:00Z', validUntil: '2027-12-01T00:00:00Z',
@@ -68,7 +68,7 @@ export async function world() {
   // ── the verifier's agent
   const open = new Map<string, OpenRequest>();
   const answers: Awaited<ReturnType<ReturnType<typeof createVerifier>['receive']>>[] = [];
-  const asker = createVerifier({ did: VERIFIER_DID, keyId: 'request-1', basePath: '/credentials/ask' }, {
+  const verifierPorts: VerifierPorts = {
     now: () => clock, signer: verifierKey,
     store: { put: async (id, r) => { open.set(id, r); }, read: async (id) => open.get(id) ?? null, take: async (id) => { const r = open.get(id) ?? null; open.delete(id); return r; } },
     async verifyHolderKey({ holder, jwkThumbprint, statement }) {
@@ -85,7 +85,8 @@ export async function world() {
       if (!r.valid || !r.statusChecked) return { valid: false, reason: r.valid ? 'status_not_checked' : r.reason };
       return { valid: true, credential: r.credential, credentialDigest: r.credentialDigest, typeId: TYPE_OF[p.type[1]!]!, holder: String((r.credential['credentialSubject'] as { id: string }).id) };
     },
-  });
+  };
+  const asker = createVerifier({ did: VERIFIER_DID, keyId: 'request-1', basePath: '/credentials/ask' }, verifierPorts);
 
   // ── the person's agent
   const asked: Parameters<HolderPorts['consent']>[0][] = [], outcomes: HolderOutcome[] = [], signedFor: { audience: string; requestDigest: string }[] = [], sent: { url: string; body: string }[] = [];
@@ -136,7 +137,7 @@ export async function world() {
   const toRuth = createStandardA2aClient({ endpoint: 'https://ruth.example/api/a2a', fetch: ((u: string, i: RequestInit) => fetch(local.get('https://ruth.example')! + new URL(u).pathname, i)) as typeof fetch });
 
   return {
-    ruth, asker, vault, answers, asked, outcomes, signedFor, sent, open, holder, person: person0, estate, names, issuers, member, name, verifierKey, otherKey, local, toRuth,
+    ruth, asker, verifierPorts, vault, answers, asked, outcomes, signedFor, sent, open, holder, person: person0, estate, names, issuers, member, name, verifierKey, otherKey, local, toRuth,
     recover: () => { epoch++; }, later: (s: number) => { clock += s; },
     /** Scripture asks Ruth's agent over A2A, and waits for the task to end. */
     async ask(what: AskedCredential[] = [{ id: 'member', typeId: MEMBER }, { id: 'name', typeId: NAME }], alter: (r: { client_id: string; request_uri: string }) => { client_id: string; request_uri: string } = (r) => r, holderDid = ruth.did) {
