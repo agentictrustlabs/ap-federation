@@ -22,7 +22,7 @@ import { keyServiceAccount, tokenFor, type KeyServiceRef } from '@ap-federation/
 import type { SubmissionLedger, SubmissionV1, ProjectionSet } from './ledger.js';
 
 /** A random 32-byte blind, by Web Crypto (this module runs in the Worker too, where `ledger.ts`'s Node imports cannot). */
-const newBlind = (): Hex => `0x${[...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')}` as Hex;
+export const newBlind = (): Hex => `0x${[...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')}` as Hex;
 
 /** One estate's vault credentials, as the Worker holds them. The KEY is a delegate under wires its custodian minted;
  *  it is never the agent's identity and it may do nothing this grant does not name. */

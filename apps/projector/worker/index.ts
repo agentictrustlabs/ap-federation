@@ -24,7 +24,7 @@ import { registryClient, readDeclaredSigner, type AnchorAuthority, type Anchorin
 import { projectEstate } from '../src/project.js';
 import { isRevokedReader } from '../src/revocation.js';
 import type { SubmissionLedger, SubmissionV1 } from '../src/ledger.js';
-import { loadSubmissions, vaultCredentialsFrom, writeSubmission, type VaultCredentials } from '../src/vault-ledger.js';
+import { newBlind, loadSubmissions, vaultCredentialsFrom, writeSubmission, type VaultCredentials } from '../src/vault-ledger.js';
 import { anchorAccount } from '../src/config.js';
 import { projectIssuer } from '../src/issuer.js';
 import type { IssuerRow } from '../src/config.js';
@@ -287,11 +287,12 @@ export default {
       const estate = String(body.estate);
       // THE VAULT FIRST, and nothing mirrored if it refuses. The other order would leave a leaf the projection
       // vouches for and the estate's own record has never heard of — which is the whole failure ADR-0055 names.
-      const r = await store(env).call(p === '/ops/submit' ? '/add' : '/retire', { ...body, ...(p === '/ops/retire' ? { at: new Date().toISOString() } : { submittedAt: new Date().toISOString() }) });
+      const r = await store(env).call(p === '/ops/submit' ? '/add' : '/retire', { ...(p === '/ops/submit' ? { type: 'ap.federation-submission.v1', blind: newBlind() } : {}), ...body, ...(p === '/ops/retire' ? { at: new Date().toISOString() } : { submittedAt: new Date().toISOString() }) });
       const out = (await r.json()) as { added?: boolean; row?: SubmissionV1; retired?: boolean };
       const c = await vaultFor(env, estate);
       if (!c) return json({ ...out, recordIn: 'the durable object', warning: `${estate} has no vault credentials on this deployment, so this submission has no record outside the projection (ADR-0055)` }, r.status);
-      // The DO minted the row (and its blind) — now the vault keeps it. A retirement rewrites the same record.
+      // The row carries its type and a blind of its own (a record without the type is skipped when the set is read back).
+      // Now the vault keeps it. A retirement rewrites the same record.
       const rows = await store(env).rows(estate);
       const row = out.row ?? rows.find((x) => x.set === body.set && x.digest.toLowerCase() === String(body.digest).toLowerCase());
       if (!row) return json({ ...out, recordIn: 'nothing written: the projection has no such row to record' }, r.status);
