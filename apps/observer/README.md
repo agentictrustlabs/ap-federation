@@ -49,6 +49,7 @@ The key service checks the purpose against the caller's binding. It does not see
 | --- | --- | --- |
 | `OBSERVER` | variable, JSON | The observer's pins: `{ "observerId", "custodian", "akcs": { "tenant", "keyId", "baseUrl"? } }`. `observerId` is the account on Commons as `eip155:3431798:<lowercase address>`. `custodian` is the lowercase address of the key-service key. |
 | `OBSERVER_ENROLMENT` | variable, JSON | The enrolment table: an array of rows, one per issuer. |
+| `OBSERVER_ISSUER_<NAME>` | variable, JSON, optional | One more row. One setting holds at most 5 KB, about two rows, so each further issuer has its own. |
 | `AKCS_TOKEN_<TENANT>` | secret | The caller token for the tenant named in `OBSERVER`, bound to `PERSONAL_SIGN_DIGEST` on the one key. |
 | each row's `chain.rpcSecret` | secret | A read-only token for that row's RPC, sent as a bearer token. Omit the field for an open gateway. |
 | `WITNESSES` | Durable Object | One object per issuer. It keeps the last reading and its witness. |
