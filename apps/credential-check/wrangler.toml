@@ -58,9 +58,10 @@ name = "ASK_LIMIT"
 namespace_id = "46702"
 simple = { limit = 10, period = 60 }
 [env.faithnet.vars]
-# Faithnet's people have their names on their own chain, and both credentials come from the estate's own issuer.
+# Faithnet's people have their names on their own chain, and its three credentials come from the estate's own issuer.
 CHECK_CONFIG = '''{"host":"credential-check-faithnet.agenticprimitives.net","appName":"Credential Check",
 "names":{"chainId":34348,"registry":"0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC","universalResolver":"0x56B6FBe849356a1D89d024DcA8abf74BF828bF4f"},
 "home":{"name":"Faithnet","origin":"https://www.faithnet.me","agents":"https://edge.faithnet.io/api/a2a/","chainId":34348,"delegationManager":"0xce989BAc7A99F33d4101768F2B09AeA2a1358345","universalSignatureValidator":"0x325a3E9b40687d4Ef96Aa7637317739924598af1"},
 "trusts":[{"id":"member","label":"Estate Member","typeId":"urn:ap:EstateMembership","kind":"open-badge","issuer":"did:web:www.faithnet.me:a:0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:vc-jose:faithnet-connect-1"},
-{"id":"email","label":"Email Verified","typeId":"urn:ap:EstateEmailVerified","kind":"held","issuer":"did:web:www.faithnet.me:a:0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:vc-jose:faithnet-connect-1"}]}'''
+{"id":"email","label":"Email Verified","typeId":"urn:ap:EstateEmailVerified","kind":"held","issuer":"did:web:www.faithnet.me:a:0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:vc-jose:faithnet-connect-1"},
+{"id":"name","label":"Name Registered","typeId":"urn:ap:EstateNameRegistered","kind":"held","issuer":"did:web:www.faithnet.me:a:0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:vc-jose:faithnet-connect-1"}]}'''
