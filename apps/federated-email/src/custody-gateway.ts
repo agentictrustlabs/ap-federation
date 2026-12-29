@@ -20,14 +20,18 @@ const scopes=new Map([
 const headers=['authorization','x-akcs-tenant-id','x-akcs-request-id','x-akcs-timestamp',
   'x-akcs-body-sha256','content-type','idempotency-key'];
 const failure=(status=403)=>new Response(null,{status,headers:{'cache-control':'no-store'}});
-interface Env {EMAIL_TRANSPORT:{fetch(request:Request):Promise<Response>};EMAIL_WORKLOAD_X:string}
+// The second naming lane may request the issuer signature or its own holder
+// signature only. Status, vault, deployment and other Home keys are excluded.
+const additionalNames=new Map([['ap3-name-holder-v1',['holder']],['commons-names-v1',['vc']]]);
+interface Env {NAME_HOLDER_TENANT?:string;EMAIL_TRANSPORT:{fetch(request:Request):Promise<Response>};EMAIL_WORKLOAD_X:string}
 
 export async function custody(req:Request,env:Env):Promise<Response>{
   try {
     const url=new URL(req.url);
     if(url.origin!==host||url.href!==host+url.pathname||req.headers.has('content-encoding'))return failure(404);
     const tenant=req.headers.get('x-akcs-tenant-id')??'';
-    const roles=scopes.get(tenant);
+    if(env.NAME_HOLDER_TENANT!==undefined&&env.NAME_HOLDER_TENANT!=='ap3-name-holder-v1')return failure();
+    const roles=(env.NAME_HOLDER_TENANT?additionalNames:scopes).get(tenant);
     const data=tenant==='commons-email-vault-v1'||tenant==='commons-names-vault-v1';
     const read=req.method==='GET';
     if(!roles||(!read&&req.method!=='POST')|| (data

@@ -33,7 +33,21 @@ export function ledgerBinding(pins:VaultPins):Hex {
 /** What a change can be refused for by the ledger or by Core. Anything else is a failure, not an answer. */
 const reasons=['revoked','invalid_transition','revision_conflict','binding_mismatch','invalid_command','operation_conflict','unknown_credential'];
 export interface VerifiedStatusHead extends Head {freshUntilMs:number}
+// The issuer allocates status slots once, even when a second Home has a different
+// accreditation path. Only the two grant digests and the audience may differ.
+export function nameInventory(primary:VaultPins,additional:VaultPins):Hex {
+  const {member:_member,...base}=primary;
+  ensure(primary.station==='names' && additional.station==='names' && additional.member===undefined &&
+    additional.audience!==base.audience && hash(additional.grantDigest) && additional.grantDigest!==base.grantDigest &&
+    hash(additional.profile.rootDigest) && hash(additional.profile.frameworkDigest) &&
+    additional.profile.rootDigest!==base.profile.rootDigest &&
+    eq(additional,{...base,audience:additional.audience,grantDigest:additional.grantDigest,
+      profile:{...base.profile,rootDigest:additional.profile.rootDigest,frameworkDigest:additional.profile.frameworkDigest}}));
+  return ledgerBinding(primary);
+}
 export interface Ports {
+  /** Configured by the issuer Worker, never by an RPC caller. */
+  primaryNames?:VaultPins;
   CONFIRMED:Verified|{current(ref:Parameters<Verified['current']>[0]):Promise<NameConfirmation|null>};
   /** Naming station only. The vault reads the registration itself. */
   REGISTRATIONS?:NameServices['REGISTRATIONS'];
@@ -82,7 +96,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       m.suspensionList===profile.suspensionList&&m.typeId!==profile.typeId&&
       m.pins.policyDigest!==pins.policyDigest&&m.pins.definitionDigest!==pins.definitionDigest&&m.rootDigest!==profile.rootDigest);
   }
-  const ledger=issuerLedger(db,issuer,ledgerBinding(input),createCodec(issuer,core,wrapper),core,ports.opened,now);
+  const ledger=issuerLedger(db,issuer,ports.primaryNames?nameInventory(ports.primaryNames,input):ledgerBinding(input),createCodec(issuer,core,wrapper),core,ports.opened,now);
   // Stage names, elapsed and remaining milliseconds for the operator's live tail. No request data.
   const trace=(stage:string,ms?:number)=>console.log(JSON.stringify({vault:naming?'name':'email',stage,...(ms===undefined?{}:{ms})}));
   // Each type stands under its own grant. `second` asks for the member type's.
@@ -330,21 +344,38 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       slots:[{list:'jose',index:r.slots.bitstring},{list:tokenList,index:r.slots.token}]})));
   }
 
+  // Keep the shared inventory private. A name reservation is scoped to one offer
+  // profile and grant, including on a retry that finds an already sealed document.
+  function accepts(r:Reservation){
+    if(!naming)return true;
+    const expected=r.type==='NameRegistered'?input:r.type==='EstateMember'?member:undefined;
+    return !!expected && r.profileDigest===digest(expected.profile) && r.grant.leafDigest===expected.grantDigest;
+  }
   const vault:Services['ISSUER_VAULT']={
     ...store,
-    async read(key){ensure(hash(key));return store.read(key);},
+    async read(key){
+      ensure(hash(key));
+      const entry=await store.read(key);
+      ensure(!entry||accepts(entry.reservation));
+      return entry;
+    },
     async reserve(key,r){
       if(!ledger.reserved(key))ledger.prepare(); // while the holder and the registration are checked
       try{
         const release=await confirmed(key,r);
-        try{return await scopedStore(release.freshUntil).reserve(key,r);}
+        try{
+          // A retry returns the stored winner, which may belong to the other Home.
+          const entry=await scopedStore(release.freshUntil).reserve(key,r);
+          ensure(accepts(entry.reservation));
+          return entry;
+        }
         catch(e){trace('reserve_refused');throw e;}
       }finally{ledger.forget();}
     },
     async enroll(key,d,sealed){
       ensure(hash(key)&&hash(d));
       const entry=await store.read(key);
-      ensure(entry&&digest(entry.reservation)===d);
+      ensure(entry&&accepts(entry.reservation)&&digest(entry.reservation)===d);
       if(entry.sealed){ensure(entry.sealed.digest===sealed.digest);return entry;}
       // The registration was read from the chain before the reservation
       // existed and again before the key signed. Here only the holder release
@@ -412,6 +443,7 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
         ensure(entry);
         step='authorize';
         const r=entry.reservation;
+        ensure(accepts(r));
         const mailbox=digest({issuer,type:r.type,operation:naming?r.observation.operationId:r.observation.request});
         ensure(entry.key===mailbox || (!naming&&entry.key===emailAttemptKey({credentialDigestOf:digest},mailbox,r.operationId)));
         const approval=await authorize(mailbox,r);

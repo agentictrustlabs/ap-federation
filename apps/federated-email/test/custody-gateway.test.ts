@@ -57,3 +57,19 @@ it('limits data-key operations to the separate vault identity over private trans
   expect((await custody(request(auth,route,who),env)).ok).toBe(false);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
+
+it('limits the AP3 naming service to its own holder and the shared naming issuer',async()=>{
+  const who='ap3-name-holder-v1',names='commons-names-v1';
+  const second={...env,NAME_HOLDER_TENANT:who};
+  const signed=async(tenant:string,role:string,path=route)=>request(await token(tenant+'-'+role),path,tenant);
+  fetcher.mockClear();
+  expect((await custody(await signed(who,'holder'),second)).ok).toBe(true);
+  expect((await custody(await signed(names,'vc'),second)).ok).toBe(true);
+  expect((await custody(await signed(who,'holder'),env)).ok).toBe(false);
+  for(const req of [await signed('ap1-name-holder-v1','holder'),await signed('ap1-email-holder-v1','holder'),
+    await signed('commons-email-v1','vc'),await signed('commons-names-operator-v1','account'),
+    await signed('commons-names-vault-v1','data','/v1/data-keys/unwrap'),await signed(names,'publication'),
+    await signed(names,'token'),await signed(names,'bitstring')])expect((await custody(req,second)).ok).toBe(false);
+  expect((await custody(await signed(names,'vc'),{...env,NAME_HOLDER_TENANT:'other'})).ok).toBe(false);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
