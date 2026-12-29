@@ -41,3 +41,26 @@ CHECK_CONFIG = '''{"host":"credential-check.agenticprimitives.net","appName":"Cr
 "home":{"name":"AP1","origin":"https://ap1.agenticprimitives.net","agents":"https://ap1-estate-edge.richardpedersen3.workers.dev/api/a2a/","chainId":3432073,"delegationManager":"0x54FBeab1E2b88805aAEFdEf769082Da2FB66D144","universalSignatureValidator":"0x574906356677B38b109b1853e4257dB6Ddc27b3E"},
 "trusts":[{"id":"member","label":"Estate Member","typeId":"urn:ap:EstateMembership","kind":"open-badge","issuer":"did:web:ap1.agenticprimitives.net:a:0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","keyId":"issuer-key:vc-jose:ap1-estate-connect-1"},
 {"id":"name","label":"Name Registered","typeId":"https://names.agenticprimitives.net/credentials/NameRegistered/1","kind":"held","issuer":"did:web:names.agenticprimitives.net:a:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20","keyId":"issuer-key:vc-jose:name-registered-v1"}]}'''
+
+[env.faithnet]
+name = "ap-federation-credential-check-faithnet"
+routes = [{ pattern = "credential-check-faithnet.agenticprimitives.net", custom_domain = true }]
+workers_dev = false
+preview_urls = false
+[[env.faithnet.durable_objects.bindings]]
+name = "ASKS"
+class_name = "AskDO"
+[[env.faithnet.migrations]]
+tag = "v1"
+new_sqlite_classes = ["AskDO"]
+[[env.faithnet.ratelimits]]
+name = "ASK_LIMIT"
+namespace_id = "46702"
+simple = { limit = 10, period = 60 }
+[env.faithnet.vars]
+# Faithnet's people have their names on their own chain, and both credentials come from the estate's own issuer.
+CHECK_CONFIG = '''{"host":"credential-check-faithnet.agenticprimitives.net","appName":"Credential Check",
+"names":{"chainId":34348,"registry":"0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC","universalResolver":"0x56B6FBe849356a1D89d024DcA8abf74BF828bF4f"},
+"home":{"name":"Faithnet","origin":"https://www.faithnet.me","agents":"https://edge.faithnet.io/api/a2a/","chainId":34348,"delegationManager":"0xce989BAc7A99F33d4101768F2B09AeA2a1358345","universalSignatureValidator":"0x325a3E9b40687d4Ef96Aa7637317739924598af1"},
+"trusts":[{"id":"member","label":"Estate Member","typeId":"urn:ap:EstateMembership","kind":"open-badge","issuer":"did:web:www.faithnet.me:a:0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:vc-jose:faithnet-connect-1"},
+{"id":"email","label":"Email Verified","typeId":"urn:ap:EstateEmailVerified","kind":"held","issuer":"did:web:www.faithnet.me:a:0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:vc-jose:faithnet-connect-1"}]}'''
