@@ -1,33 +1,33 @@
 {
   "lockVersion": 1,
   "packages": {
-    "@agenticprimitives/a2a": "0.0.0-alpha.56",
-    "@agenticprimitives/admission": "0.0.0-alpha.27",
-    "@agenticprimitives/agent-account": "1.0.0-alpha.55",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.55",
-    "@agenticprimitives/attestations": "0.0.0-alpha.50",
-    "@agenticprimitives/capability-claims": "0.0.0-alpha.54",
-    "@agenticprimitives/chain-state": "0.0.0-alpha.7",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.11",
-    "@agenticprimitives/contracts": "1.0.0-alpha.54",
-    "@agenticprimitives/delegation": "1.0.0-alpha.54",
-    "@agenticprimitives/devkit": "0.0.0-alpha.43",
-    "@agenticprimitives/estate-projection": "0.0.0-alpha.29",
-    "@agenticprimitives/intent-engagement": "0.0.0-alpha.33",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.54",
+    "@agenticprimitives/a2a": "0.0.0-alpha.60",
+    "@agenticprimitives/admission": "0.0.0-alpha.28",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.58",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.58",
+    "@agenticprimitives/attestations": "0.0.0-alpha.54",
+    "@agenticprimitives/capability-claims": "0.0.0-alpha.58",
+    "@agenticprimitives/chain-state": "0.0.0-alpha.8",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.13",
+    "@agenticprimitives/contracts": "1.0.0-alpha.58",
+    "@agenticprimitives/delegation": "1.0.0-alpha.58",
+    "@agenticprimitives/devkit": "0.0.0-alpha.48",
+    "@agenticprimitives/estate-projection": "0.0.0-alpha.33",
+    "@agenticprimitives/intent-engagement": "0.0.0-alpha.37",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.58",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.6",
-    "@agenticprimitives/payments": "0.0.0-alpha.46",
-    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.27",
-    "@agenticprimitives/privacy-credentials-openac": "0.0.0-alpha.16",
-    "@agenticprimitives/registry-kit": "0.0.0-alpha.34",
-    "@agenticprimitives/types": "1.0.0-alpha.54",
-    "@agenticprimitives/verification-receipts": "0.0.0-alpha.27",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
-    "@agenticprimitives/issuer-trust": "0.0.0-alpha.3",
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.28",
+    "@agenticprimitives/privacy-credentials-openac": "0.0.0-alpha.17",
+    "@agenticprimitives/registry-kit": "0.0.0-alpha.36",
+    "@agenticprimitives/types": "1.0.0-alpha.58",
+    "@agenticprimitives/verification-receipts": "0.0.0-alpha.28",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.55",
+    "@agenticprimitives/issuer-trust": "0.0.0-alpha.7",
     "@agenticprimitives/vault": "0.0.0-alpha.7",
-    "@agenticprimitives/audit": "1.0.0-alpha.54",
-    "@agenticprimitives/connect-auth": "1.0.0-alpha.54",
-    "@agenticprimitives/ontology": "1.0.0-alpha.54"
+    "@agenticprimitives/audit": "1.0.0-alpha.58",
+    "@agenticprimitives/connect-auth": "1.0.0-alpha.58",
+    "@agenticprimitives/ontology": "1.0.0-alpha.58",
+    "@agenticprimitives/agent-naming": "1.0.0-alpha.58"
   },
   "rules": {
     "coordination-vs-orchestration": "sha256:f2754939240133643e020043fac5b7e97b2ca250e0824771d19ca578976defd6",
@@ -44,7 +44,7 @@
     "vault-is-the-record-apps-hold-references": "sha256:e6a6e859a16071dff5c30a7b7dc2d4cb0b8307e19dc416387cf181084236e685",
     "vault-records-are-ontology-shaped": "sha256:6a739d1a10d5b62e4ab5ed910fdccc67b9c024dd519c9c3e1fea916b3899a90b"
   },
-  "devkit": "0.0.0-alpha.42",
+  "devkit": "0.0.0-alpha.48",
   "template": {
     "name": "product-repo",
     "revision": "2026-09-16.1"
@@ -127,7 +127,7 @@
     "classifiedHashVerifier": {
       "roots": [
         "apps/credential-check/src",
-          "apps/door/src",
+        "apps/door/src",
         "apps/nanda-adapter",
         "apps/pap",
         "apps/pap-door",
@@ -137,7 +137,7 @@
       ],
       "allowedWrappers": [
         "classifiedReads",
-          "testKeyVerifier"
+        "testKeyVerifier"
       ]
     }
   }

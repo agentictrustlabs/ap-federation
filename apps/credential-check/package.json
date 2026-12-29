@@ -11,11 +11,11 @@
     "deploy": "node ../../scripts/wrangler-deploy.mjs"
   },
   "dependencies": {
-    "@agenticprimitives/a2a": "0.0.0-alpha.56",
-    "@agenticprimitives/agent-naming": "1.0.0-alpha.54",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.55",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.11",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
+    "@agenticprimitives/a2a": "0.0.0-alpha.60",
+    "@agenticprimitives/agent-naming": "1.0.0-alpha.58",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.58",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.13",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.55",
     "@ap-federation/credential-request": "workspace:*",
     "viem": "2.52.2"
   },
