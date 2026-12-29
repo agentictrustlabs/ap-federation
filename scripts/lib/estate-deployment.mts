@@ -5,11 +5,11 @@ import { createHash } from 'node:crypto';
 import { deploymentEpoch, type DeploymentAuthority } from '@agenticprimitives/contracts/deployment-epoch';
 import type { Address } from 'viem';
 
-// Core 3aa467f6, deployments-faithchain.json and deployments-hopechain.json.
+// 34348: Faithnet's own manifest, contracts generation 5 (2026-12-28). 34349: Core 3aa467f6, deployments-hopechain.json.
 // The epoch binds account authority. Pin the full ordered enforcer set as well.
 const deployments = new Map([
-  [34348, { epoch: 'ep_27e9cc8dc6b76d1c', contracts: '8ab0434f038a30ffbd1acdb4fb5fccc27dfdcfeb2a6efa9e17b337dedd355ca1' }],
-  [34349, { epoch: 'ep_baf9bc2b7f2252cd', contracts: '14494d4df92b6bcfe89c8ed9df1534b3ec5d38c2f48f4a76b61559523059fe98' }],
+  [34348, { generation: 5, epoch: 'ep_63aeacc145f88b42', contracts: '0807a5fc6e13ae781b6721f2f8398c44209a8ed1dbc3533be06077c3b06d99d1' }],
+  [34349, { generation: 4, epoch: 'ep_baf9bc2b7f2252cd', contracts: '14494d4df92b6bcfe89c8ed9df1534b3ec5d38c2f48f4a76b61559523059fe98' }],
 ]);
 
 export interface EstateDeployment {
@@ -36,7 +36,7 @@ export function parseDeployment(m: Record<string, unknown>, chainId: number): Es
     out[k] = v;
   }
   const pin = deployments.get(chainId);
-  if (!pin || m.contractsGeneration !== 4 ||
+  if (!pin || m.contractsGeneration !== pin.generation ||
       deploymentEpoch(m as unknown as DeploymentAuthority, { existingDevelopment: true }) !== pin.epoch ||
       createHash('sha256').update(KEYS.map(k => String(out[k]).toLowerCase()).join('|')).digest('hex') !== pin.contracts)
     throw new Error(`unexpected deployment for chain ${chainId}`);

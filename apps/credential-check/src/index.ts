@@ -56,6 +56,11 @@ async function signer(env: Env): Promise<SignPort> {
   const key = await crypto.subtle.importKey('jwk', { kty, crv, x, y, d }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   return { sign: async (m) => new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, m as BufferSource)) };
 }
+function namesRpc(env: Env, c: CheckConfig): string {
+  if (c.names.rpcUrl) return c.names.rpcUrl;
+  if (c.names.chainId !== c.home.chainId) throw Error('not configured');
+  return env.HOME_RPC_URL;
+}
 const didOf = (c: CheckConfig) => `did:web:${c.host}`;
 export function didDocument(c: CheckConfig, { kty, crv, x, y }: Jwk) {
   const id = didOf(c), kid = `${id}#${KEY_ID}`;
@@ -97,7 +102,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     const body = await request.text(), input = body.length <= 512 ? JSON.parse(body) as { name?: unknown } : {};
     name = typeof input.name === 'string' ? input.name.trim().toLowerCase() : '';
     if (!/^[a-z0-9][a-z0-9-]{0,61}\.me$/.test(name)) return json({ error: 'Type a name that ends in .me.' }, 400);
-    const agent = await new AgentNamingClient({ ...c.names } as never).resolveName(name);
+    const agent = await new AgentNamingClient({ ...c.names, rpcUrl: namesRpc(env, c) } as never).resolveName(name);
     if (!agent) return json({ error: `No one is registered as ${name}.` }, 404);
     view = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
     const { id, authorizationRequest } = await verifier.ask(holderDid(c.home.chainId, agent), c.trusts.map(({ id, typeId }) => ({ id, typeId })));

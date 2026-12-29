@@ -28,6 +28,6 @@ for(let n=0;n<600;n++){await wait(1000);const q=await fetch('/api/asks/'+a.id+'?
 if(s.state==='waiting')continue;
 if(s.state==='declined'){say('You chose not to share. This app received nothing.');return;}
 if(s.state==='refused'){say('The answer did not pass this app\\u2019s checks, so nothing was accepted.');return;}
-say('Checked: both are real, current and yours.',true);
+say('Checked: they are real, current and yours.',true);
 for(const c of s.credentials){const li=document.createElement('li'),b=document.createElement('b'),t=document.createElement('span'),i=document.createElement('span');b.textContent=c.label;t.textContent=c.says;i.textContent='Issued by '+c.issuer+(c.until?', valid until '+new Date(c.until).toLocaleString():'');li.append(b,t,i);$('list').append(li);}return;}
 say('The request ran out. Ask again.');}catch{say('That did not work. Try again.');}finally{$('go').disabled=false;}});`;

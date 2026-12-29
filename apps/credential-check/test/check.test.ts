@@ -45,6 +45,12 @@ describe('a credential this app believes', () => {
     expect((await check(await names.issue({ ...nameOf, holder: `eip155:1:${RUTH}` }))).valid).toBe(false);
     expect((await check('x')).valid).toBe(false);
   });
+  it('checks each type against its own row when one issuer is trusted for two', async () => {
+    const both = credentialCheck({ trusts: [{ ...trusts[1]!, id: 'member', typeId: 'urn:ap:EstateMembership', kind: 'open-badge' }, trusts[1]!], home }, web, () => NOW * 1000);
+    expect(await both(await names.issue(nameOf))).toMatchObject({ valid: true, typeId: NAME_TYPE });
+    const badgeOnly = credentialCheck({ trusts: [{ ...trusts[1]!, id: 'member', typeId: 'urn:ap:EstateMembership', kind: 'open-badge' }], home }, web, () => NOW * 1000);
+    expect((await badgeOnly(await names.issue(nameOf))).valid).toBe(false);
+  });
   it('reads a badge by its achievement, never by its issuer alone', () => {
     const badge = (id: string) => ({ type: ['VerifiableCredential', 'OpenBadgeCredential'], sub: 'did:x', credentialSubject: { id: 'did:x', achievement: { id } } });
     expect(aboutWhom(badge('urn:ap:EstateMembership'), trusts[0]!, CHAIN)).toBe('did:x');

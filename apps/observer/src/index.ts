@@ -27,6 +27,8 @@ export interface Environment {
   OBSERVER: string;
   /** The enrolment table as JSON: one `EnrolmentRow` per issuer. Public references. */
   OBSERVER_ENROLMENT: string;
+  // More rows, one per setting: `OBSERVER_ISSUER_<NAME>` holds one `EnrolmentRow`. One setting is at most 5 KB, so a
+  // table of issuers does not fit in one. The same rules hold over all of them: an issuer enrolled twice is refused.
   WITNESSES: DurableObjectNamespace<IssuerWitness>;
   /** Optional private route to the key service. Unbound, the key service is reached at its public address. */
   AKCS?: { fetch(request: Request): Promise<Response> };
@@ -37,9 +39,17 @@ export interface Environment {
 const trace = (issuer: string, sequence: number, outcome: string) =>
   console.log(JSON.stringify({ observer: 'publication', issuer, sequence, outcome }));
 
+/** Every row the settings hold: the table, then each issuer's own setting by name. */
+export function enrolmentRows(env: Environment): unknown[] {
+  const table: unknown = JSON.parse(env.OBSERVER_ENROLMENT);
+  if (!Array.isArray(table)) throw Error('observer_unconfigured');
+  const own = Object.keys(env).filter((name) => name.startsWith('OBSERVER_ISSUER_')).sort();
+  return [...table, ...own.map((name) => JSON.parse(env[name] as string) as unknown)];
+}
+
 function configuration(env: Environment): { pins: ObserverPins; table: Map<string, EnrolmentRow> } {
   const pins = parseObserverPins(env.OBSERVER);
-  return { pins, table: parseEnrolment(env.OBSERVER_ENROLMENT, pins.observerId) };
+  return { pins, table: parseEnrolment(enrolmentRows(env), pins.observerId) };
 }
 
 function finalityOf(row: EnrolmentRow, env: Environment): Finality {

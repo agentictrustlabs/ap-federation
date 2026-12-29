@@ -127,7 +127,7 @@ estates:
     signerCustodian: "demo-admin (a person of this estate)"
     anchorKey: { tenant: faithnet, keyId: 01a149cb-0410-70a2-9049-d601396ecafc }   # projector-faithnet-1 → 0xe5344d08b4e5ee037833a194a1cc9f05865ed608 (key service; a delegate under the wire)
     anchoringWire: .secrets/anchoring-wire-faithnet.json
-    delegationManager: "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
+    delegationManager: "0xce989BAc7A99F33d4101768F2B09AeA2a1358345"   # generation 5 (2026-12-28), moved in place
     profileResolver: "0xc86d67D5ef2ed185e26a5f97f63e506CdA4e45C1"
     declaredOnChain: true
 
@@ -291,7 +291,7 @@ credentials:
       kind: registry-agent
       custodian: "maya (a person of this estate, via www.impact-agent.me)"
       attestationRegistry: "0xE135d506b9A9B62e0B5D4F682212c7224aa6566F"   # deployments-faithchain.json, generation 4
-      universalSignatureValidator: "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"   # generation 4
+      universalSignatureValidator: "0x325a3E9b40687d4Ef96Aa7637317739924598af1"   # generation 5
       rpcEnv: FEDERATION_RPC_URL
       anchorKey: { tenant: imb, keyId: 01a149cb-06e9-7802-ab64-3cd5fdbe0913 }   # projector-imb-1 → 0x0c31ee18c4c3c885cd3605a6c45a95113874a38a (key service; a delegate under the wire)
       anchoringWire: .secrets/anchoring-wire-impact-agent.json
@@ -326,7 +326,7 @@ credentials:
       kind: service
       custodian: "ruth (steward; via www.faithnet.me)"
       attestationRegistry: "0xE135d506b9A9B62e0B5D4F682212c7224aa6566F"
-      universalSignatureValidator: "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"
+      universalSignatureValidator: "0x325a3E9b40687d4Ef96Aa7637317739924598af1"
       rpcEnv: FEDERATION_RPC_URL
       rowSigner: "0xB3a7038efc6c4ED12cF9C633a59A215Ca0F82A2e"   # GENERATION 4 (2026-11-11): the re-chartered faithnet registry agent anchors this row; lbsb.svc itself (sa, facet, attestation above/below) is still the gen-1 agent until it is re-chartered and its facet re-published
       anchorKey: { tenant: faithnet, keyId: 01a149cb-0410-70a2-9049-d601396ecafc }   # projector-faithnet-1 → 0xe5344d08b4e5ee037833a194a1cc9f05865ed608 (key service; a delegate under the wire)
@@ -408,7 +408,7 @@ towns:
     # How the federation's own Workers read this chain (a secret naming the gateway URL with an app token), and the one
     # contract a door needs there: the validator that answers for an EOA, a Smart Agent (ERC-1271) or a counterfactual one.
     rpcEnv: FEDERATION_RPC_URL
-    universalSignatureValidator: "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"   # deployments-faithchain.json (generation 4, 2026-11-11)
+    universalSignatureValidator: "0x325a3E9b40687d4Ef96Aa7637317739924598af1"   # deployments-faithchain.json (generation 5, 2026-11-11)
   - id: hopenet
     chainId: 34349
     # The chain's LOCAL name table, read (ap-town hopenet naming, 2026-10-15). hopenet roots its names on faithchain and sells none,

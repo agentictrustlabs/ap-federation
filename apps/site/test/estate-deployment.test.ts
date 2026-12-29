@@ -13,12 +13,12 @@ const { deploymentFor, parseDeployment } = (await import(new URL('scripts/lib/es
 const fed = parse(readFileSync(new URL('federation.yaml', root), 'utf8')) as { estates: Array<{ id: string; chainId: number; homeChainId?: number; delegationManager?: string }> };
 
 describe('the deployment the scripts read', () => {
-  it('is generation 4 on both chains, and agrees with the DelegationManager federation.yaml names', () => {
+  it('is the generation each chain runs, and agrees with the DelegationManager federation.yaml names', () => {
     for (const e of fed.estates) {
       if (!e.delegationManager) continue;
       const chainId = e.homeChainId ?? e.chainId;
       const home = deploymentFor(chainId, fileURLToPath(new URL(`./fixtures/estate-${chainId}.json`, import.meta.url)));
-      expect(home.generation).toBe(4);
+      expect(home.generation).toBe(chainId === 34348 ? 5 : 4);
       expect(home.delegationManager.toLowerCase(), `${e.id} on its home chain`).toBe(e.delegationManager.toLowerCase());
     }
   });
@@ -26,7 +26,7 @@ describe('the deployment the scripts read', () => {
     expect(() => deploymentFor(34348, '')).toThrow(/AP_FEDERATION_DEPLOYMENT_34348/);
     const current = JSON.parse(readFileSync(new URL('./fixtures/estate-34348.json', import.meta.url),'utf8'));
     for (const change of [
-      {contractsGeneration: 5}, {agentAccountFactory: current.paymentEnforcer},
+      {contractsGeneration: 4}, {agentAccountFactory: current.paymentEnforcer},
       {paymentEnforcer: current.timestampEnforcer}, {allowedMethodsEnforcer: '0x' + '0'.repeat(40)},
     ]) expect(() => parseDeployment({...current,...change}, 34348)).toThrow();
   });

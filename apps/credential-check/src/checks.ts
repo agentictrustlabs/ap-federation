@@ -8,7 +8,8 @@ import { didWebHost, type TypedCheck } from '@ap-federation/credential-request';
 export interface Trusted { id: string; label: string; typeId: string; kind: 'open-badge' | 'held'; issuer: string; keyId: string }
 export interface CheckConfig {
   host: string; appName: string;
-  names: { rpcUrl: string; chainId: number; registry: string; universalResolver: string };
+  /** `rpcUrl` is left out when names are on the home chain: the app's own reader of that chain is used. */
+  names: { rpcUrl?: string; chainId: number; registry: string; universalResolver: string };
   home: { name: string; origin: string; agents: string; chainId: number; delegationManager: `0x${string}`; universalSignatureValidator: `0x${string}` };
   trusts: Trusted[];
 }
@@ -55,7 +56,10 @@ export function credentialCheck(c: Pick<CheckConfig, 'trusts' | 'home'>, f: type
     try { named = JSON.parse(Buffer.from(jwt.split('.')[1] ?? '', 'base64url').toString()) as Record<string, unknown>; } catch { return { valid: false, reason: 'credential_unreadable' }; }
     // Only to choose which trusted issuer to check it against. Nothing here is believed yet.
     const by = typeof named.issuer === 'string' ? named.issuer : obj(named.issuer).id;
-    const t = c.trusts.find((x) => x.issuer === by);
+    // One issuer may be trusted for several types, so the document's own type chooses among its rows.
+    const type = Array.isArray(named.type) ? named.type[1] : undefined;
+    const t = c.trusts.find((x) => x.issuer === by && (x.kind === 'open-badge' ? type === 'OpenBadgeCredential' : type === x.typeId))
+      ?? c.trusts.find((x) => x.issuer === by);
     if (!t) return { valid: false, reason: 'issuer_not_trusted' };
     const r = await verifyVcJwt(jwt, { expectedIssuerDid: t.issuer, nowMs: nowMs(), resolveFacet: async () => ({ ok: true, facet: await issuerKey(f, t) }),
       fetchStatusList: (url) => readPublic(f, url, didWebHost(t.issuer)!) });

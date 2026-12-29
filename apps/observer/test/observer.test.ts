@@ -504,6 +504,15 @@ describe('the Worker', () => {
     return { w, worker, post, asked, logs, objects, env };
   }
 
+  it('reads an issuer from its own setting as from the table, and refuses one enrolled in both', async () => {
+    const one = await deployed(), row = JSON.stringify(JSON.parse(one.env.OBSERVER_ENROLMENT as string)[0]);
+    Object.assign(one.env, { OBSERVER_ENROLMENT: '[]', OBSERVER_ISSUER_TOWN: row });
+    expect((await one.post('/v1/observe', input)).status).toBe(200);
+    const twice = await deployed();
+    twice.env.OBSERVER_ISSUER_TOWN = row;
+    expect((await twice.post('/v1/observe', input)).status).not.toBe(200);
+  });
+
   it('answers both calls over HTTP and as RPC methods, signing through the key service under PERSONAL_SIGN_DIGEST', async () => {
     const { w, worker, post, asked, logs } = await deployed();
     const observed = await post('/v1/observe', input);
