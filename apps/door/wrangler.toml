@@ -84,7 +84,7 @@ TARGET_AGENT_ID = "eip155:34349:0xa191daf9c752a5888ca8eed865ae3c056e1f0dad"
 TARGET_RUNTIME_ID = "urn:ap:runtime:impact-agent:prod"
 CHAIN_ID = "34348"
 REGISTRY_ADDRESS = "0x489E2b147C7F13fCf1c9e7A827a4D9Fd7bE2FEb9"
-UNIVERSAL_SIGNATURE_VALIDATOR = "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"   # deployments-faithchain.json, generation 4 (gen 1: 0xeDd56f50…)
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x325a3E9b40687d4Ef96Aa7637317739924598af1"   # deployments-faithchain.json, generation 5 (gen 1: 0xeDd56f50…)
 MAX_AGE_SECONDS = "86400"
 # receipt retention (federation.yaml doors[].receipts.fullRecordDays): parties leave the record after this many days
 RECEIPT_FULL_RECORD_DAYS = "30"
@@ -113,7 +113,7 @@ TARGET_AGENT_ID = "eip155:34348:0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3"   # 
 TARGET_RUNTIME_ID = "urn:ap:runtime:faithnet:prod"
 CHAIN_ID = "34348"
 REGISTRY_ADDRESS = "0x489E2b147C7F13fCf1c9e7A827a4D9Fd7bE2FEb9"
-UNIVERSAL_SIGNATURE_VALIDATOR = "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"   # deployments-faithchain.json, generation 4
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x325a3E9b40687d4Ef96Aa7637317739924598af1"   # deployments-faithchain.json, generation 5
 MAX_AGE_SECONDS = "86400"
 # receipt retention (federation.yaml doors[].receipts.fullRecordDays): parties leave the record after this many days
 RECEIPT_FULL_RECORD_DAYS = "30"
