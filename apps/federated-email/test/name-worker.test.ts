@@ -160,7 +160,8 @@ async function setup(withMember=false) {
     relay:(ref:Parameters<NameRelease['current']>[0])=>release.current(ref,authority,()=>state.now),
     attested:(ref:{requestDigest:string;operationId:string}):Promise<MemberAttestation|null>=>authority.attested(ref),
   };
-  async function privateVault(memberPins:VaultPins['member']|false=withMember&&{profile:memberProfile,grantDigest:memberGrant},patch:Partial<VaultPins>={}) {
+  async function privateVault(memberPins:VaultPins['member']|false=withMember&&{profile:memberProfile,grantDigest:memberGrant},
+      patch:Partial<VaultPins>={},primaryNames?:VaultPins) {
     const vc=await load('verifiable-credentials'),envelopes=await load('vault');
     // One key service per deployment: a vault opened again finds the keys of its own records.
     const {keyId,provider}=custody??=dataKeys(pins.profile.account,at,'names');
@@ -168,6 +169,7 @@ async function setup(withMember=false) {
       ...(memberPins?{member:memberPins}:{}),...patch};
     const open=()=>createPrivateVault(vaultPins,
       storage,{...vc,...envelopes},provider,{
+        ...(primaryNames?{primaryNames}:{}),
         TRUST:{...env.TRUST,approvesStatusChange:(...a)=>told.approves(...a)},REGISTRATIONS:env.REGISTRATIONS,
         ...(memberPins?{AUTHORITY:{attested:ref=>told.attested(ref)}}:{}),
         CONFIRMED:{current:ref=>told.relay(ref)},
@@ -807,4 +809,46 @@ it('shares status allocation only for a distinct grant of the same naming issuer
   for(const patch of [{keyId:id()},{audience:a.audience},{grantDigest:a.grantDigest},{profile},
     {profile:{...b.profile,tokenList:'https://other.invalid/token'}},{member:{profile,grantDigest:word('2')}}])
     expect(()=>nameInventory(a,{...b,...patch})).toThrow();
+});
+
+it('keeps a sealed name private when a second Home confirms the same registration',async()=>{
+  const f=await setup(true),first=await f.privateVault();
+  expect((await f.post('enrol-name',{proof:await f.proof('enrol'),registration:f.wire(f.registration)})).status).toBe(200);
+  expect((await f.post('registered',{proof:await f.proof('registered'),operationId:f.ids.operationId})).body.state).toBe('recorded');
+  const primary:VaultPins={station:'names',profile:f.pins.profile,audience:f.scope.audience,grantDigest:word('f'),
+    member:{profile:f.memberProfile,grantDigest:f.memberGrant},keyId:f.keys().keyId};
+  const audience=word('9',40),grantDigest=word('8');
+  const profile={...primary.profile,rootDigest:word('7'),frameworkDigest:word('6')};
+  const second=await f.privateVault(false,{profile,audience,grantDigest},primary);
+  const key=digest({issuer:profile.account,type:'NameRegistered',operation:f.ids.operationId});
+  const held=await first().vault.read(key);
+  expect(held?.sealed).toBeTruthy();
+  const {slots,...r}=held!.reservation;
+  const d=digest(held!.reservation);
+  await expect(second().vault.read(key)).rejects.toThrow('issuer_vault_unavailable');
+  await expect(second().vault.enroll(key,d,held!.sealed!)).rejects.toThrow('issuer_vault_unavailable');
+  expect(await second().current(d)).toBeNull();
+  // A valid release in the second Home must not reveal the first Home's existing entry on retry.
+  const binding={request:id(),holder:id(),estate:'second',origin:'https://second.example.invalid',audience};
+  const subject=f.scope.subject;
+  f.told.relay=async()=>({subject,binding,validUntil:f.state.now+3600000,freshUntil:f.state.now+30000});
+  const reads=f.state.chainReads;
+  const proposal={...r,profileDigest:digest(profile),grant:{...r.grant,leafDigest:grantDigest},
+    requestDigest:digest({subject,...binding,...f.ids,name:f.registration.name})};
+  await expect(second().vault.reserve(key,proposal)).rejects.toThrow('issuer_vault_unavailable');
+  expect(f.state.chainReads).toBe(reads+1);
+  // A different registration gets its own slots in the same inventory.
+  const reg={...f.registration,name:'second.me',transactionHash:word('b')};
+  const ids=nameEnrolment(digest,reg);
+  const other=digest({issuer:profile.account,type:'NameRegistered',operation:ids.operationId});
+  const {verification,...facts}=r.observation;
+  const observed={...facts,name:reg.name,transactionHash:reg.transactionHash,...ids};
+  const pending=await second().vault.reserve(other,{...proposal,operationId:ids.operationId,
+    requestDigest:digest({subject,...binding,...ids,name:reg.name}),observation:{...observed,verification},
+    evidenceDigest:digest(observed)});
+  expect(pending.reservation.slots.bitstring).not.toBe(slots.bitstring);
+  expect(pending.reservation.slots.token).not.toBe(slots.token);
+  expect(await second().vault.read(other)).toEqual(pending);
+  await expect(first().vault.read(other)).rejects.toThrow('issuer_vault_unavailable');
+  expect(await first().vault.read(key)).toEqual(held);
 });

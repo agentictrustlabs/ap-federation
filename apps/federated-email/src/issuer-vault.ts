@@ -363,7 +363,12 @@ export function createPrivateVault(input:VaultPins,db:TemporarySql,core:VaultCor
       if(!ledger.reserved(key))ledger.prepare(); // while the holder and the registration are checked
       try{
         const release=await confirmed(key,r);
-        try{return await scopedStore(release.freshUntil).reserve(key,r);}
+        try{
+          // A retry returns the stored winner, which may belong to the other Home.
+          const entry=await scopedStore(release.freshUntil).reserve(key,r);
+          ensure(accepts(entry.reservation));
+          return entry;
+        }
         catch(e){trace('reserve_refused');throw e;}
       }finally{ledger.forget();}
     },
