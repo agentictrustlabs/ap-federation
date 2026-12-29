@@ -10,6 +10,10 @@ interface Environment extends Ports {
   /** Exactly one of the two. NAME_VAULT is the naming station's pins (spec 464). */
   EMAIL_VAULT?:string;
   NAME_VAULT?:string;
+  SECOND_NAME_VAULT?:string;
+  SECOND_NAME_CONFIRMED?:Ports['CONFIRMED'];
+  SECOND_NAME_TRUST?:Ports['TRUST'];
+  SECOND_NAME_REGISTRATIONS?:Ports['REGISTRATIONS'];
   RECORDS:DurableObjectNamespace<IssuerRecords>;
   VAULT_KEYS:VaultKeys;
   AKCS:Services['AKCS'];
@@ -34,15 +38,32 @@ export class IssuerRecords extends DurableObject<Environment> {
     return this.#vault().source.authorizeRelease(head);
   }
   async closePublication(id:string){this.#publications.close(id);}
-  #vault(){
-    const pins=vaultPins(this.env);
+  #vault(second=false){
+    const primary=vaultPins(this.env);
+    const pins:VaultPins=second?JSON.parse(this.env.SECOND_NAME_VAULT!):primary;
     const wrapper=issuerWrapper(pins.profile.account,pins.keyId,this.env.VAULT_KEYS,this.env.AKCS,Date.now,
       pins.station==='names'?'names':'email');
-    const {CONFIRMED,TRUST,PUBLISHED,REGISTRATIONS,AUTHORITY}=this.env;
+    const {PUBLISHED}=this.env;
+    const CONFIRMED=second?this.env.SECOND_NAME_CONFIRMED:this.env.CONFIRMED;
+    const TRUST=second?this.env.SECOND_NAME_TRUST:this.env.TRUST;
+    const REGISTRATIONS=second?this.env.SECOND_NAME_REGISTRATIONS:this.env.REGISTRATIONS;
+    const AUTHORITY=second?undefined:this.env.AUTHORITY;
+    if(!CONFIRMED||!TRUST||(second&&!REGISTRATIONS))throw Error('vault_unavailable');
     return createPrivateVault(pins,this.ctx.storage,core,wrapper,{CONFIRMED,TRUST,PUBLISHED,...(REGISTRATIONS?{REGISTRATIONS}:{}),
       ...(AUTHORITY?{AUTHORITY}:{}),
+      ...(second?{primaryNames:primary}:{}),
       background:work=>this.ctx.waitUntil(work),opened:this.#opened});
   }
+  // Only the private entrypoints below can select the second set of ports.
+  async secondRead(...args:Parameters<Vault['read']>){return this.#vault(true).vault.read(...args);}
+  async secondStatus(...args:Parameters<Vault['status']>){return this.#vault(true).vault.status(...args);}
+  async secondReady(){return this.#vault(true).ready();}
+  async secondReserve(...args:Parameters<Vault['reserve']>){return this.#vault(true).vault.reserve(...args);}
+  async secondEnroll(...args:Parameters<Vault['enroll']>){return this.#vault(true).vault.enroll(...args);}
+  async secondInitialize(...args:Parameters<Vault['createCredentialStatusHistory']>){
+    return this.#vault(true).vault.createCredentialStatusHistory(...args);
+  }
+  async secondApproved(digest:string){return this.#vault(true).current(digest);}
   async read(...args:Parameters<Vault['read']>){return this.#vault().vault.read(...args);}
   async status(...args:Parameters<Vault['status']>){return this.#vault().vault.status(...args);}
   async ready(){return this.#vault().ready();}
@@ -90,6 +111,24 @@ export default class EmailVault extends WorkerEntrypoint<Environment> {
 
 export class IssuerState extends WorkerEntrypoint<Environment> {
   async current(digest:string){try{return await records(this.env).approved(digest);}catch{return null;}}
+  override async fetch(){return unavailable();}
+}
+
+export class AdditionalNameVault extends WorkerEntrypoint<Environment> {
+  async read(...args:Parameters<Vault['read']>){return confined(()=>records(this.env).secondRead(...args));}
+  async status(...args:Parameters<Vault['status']>){return confined(()=>records(this.env).secondStatus(...args));}
+  /** A hint with no input and no answer. A failure is met by the write itself. */
+  async ready(){await records(this.env).secondReady().catch(()=>undefined);}
+  async reserve(...args:Parameters<Vault['reserve']>){return confined(()=>records(this.env).secondReserve(...args));}
+  async enroll(...args:Parameters<Vault['enroll']>){return confined(()=>records(this.env).secondEnroll(...args));}
+  async createCredentialStatusHistory(...args:Parameters<Vault['createCredentialStatusHistory']>){
+    return confined(()=>records(this.env).secondInitialize(...args));
+  }
+  override async fetch(){return unavailable();}
+}
+
+export class AdditionalIssuerState extends WorkerEntrypoint<Environment> {
+  async current(digest:string){try{return await records(this.env).secondApproved(digest);}catch{return null;}}
   override async fetch(){return unavailable();}
 }
 

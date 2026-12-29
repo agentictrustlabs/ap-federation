@@ -15,7 +15,7 @@ import {nameVaultOperator} from '../src/name-vault.js';
 import {testCustodian} from './test-custodian.js';
 import {loadCore as load} from './checked-core.js';
 import {dataKeys} from './vault-custody.js';
-import {createPrivateVault,ledgerBinding,type VaultPins} from '../src/issuer-vault.js';
+import {createPrivateVault,ledgerBinding,nameInventory,type VaultPins} from '../src/issuer-vault.js';
 import {NameRelease} from '../src/name-release.js';
 import {recoverAddress} from 'viem';
 import {generatePrivateKey,privateKeyToAccount} from 'viem/accounts';
@@ -796,4 +796,15 @@ it('a name issued while another credential is being revoked keeps both writes',a
   expect(name.body.state).toBe('recorded');
   const p=await open().source.projection();
   expect(p.slots.map(s=>s.status).sort()).toEqual(['revoked','revoked','valid','valid']);
+});
+
+it('shares status allocation only for a distinct grant of the same naming issuer',()=>{
+  const profile={account:'eip155:41:'+word('a',40),did:'did:web:names.example.invalid:a:'+word('a',40),
+    rootDigest:word('5'),frameworkDigest:word('7'),tokenList:'https://names.example.invalid/token'} as IssuerProfile;
+  const a:VaultPins={station:'names',profile,audience:word('8',40),grantDigest:word('f'),keyId:id()};
+  const b:VaultPins={...a,audience:word('9',40),grantDigest:word('e'),profile:{...profile,rootDigest:word('3'),frameworkDigest:word('4')}};
+  expect(nameInventory(a,b)).toEqual(ledgerBinding(a));
+  for(const patch of [{keyId:id()},{audience:a.audience},{grantDigest:a.grantDigest},{profile},
+    {profile:{...b.profile,tokenList:'https://other.invalid/token'}},{member:{profile,grantDigest:word('2')}}])
+    expect(()=>nameInventory(a,{...b,...patch})).toThrow();
 });

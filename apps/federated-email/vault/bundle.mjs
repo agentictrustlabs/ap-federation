@@ -6,5 +6,5 @@ await bundlePrivate(import.meta.url,'VAULT',async modulePath=>{
     import {sealEnvelope,openEnvelope} from ${vault};
     import {createCredentialStatusHistory,credentialStatusHead,restoreCredentialStatusSlots,planCredentialStatusChange} from ${vc};
     useCore({sealEnvelope,openEnvelope,createCredentialStatusHistory,credentialStatusHead,restoreCredentialStatusSlots,planCredentialStatusChange});
-    export {default,IssuerRecords,IssuerState,StatusChange,StatusSource} from '../src/vault-worker.ts';`;
+    export {default,IssuerRecords,IssuerState,AdditionalNameVault,AdditionalIssuerState,StatusChange,StatusSource} from '../src/vault-worker.ts';`;
 });
