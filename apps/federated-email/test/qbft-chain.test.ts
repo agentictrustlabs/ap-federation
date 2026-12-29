@@ -6,6 +6,7 @@ import {qbftChain} from '../src/qbft-chain.js';
 import {originChains} from '../src/origin-chains.js';
 import {genesis,roundOne,checkpoint as first,next} from './commons-headers.json';
 import town from './town-headers.json';
+import hn from './hn-town-headers.json';
 
 it('agrees with the locked Commons reader on the Commons archive headers',async()=>{
   const {chainId,genesisHash,deploymentEpoch,validatorSetDigest,validatorCount,firstExcludedHeight,maxAgeMs}=commons.profile;
@@ -35,4 +36,14 @@ it("proves the pinned town chain and refuses the other chain's headers",async()=
   await expect(q.successor(q.checkpoint,town.one,validators,now)).rejects.toThrow('parent');
   expect(()=>q.requireFresh(q.checkpoint,q.checkpoint.timestamp+299)).not.toThrow();
   expect(()=>q.requireFresh(q.checkpoint,q.checkpoint.timestamp+300)).toThrow();
+});
+
+it('accepts the hn-town checkpoint only under its own genesis and validator set',async()=>{
+  const ap3=originChains[3436996]!.qbft,ap1=originChains[3432073]!.qbft;
+  const validators=ap3.checkGenesis(hn.genesis);
+  expect(validators).toHaveLength(2);
+  expect(await ap3.checkBlock(hn.checkpoint,ap3.checkpoint.height,validators,ap3.checkpoint.timestamp)).toEqual(ap3.checkpoint);
+  expect(()=>ap3.checkGenesis(town.genesis)).toThrow();
+  expect(()=>ap1.checkGenesis(hn.genesis)).toThrow();
+  await expect(ap3.checkBlock(town.checkpoint,ap1.checkpoint.height,validators,ap3.checkpoint.timestamp)).rejects.toThrow();
 });

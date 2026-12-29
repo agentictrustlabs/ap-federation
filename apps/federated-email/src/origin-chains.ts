@@ -40,4 +40,20 @@ export const originChains:Readonly<Record<number,OriginChain>>=Object.freeze({
     credits:'0x84472d04807f30d1e09c96997aa13ce24b2f8be8',
     bridge:'0x0c14ea63d0061419792087eded352febb6281ef5',
   }),
+  3436996:chain('hn-town',{
+    chainId:3436996,
+    genesisHash:'0xb902196925e7a2470b9cb06330e2fea128dec858e939b138d9894084c9b3fe19',
+    deploymentEpoch:'ep_dca0781823f96c45',
+    validatorSetDigest:'0xa919e3052e296964d287a8de2dd3da643c38c3779ddab540a099c5456b2103da',
+    validatorCount:2,
+    firstExcludedHeight:30000,
+    maxAgeMs:300000,
+  },{
+    height:9010,epoch:'ep_dca0781823f96c45',timestamp:1798485006,
+    hash:'0xee7d4171b8f0f4b16cfbadfed52bbf8537f13c23975b1c665a4cb42b6a8e4d5e',
+    stateRoot:'0x9045cc5bcb0a3f6948cbffc19207550e61b95fcf71a26e9fcd1f60025b30b875',
+  },{
+    credits:'0x84472d04807f30d1e09c96997aa13ce24b2f8be8',
+    bridge:'0x0c14ea63d0061419792087eded352febb6281ef5',
+  }),
 });
