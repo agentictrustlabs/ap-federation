@@ -9,10 +9,10 @@
     "deploy": "node ../../scripts/wrangler-deploy.mjs"
   },
   "dependencies": {
-    "@agenticprimitives/attestations": "0.0.0-alpha.54",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.58",
+    "@agenticprimitives/attestations": "0.0.0-alpha.55",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.59",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.28",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.55",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.56",
     "@ap-federation/key-service-account": "workspace:*",
     "viem": "2.52.2"
   },
