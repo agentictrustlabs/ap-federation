@@ -9,14 +9,14 @@
     "deploy": "node ../../scripts/wrangler-deploy.mjs"
   },
   "dependencies": {
-    "@agenticprimitives/agent-naming": "1.0.0-alpha.58",
-    "@agenticprimitives/attestations": "0.0.0-alpha.54",
-    "@agenticprimitives/issuer-trust": "0.0.0-alpha.7",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.58",
+    "@agenticprimitives/agent-naming": "1.0.0-alpha.59",
+    "@agenticprimitives/attestations": "0.0.0-alpha.55",
+    "@agenticprimitives/issuer-trust": "0.0.0-alpha.8",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.59",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.28",
     "@agenticprimitives/registry-kit": "0.0.0-alpha.36",
     "@agenticprimitives/vault": "0.0.0-alpha.7",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.55",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.56",
     "@ap-federation/federated-email": "workspace:*",
     "jose": "6.3.1",
     "viem": "2.52.2"
